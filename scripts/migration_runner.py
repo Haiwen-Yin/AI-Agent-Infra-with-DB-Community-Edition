@@ -154,12 +154,12 @@ IDENTITY_PORTAL_GRAPH_MIGRATION_VERSIONS = frozenset({"4.4.6"})
 PLATFORM_AGENT_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.8"})
 RELEASE_SECURITY_REPAIR_MIGRATION_VERSIONS = frozenset({"4.4.9"})
 MODEL_USAGE_WALLBOARD_MIGRATION_VERSIONS = frozenset({"4.4.10"})
-RUNTIME_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5"})
+RUNTIME_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6"})
 # Only these retained releases share migration 94's checksum-bound successor
 # contract. Never infer a trusted predecessor from a version string alone.
 HANDOFF_POLICY_RELEASE_CHAIN = (
     "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1",
-    "5.0.2", "5.0.3", "5.0.4", "5.0.5",
+    "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6",
 )
 SUPPORTED_V449_BASELINE_VERSION = "4.4.7"
 WITHDRAWN_SCHEMA_VERSION = "4.4.8"
@@ -186,6 +186,7 @@ NATIVE_SCHEMA_VERIFIED_MIGRATIONS = frozenset({
     V503_ORACLE_COLLAB_SCRIPT,
     V504_INCIDENT_SOURCE_SCRIPT,
     '120_v5_0_4_pg_source_kind_repair.sql',
+    '123_v5_0_6_context_lineage.sql',
 })
 
 # v4.4.1 was exercised against the retained PostgreSQL and YashanDB test
@@ -746,7 +747,7 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
             )
         elif MIGRATION_VERSION in {"4.4.10"} | RUNTIME_ISOLATION_MIGRATION_VERSIONS:
             deploy_dir = scripts[0].parent if scripts else _deployment_script(database, "55_v4_4_10_model_usage_wallboard.sql").parent
-            if MIGRATION_VERSION in {'5.0.4', '5.0.5'}:
+            if MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6'}:
                 release_scripts = v504_migration_scripts(database)
             elif MIGRATION_VERSION == "5.0.3":
                 release_scripts = v503_migration_scripts(database)
@@ -771,7 +772,7 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
                 missing = [str(path.name) for path in full_scripts if not path.is_file()]
                 if missing:
                     raise RuntimeError("v4.4.11 migration contract is incomplete: " + ",".join(missing))
-                if MIGRATION_VERSION in {'5.0.4', '5.0.5'}:
+                if MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6'}:
                     v43_static_contract = validate_v504_static_contract(database, full_scripts, MIGRATION_EDITION)
                 elif MIGRATION_VERSION == "5.0.3":
                     v43_static_contract = validate_v503_static_contract(database, full_scripts, MIGRATION_EDITION)
@@ -798,6 +799,8 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
             predecessor_contract = _v504_predecessor_contract(cursor, database, scripts)
         if MIGRATION_VERSION == '5.0.5' and MIGRATION_FROM_VERSION == '5.0.4':
             predecessor_contract = _v505_predecessor_contract(cursor, database)
+        if MIGRATION_VERSION == '5.0.6' and MIGRATION_FROM_VERSION in {'5.0.5', '5.0.6'}:
+            predecessor_contract = _v506_predecessor_contract(cursor, database, source_version=MIGRATION_FROM_VERSION)
     passed = bool(identity) and capabilities.get("apache_age_available", True)
     if predecessor_contract is not None and not predecessor_contract["passed"]:
         passed = False
@@ -853,11 +856,19 @@ def _record_ledger(cursor: Any, checksum: str, database: str) -> None:
 
 
 def _schema_tables(cursor: Any, database: str) -> set[str]:
-    """Return the current schema table names in one portable representation."""
+    """Return current-schema relation names without hiding objects from peer owners.
+
+    v5 PostgreSQL application roles may share one database schema while only
+    the designated schema owner has CREATE rights. information_schema filters
+    relations by table privileges, which made a valid shared migration ledger
+    look incomplete and caused an APPLIED idempotent step to execute again.
+    PostgreSQL catalogs expose relation metadata to ordinary users.
+    """
     if database == "pg":
         cursor.execute(
-            "SELECT upper(table_name) FROM information_schema.tables "
-            "WHERE table_schema = current_schema()"
+            "SELECT upper(c.relname) FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f')"
         )
     else:
         cursor.execute("SELECT TABLE_NAME FROM USER_TABLES")
@@ -868,8 +879,11 @@ def _schema_columns(cursor: Any, database: str, table: str) -> set[str]:
     """Return one table's columns without relying on vendor-specific casing."""
     if database == "pg":
         cursor.execute(
-            "SELECT upper(column_name) FROM information_schema.columns "
-            "WHERE table_schema = current_schema() AND upper(table_name) = %s",
+            "SELECT upper(a.attname) FROM pg_catalog.pg_attribute a "
+            "JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=current_schema() AND upper(c.relname)=%s "
+            "AND a.attnum>0 AND NOT a.attisdropped",
             (table,),
         )
     else:
@@ -886,6 +900,58 @@ def _schema_columns_complete(cursor: Any, database: str, required: dict[str, fro
         if table not in present or not required_columns <= _schema_columns(cursor, database, table):
             return False
     return True
+
+
+def _pg_v506_department_scope_complete(cursor: Any) -> bool:
+    """Validate the complete shared PostgreSQL table through catalog visibility."""
+    if not _schema_columns_complete(cursor, "pg", {
+        "CX_DEPT_LEADER_ORG_SCOPE": frozenset({"DEPARTMENT_ID", "ORGANIZATION_ID"}),
+    }):
+        return False
+    cursor.execute(
+        "SELECT c.relkind,ARRAY(SELECT upper(a.attname) FROM pg_catalog.pg_attribute a "
+        "WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum),"
+        "ARRAY(SELECT upper(a.attname) FROM pg_catalog.pg_attribute a "
+        "WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull ORDER BY a.attname) "
+        "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+        "WHERE n.nspname=current_schema() AND c.relname='cx_dept_leader_org_scope'"
+    )
+    relation = cursor.fetchone()
+    if not relation or relation[0] != "r" or set(relation[1]) != {"DEPARTMENT_ID", "ORGANIZATION_ID"} \
+            or set(relation[2]) != {"DEPARTMENT_ID", "ORGANIZATION_ID"}:
+        return False
+    cursor.execute(
+        "SELECT contype,lower(regexp_replace(pg_catalog.pg_get_constraintdef(oid), '\\s+', ' ', 'g')),convalidated "
+        "FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('cx_dept_leader_org_scope') "
+        "AND contype IN ('p','f') ORDER BY contype,2"
+    )
+    constraints = {(row[0], row[1], bool(row[2])) for row in cursor.fetchall()}
+    return constraints == {
+        ("p", "primary key (department_id, organization_id)", True),
+        ("f", "foreign key (department_id) references cx_organizations(organization_id)", True),
+        ("f", "foreign key (organization_id) references cx_organizations(organization_id)", True),
+    }
+
+
+def _v506_shared_lineage_migration(script: Path) -> bool:
+    return script.name in {DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT}
+
+
+def _pg_v506_context_id_index_complete(cursor: Any) -> bool:
+    """Require the unique key used by lineage foreign keys on legacy PG schemas."""
+    cursor.execute(
+        "SELECT COUNT(*) FROM pg_catalog.pg_index i "
+        "JOIN pg_catalog.pg_class idx ON idx.oid=i.indexrelid "
+        "JOIN pg_catalog.pg_namespace idx_ns ON idx_ns.oid=idx.relnamespace "
+        "JOIN pg_catalog.pg_class tbl ON tbl.oid=i.indrelid "
+        "JOIN pg_catalog.pg_namespace tbl_ns ON tbl_ns.oid=tbl.relnamespace "
+        "WHERE idx_ns.nspname=current_schema() AND idx.relname='uq_workspace_context_context_id' "
+        "AND tbl_ns.nspname=current_schema() AND tbl.relname='workspace_context' "
+        "AND i.indisunique AND i.indisvalid AND i.indisready AND i.indnkeyatts=1 AND i.indnatts=1 "
+        "AND i.indpred IS NULL AND i.indexprs IS NULL "
+        "AND pg_catalog.pg_get_indexdef(i.indexrelid,1,true)='context_id'"
+    )
+    return int(cursor.fetchone()[0]) == 1
 
 
 def _v448_schema_detected(cursor: Any, database: str) -> bool:
@@ -1642,8 +1708,92 @@ def _v505_predecessor_contract(cursor: Any, database: str) -> dict[str, Any]:
                 application_only=database != 'pg', passed=previous['passed'] and all(item['passed'] for item in steps.values()))
 
 
+def _v506_predecessor_contract(cursor: Any, database: str, *, source_version: str = '5.0.5') -> dict[str, Any]:
+    """Verify the native tail of the declared installation before the additive update."""
+    introduction = dict.fromkeys(v502_native_migration_scripts(database), '5.0.2')
+    introduction.update(dict.fromkeys(V501_MIGRATION_SCRIPTS[-3:], '5.0.1'))
+    introduction.update(dict.fromkeys(v503_runtime_migration_scripts(database), '5.0.3'))
+    introduction.update(dict.fromkeys(v504_runtime_migration_scripts(database), '5.0.4'))
+    if database == 'pg':
+        introduction['121_v5_0_5_pg_context_self_read.sql'] = '5.0.5'
+    steps = {}
+    for name, introduced in introduction.items():
+        path = _deployment_script(database, name)
+        if not path.is_file():
+            steps[name] = {'passed': False, 'ledger_status': 'MISSING_SCRIPT'}
+            continue
+        row = None
+        for version in ('5.0.6', '5.0.5', '5.0.4', '5.0.3', '5.0.2', '5.0.1'):
+            if version > source_version:
+                continue
+            if version < introduced:
+                break
+            row = _step_row(cursor, database, path, version=version)
+            if row is not None:
+                break
+        status = row['status'] if row else 'MISSING'
+        checksum = bool(row and row['checksum'] == _checksum(path))
+        objects = _step_objects_complete(cursor, database, path, version=source_version)
+        steps[name] = dict(version=version if row else None, ledger_status=status,
+                           checksum_matches=checksum, objects_complete=objects,
+                           passed=status == 'APPLIED' and checksum and objects)
+    return dict(version=source_version, steps=steps,
+                passed=all(item['passed'] for item in steps.values()))
+
+
+DEPARTMENT_LEADER_SCOPE_SCRIPT = "122_v5_0_6_department_leader_scope.sql"
+CONTEXT_LINEAGE_SCRIPT = "123_v5_0_6_context_lineage.sql"
+
+
 def _step_objects_complete(cursor: Any, database: str, script: Path, *, version: str | None = None) -> bool:
     version = MIGRATION_VERSION if version is None else version
+    if script.name == CONTEXT_LINEAGE_SCRIPT:
+        tables_present = _schema_columns_complete(cursor, database, {
+            "CX_CONTEXT_MERGES": frozenset({
+                "MERGE_ID", "ACTOR_ID", "IDEMPOTENCY_KEY", "REQUEST_DIGEST", "SOURCE_BRANCH_ID",
+                "TARGET_BRANCH_ID", "FORK_CONTEXT_ID", "RESULT_CONTEXT_ID", "EVIDENCE_JSON", "CREATED_AT",
+            }),
+            "CX_TASK_ORIGINS": frozenset({
+                "PLAN_ID", "ACTOR_ID", "SECURITY_DOMAIN_ID", "IDEMPOTENCY_KEY", "REQUEST_DIGEST",
+                "SOURCE_KIND", "SOURCE_ID", "REVISION_ID", "SOURCE_DIGEST", "CREATED_AT",
+            }),
+            "CX_TASK_SDD_LINKS": frozenset({
+                "PLAN_ID", "REVISION_ID", "REVISION_DIGEST", "ACTOR_ID", "REASON", "CREATED_AT",
+            }),
+            "CX_TASK_BUSINESS_LINKS": frozenset({
+                "OBJECT_ID", "PLAN_ID", "SECURITY_DOMAIN_ID", "NAMESPACE", "EXTERNAL_KEY",
+                "SOURCE_REVISION_ID", "SOURCE_DIGEST", "ACTOR_ID", "CREATED_AT",
+            }),
+            "CX_BUSINESS_RECEIPTS": frozenset({
+                "SOURCE_REVISION_ID", "OBJECT_ID", "PLAN_ID", "ATTEMPT_ID", "SOURCE_DIGEST",
+                "OPERATION_KIND", "OUTCOME", "ACTOR_ID", "CREATED_AT",
+            }),
+        })
+        if not tables_present:
+            return False
+        if database == "pg":
+            if not _pg_v506_context_id_index_complete(cursor):
+                return False
+            cursor.execute(
+                "SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid "
+                "JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE t.tgname='cx_lock_context_branch' AND c.relname='workspace_context' "
+                "AND n.nspname=current_schema() AND t.tgenabled IN ('O','A')"
+            )
+        else:
+            cursor.execute(
+                "SELECT COUNT(*) FROM USER_TRIGGERS t JOIN USER_OBJECTS o ON o.OBJECT_NAME=t.TRIGGER_NAME "
+                "AND o.OBJECT_TYPE='TRIGGER' AND o.STATUS='VALID' "
+                "WHERE t.TRIGGER_NAME='CX_LOCK_CONTEXT_BRANCH' AND t.TABLE_NAME='WORKSPACE_CONTEXT' "
+                "AND t.STATUS='ENABLED'"
+            )
+        return int(cursor.fetchone()[0]) == 1
+    if script.name == DEPARTMENT_LEADER_SCOPE_SCRIPT:
+        if database == "pg":
+            return _pg_v506_department_scope_complete(cursor)
+        return _schema_columns_complete(cursor, database, {
+            "CX_DEPT_LEADER_ORG_SCOPE": frozenset({"DEPARTMENT_ID", "ORGANIZATION_ID"}),
+        })
     if script.name == '121_v5_0_5_pg_context_self_read.sql':
         try:
             try:
@@ -1735,7 +1885,8 @@ def _step_objects_complete(cursor: Any, database: str, script: Path, *, version:
                 if successor.read_text()!=expected_successor[1] or json.loads(successor.with_suffix('.schema.json').read_text())!=expected_successor[2]:
                     continue
                 recorded=_step_row(cursor,database,successor,version=version)
-                inherited_versions = (['5.0.4','5.0.3'] if version=='5.0.5' else
+                inherited_versions = (['5.0.5','5.0.4','5.0.3'] if version=='5.0.6' else
+                                      ['5.0.4','5.0.3'] if version=='5.0.5' else
                                       ['5.0.3'] if version=='5.0.4' else [])
                 for inherited_version in inherited_versions:
                     if recorded is not None:
@@ -1768,7 +1919,9 @@ def _step_objects_complete(cursor: Any, database: str, script: Path, *, version:
             if script.name=='104_v5_0_1_context_assets.sql':
                 successor=script.parent/V504_INCIDENT_SOURCE_SCRIPT
                 recorded=_step_row(cursor,database,successor,version=version) if successor.is_file() else None
-                if not recorded and successor.is_file() and version != '5.0.4':
+                if recorded is None and successor.is_file() and version == '5.0.6':
+                    recorded=_step_row(cursor,database,successor,version='5.0.5')
+                if recorded is None and successor.is_file() and version != '5.0.4':
                     recorded=_step_row(cursor,database,successor,version='5.0.4')
                 if recorded and recorded['status']=='APPLIED' and recorded['checksum']==_checksum(successor):
                     if not _step_objects_complete(cursor,database,successor,version='5.0.4'):
@@ -2445,6 +2598,8 @@ def release_script_names(version: str, database: str, config_path: Path, edition
     # objects in preflight, then execute only the additive release steps. Do
     # not replay historical seeds or DDL under the new release's journal.
     if from_version is not None:
+        if version == '5.0.6' and from_version in {'5.0.5', '5.0.6'}:
+            return [DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT]
         if (from_version, version) == ('5.0.4', '5.0.5'):
             return ['121_v5_0_5_pg_context_self_read.sql'] if database == 'pg' else []
         if (from_version, version) == ('5.0.3', '5.0.4'):
@@ -2457,6 +2612,10 @@ def release_script_names(version: str, database: str, config_path: Path, edition
     # Application-only releases retain the reviewed schema chain.
     # v4.5.0 starts with the complete reviewed continuity schema. New schema
     # changes must extend this selection rather than mutate historical SQL.
+    if version == '5.0.6':
+        return release_script_names('5.0.5', database, config_path, edition) + [
+            DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT,
+        ]
     if version == '5.0.5':
         names = release_script_names('5.0.4', database, config_path, edition)
         return names + (['121_v5_0_5_pg_context_self_read.sql'] if database == 'pg' else [])
@@ -3025,6 +3184,15 @@ def _apply_pg(config: dict[str, Any], script: Path) -> MigrationResult:
                             result.ledger_status = "checksum_mismatch"
                             return result
                     step_complete = _step_objects_complete(cursor, "pg", script)
+                    if (_v506_shared_lineage_migration(script) and existing["checksum"] == result.checksum
+                            and existing["status"] in {"FAILED", "RUNNING"} and step_complete):
+                        _upsert_step_row(cursor, "pg", script, result.checksum, "APPLIED",
+                                         existing["statements_executed"])
+                        conn.commit()
+                        result.passed = True
+                        result.ledger_status = "adopted_completed_retry"
+                        result.statements_executed = existing["statements_executed"]
+                        return result
                     if existing["checksum"] == result.checksum and step_complete and (
                         existing["status"] == "APPLIED" or _script_key(script) == "56_v4_4_10_runtime_repair"
                     ):
@@ -3087,8 +3255,11 @@ def _order_successor_recovery(database: str, config: dict[str, Any], scripts: li
     first; the normal chain still runs afterwards, including successor checks.
     """
     version = MIGRATION_VERSION if version is None else version
-    if database=='pg' and version in {'5.0.4', '5.0.5'}:
-        if version == '5.0.5' and (not scripts or [p.name for p in scripts] == ['121_v5_0_5_pg_context_self_read.sql']):
+    if database=='pg' and version in {'5.0.4', '5.0.5', '5.0.6'}:
+        if version in {'5.0.5', '5.0.6'} and all(
+            path.name in {'121_v5_0_5_pg_context_self_read.sql', DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT}
+            for path in scripts
+        ):
             return scripts
         repair=next((path for path in scripts if path.name=='120_v5_0_4_pg_source_kind_repair.sql'),None)
         if repair is None:
@@ -3143,8 +3314,8 @@ def _connect_for_preflight(database: str, config: dict[str, Any]) -> Any:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", choices=("all", "oracle", "pg", "yashandb"), default="all")
-    parser.add_argument("--version", choices=("4.0.1", "4.1.0", "4.2.0", "4.2.1", "4.3.0", "4.3.1", "4.3.2", "4.3.3", "4.3.4", "4.3.5", "4.3.6", "4.3.7", "4.4.0", "4.4.1", "4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.4.6", "4.4.8", "4.4.9", "4.4.10", "4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5"), default="4.1.0")
-    parser.add_argument("--from-version", choices=("5.0.1", "5.0.2", "5.0.3", "5.0.4"),
+    parser.add_argument("--version", choices=("4.0.1", "4.1.0", "4.2.0", "4.2.1", "4.3.0", "4.3.1", "4.3.2", "4.3.3", "4.3.4", "4.3.5", "4.3.6", "4.3.7", "4.4.0", "4.4.1", "4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.4.6", "4.4.8", "4.4.9", "4.4.10", "4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6"), default="4.1.0")
+    parser.add_argument("--from-version", choices=("5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6"),
                         help="declare a supported stable transition and require exact applied predecessor evidence")
     parser.add_argument("--edition", choices=("community", "enterprise"), default="community",
                         help="v4.2 scheduler scope; Community excludes Enterprise HA objects")
@@ -3162,7 +3333,7 @@ def main() -> int:
         help="confirm database-side backup/recovery responsibility before applying migrations",
     )
     args = parser.parse_args()
-    if args.from_version and (args.from_version, args.version) not in {('5.0.1','5.0.2'),('5.0.2','5.0.3'),('5.0.3','5.0.4'),('5.0.4','5.0.5')}:
+    if args.from_version and (args.from_version, args.version) not in {('5.0.1','5.0.2'),('5.0.2','5.0.3'),('5.0.3','5.0.4'),('5.0.4','5.0.5'),('5.0.5','5.0.6'),('5.0.6','5.0.6')}:
         parser.error('--from-version requires a declared supported stable transition')
 
     global MIGRATION_VERSION, MIGRATION_EDITION, MIGRATION_FROM_VERSION
@@ -3312,7 +3483,7 @@ def main() -> int:
                 if not result.passed:
                     break
             if not per_script:
-                if (MIGRATION_VERSION, MIGRATION_FROM_VERSION) != ('5.0.5', '5.0.4'):
+                if (MIGRATION_FROM_VERSION, MIGRATION_VERSION) not in {('5.0.4', '5.0.5'), ('5.0.5', '5.0.6')}:
                     raise ValueError('No-op apply requires the reviewed application-only transition')
                 aggregate = MigrationResult(database=database, passed=True, script='application-only',
                     mode='apply', checksum=hashlib.sha256(b'').hexdigest(), ledger_status='already_applied',

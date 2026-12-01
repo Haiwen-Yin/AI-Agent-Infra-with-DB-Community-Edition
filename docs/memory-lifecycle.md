@@ -1,4 +1,4 @@
-# Versioned Memory Lifecycle - AI Agent Infra with DB v5.0.5
+# Versioned Memory Lifecycle - AI Agent Infra with DB v5.0.6
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -112,15 +112,15 @@ or hidden Dashboard control does not grant access.
 Run the journaled upgrade with a recoverable backup record:
 
 ```bash
-bash scripts/install_platform.sh upgrade --version 5.0.5 \
-  --from-version 5.0.4 \
+bash scripts/install_platform.sh upgrade --version 5.0.6 \
+  --from-version 5.0.5 \
   --edition community --database pg --config config.json \
   --confirm-database-backup
 ```
 
-This example upgrades v5.0.4; earlier releases use the corresponding intermediate
-packages. Replace the database and edition with this package's supported target. Run the
-complete current baseline; do not stop at these historical introduction steps.
+This example upgrades v5.0.5. Earlier releases use the matching
+intermediate packages. Select this package's supported database and edition.
+Verify the actual migration ledger and schema against the current baseline.
 Step `23_v4_3_2_memory_lifecycle.sql` adopts existing `MEMORY` entities as
 version one without changing their external IDs. Step
 `24_v4_3_2_memory_digest_alignment.sql` then converts legacy adoption digests

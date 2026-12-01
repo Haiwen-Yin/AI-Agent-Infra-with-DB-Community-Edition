@@ -142,15 +142,44 @@ def _access(actor: str, action: str) -> Dict[str, Any]:
     return decision
 
 
-def _scope_clause(actor: str, alias: str = "o", action: str = READ_ACTION) -> tuple[str, Dict[str, Any]]:
+def _current(alias: str) -> str:
+    return (
+        f"{alias}.STATUS = 'ACTIVE' AND {alias}.VALID_FROM <= CURRENT_TIMESTAMP "
+        f"AND ({alias}.VALID_UNTIL IS NULL OR {alias}.VALID_UNTIL > CURRENT_TIMESTAMP)"
+    )
+
+
+def _department_leadership(organization: str) -> str:
+    return (
+        "EXISTS (SELECT 1 FROM CX_ORGANIZATIONS department "
+        "JOIN CX_ORGANIZATION_CLOSURE department_path ON department_path.ANCESTOR_ID = department.ORGANIZATION_ID "
+        "JOIN CX_ORGANIZATION_MEMBERS lead_member ON lead_member.ORGANIZATION_ID = department.ORGANIZATION_ID "
+        "AND lead_member.PRINCIPAL_ID = department.RESPONSIBLE_PRINCIPAL_ID "
+        "JOIN CX_PRINCIPALS leader ON leader.PRINCIPAL_ID = lead_member.PRINCIPAL_ID "
+        f"WHERE department_path.DESCENDANT_ID = {organization} "
+        "AND (NOT EXISTS (SELECT 1 FROM CX_DEPT_LEADER_ORG_SCOPE restriction "
+        "WHERE restriction.DEPARTMENT_ID = department.ORGANIZATION_ID) OR EXISTS ("
+        "SELECT 1 FROM CX_DEPT_LEADER_ORG_SCOPE permitted "
+        "WHERE permitted.DEPARTMENT_ID = department.ORGANIZATION_ID "
+        "AND permitted.ORGANIZATION_ID = department_path.DESCENDANT_ID)) "
+        "AND department.ORGANIZATION_TYPE = 'DEPARTMENT' "
+        "AND leader.PRINCIPAL_ID = :actor_principal_id AND leader.PRINCIPAL_TYPE = 'HUMAN' AND leader.STATUS = 'ACTIVE' "
+        "AND lead_member.MEMBERSHIP_KIND = 'PRIMARY' AND " + _current("department") +
+        " AND " + _current("lead_member") + ")"
+    )
+
+
+def _scope_clause(
+    actor: str, alias: str = "o", action: str = READ_ACTION, *, leadership_only: bool = False,
+) -> tuple[str, Dict[str, Any]]:
     """Compile organization visibility from effective scopes using closure facts."""
     access = _access(actor, action)
     scopes = {str(item).upper() for item in access.get("scopes", [])}
-    if "ALL" in scopes:
+    if "ALL" in scopes and not leadership_only:
         return "1 = 1", {}
     clauses: List[str] = []
     params: Dict[str, Any] = {"actor_principal_id": actor}
-    if scopes & {"ORG_SUBTREE", "OWNED", "ASSIGNED"}:
+    if not leadership_only and scopes & {"ORG_SUBTREE", "OWNED", "ASSIGNED"}:
         if "ORG_SUBTREE" in scopes:
             clauses.append(
                 "EXISTS (SELECT 1 FROM CX_ORGANIZATION_MEMBERS actor_membership "
@@ -173,7 +202,7 @@ def _scope_clause(actor: str, alias: str = "o", action: str = READ_ACTION) -> tu
                 "AND actor_membership.VALID_FROM <= CURRENT_TIMESTAMP "
                 "AND (actor_membership.VALID_UNTIL IS NULL OR actor_membership.VALID_UNTIL > CURRENT_TIMESTAMP))"
             )
-    if "DIRECT_REPORTS" in scopes:
+    if not leadership_only and "DIRECT_REPORTS" in scopes:
         clauses.append(
             "EXISTS (SELECT 1 FROM CX_REPORTING_RELATIONSHIPS direct_report "
             "JOIN CX_ORGANIZATION_MEMBERS report_membership "
@@ -186,8 +215,10 @@ def _scope_clause(actor: str, alias: str = "o", action: str = READ_ACTION) -> tu
             "AND (report_membership.VALID_UNTIL IS NULL OR report_membership.VALID_UNTIL > CURRENT_TIMESTAMP) "
             "AND (direct_report.VALID_UNTIL IS NULL OR direct_report.VALID_UNTIL > CURRENT_TIMESTAMP))"
         )
+    if action == READ_ACTION:
+        clauses.append(f"({_current(alias)} AND {_department_leadership(alias + '.ORGANIZATION_ID')})")
     scope_clause = "(" + " OR ".join(clauses) + ")" if clauses else "1 = 0"
-    if "SECURITY_DOMAIN" in scopes:
+    if "SECURITY_DOMAIN" in scopes and "ALL" not in scopes:
         domain_clause = (
             f"EXISTS (SELECT 1 FROM CX_DOMAIN_MEMBERS actor_domain WHERE actor_domain.SECURITY_DOMAIN_ID = {alias}.SECURITY_DOMAIN_ID "
             "AND actor_domain.PRINCIPAL_ID = :actor_principal_id AND actor_domain.STATUS = 'ACTIVE')"
@@ -260,12 +291,13 @@ def list_options(actor_principal_id: str, *, limit: int = 500) -> List[Dict[str,
 def list_children(actor_principal_id: str, parent_id: str, *, limit: int = 200) -> List[Dict[str, Any]]:
     _require_visible(actor_principal_id, parent_id)
     clause, params = _scope_clause(actor_principal_id, "o")
+    child_clause, _ = _scope_clause(actor_principal_id, "child")
     params.update({"parent_id": parent_id, "limit": _bounded(limit)})
     return _query(
         "SELECT o.ORGANIZATION_ID, o.PARENT_ID, o.ORGANIZATION_CODE, o.ORGANIZATION_NAME, "
         "o.ORGANIZATION_TYPE, o.IS_LEGAL_ENTITY, o.SORT_ORDER, o.STATUS, o.ROW_VERSION, "
         "CASE WHEN EXISTS (SELECT 1 FROM CX_ORGANIZATIONS child WHERE child.PARENT_ID = o.ORGANIZATION_ID "
-        "AND child.STATUS <> 'DELETED') THEN 1 ELSE 0 END AS HAS_CHILDREN "
+        "AND child.STATUS <> 'DELETED' AND " + child_clause + ") THEN 1 ELSE 0 END AS HAS_CHILDREN "
         "FROM CX_ORGANIZATIONS o WHERE o.PARENT_ID = :parent_id AND o.STATUS <> 'DELETED' AND " + clause + " "
         "ORDER BY o.SORT_ORDER, o.ORGANIZATION_NAME, o.ORGANIZATION_ID " + _limit(), params,
     )
@@ -304,8 +336,129 @@ def get_detail(actor_principal_id: str, organization_id: str) -> Dict[str, Any]:
     return row
 
 
+def _department_leader_candidates(organization_id: str) -> tuple[str, Dict[str, Any]]:
+    return (
+        "FROM CX_ORGANIZATION_MEMBERS m "
+        "JOIN CX_PRINCIPALS p ON p.PRINCIPAL_ID = m.PRINCIPAL_ID "
+        "WHERE m.ORGANIZATION_ID = :organization_id AND m.MEMBERSHIP_KIND = 'PRIMARY' "
+        "AND p.PRINCIPAL_TYPE = 'HUMAN' AND p.STATUS = 'ACTIVE' AND " + _current("m") + " "
+        "AND EXISTS (SELECT 1 FROM CX_HUMAN_IDENTITIES i "
+        "WHERE i.PRINCIPAL_ID = p.PRINCIPAL_ID AND i.STATUS = 'ACTIVE')",
+        {"organization_id": organization_id},
+    )
+
+
+def _leader_policy(query: Any, organization_id: str) -> Optional[List[str]]:
+    rows = _rows(query(
+        "SELECT ORGANIZATION_ID FROM CX_DEPT_LEADER_ORG_SCOPE WHERE DEPARTMENT_ID = :department_id "
+        "ORDER BY ORGANIZATION_ID", {"department_id": organization_id},
+    ))
+    return [str(row["organization_id"]) for row in rows if str(row["organization_id"]) != organization_id] if rows else None
+
+
+def _leader_descendants(actor: str, organization_id: str, *, outside: bool = False) -> tuple[str, Dict[str, Any]]:
+    scope, params = _scope_clause(actor, "o", CHANGE_ACTION)
+    params["department_id"] = organization_id
+    relation = (
+        " FROM CX_ORGANIZATIONS o JOIN CX_ORGANIZATION_CLOSURE c ON c.DESCENDANT_ID = o.ORGANIZATION_ID "
+        "WHERE c.ANCESTOR_ID = :department_id AND c.DESCENDANT_ID <> :department_id AND " + _current("o")
+    )
+    return relation + (" AND NOT (" + scope + ")" if outside else " AND " + scope), params
+
+
+def _can_grant_all_descendants(query: Any, actor: str, department_id: str) -> bool:
+    relation, params = _leader_descendants(actor, department_id, outside=True)
+    return not query("SELECT o.ORGANIZATION_ID " + relation, params)
+
+
+def _require_leader_scope(query: Any, actor: str, department_id: str, descendants: Optional[List[str]]) -> None:
+    department_scope, department_params = _scope_clause(actor, "o", CHANGE_ACTION)
+    if not query(
+        "SELECT o.ORGANIZATION_ID FROM CX_ORGANIZATIONS o WHERE o.ORGANIZATION_ID = :department_id "
+        "AND o.ORGANIZATION_TYPE = 'DEPARTMENT' AND " + _current("o") + " AND " + department_scope,
+        dict(department_params, department_id=department_id),
+    ):
+        raise OrganizationError("active department is unavailable")
+    if descendants is None:
+        if not _can_grant_all_descendants(query, actor, department_id):
+            raise OrganizationError("leader scope must contain only authorized active descendants")
+        return
+    if not descendants:
+        return
+    relation, params = _leader_descendants(actor, department_id)
+    names = [f"descendant_{index}" for index in range(len(descendants))]
+    params.update(zip(names, descendants))
+    rows = query(
+        "SELECT o.ORGANIZATION_ID " + relation +
+        " AND o.ORGANIZATION_ID IN (" + ", ".join(":" + name for name in names) + ")", params,
+    )
+    if len(rows) != len(descendants):
+        raise OrganizationError("leader scope must contain only authorized active descendants")
+
+
+def department_leader_options(actor: str, organization_id: str, term: str = "", scope_term: str = "") -> Dict[str, Any]:
+    _require_visible(actor, organization_id, CHANGE_ACTION)
+    department = _query_one(
+        "SELECT ORGANIZATION_NAME, RESPONSIBLE_PRINCIPAL_ID, ROW_VERSION FROM CX_ORGANIZATIONS o "
+        "WHERE o.ORGANIZATION_ID = :organization_id AND o.ORGANIZATION_TYPE = 'DEPARTMENT' AND " + _current("o"),
+        {"organization_id": organization_id},
+    )
+    if not department:
+        raise OrganizationError("active department is unavailable")
+    candidates, params = _department_leader_candidates(organization_id)
+    params.update(limit=100, existing=department.get("responsible_principal_id"))
+    if term.strip():
+        params["pattern"] = "%" + _text(term, "query", 128).upper().replace("%", " ").replace("_", " ") + "%"
+        candidates += " AND (p.PRINCIPAL_ID = :existing OR UPPER(p.DISPLAY_NAME) LIKE :pattern)"
+    descendant_sql, scope_params = _leader_descendants(actor, organization_id)
+    policy = _leader_policy(_query, organization_id)
+    descendants = "SELECT o.ORGANIZATION_ID, o.ORGANIZATION_NAME, o.ORGANIZATION_CODE " + descendant_sql
+    selected = _query(
+        descendants + " AND EXISTS (SELECT 1 FROM CX_DEPT_LEADER_ORG_SCOPE permitted "
+        "WHERE permitted.DEPARTMENT_ID = :department_id AND permitted.ORGANIZATION_ID = o.ORGANIZATION_ID) "
+        "ORDER BY o.ORGANIZATION_NAME, o.ORGANIZATION_ID", scope_params,
+    ) if policy else []
+    scope_params["limit"] = 100
+    if scope_term.strip():
+        scope_params["scope_pattern"] = "%" + _text(scope_term, "query", 128).upper().replace("%", " ").replace("_", " ") + "%"
+        descendants += " AND (UPPER(o.ORGANIZATION_NAME) LIKE :scope_pattern OR UPPER(o.ORGANIZATION_CODE) LIKE :scope_pattern)"
+    return {
+        "department": department,
+        "scope_mode": "ALL" if policy is None else ("SELECTED" if policy else "SELF"),
+        "can_grant_all": _can_grant_all_descendants(_query, actor, organization_id),
+        "scope_selected": selected,
+        "scope_items": _query(descendants + " ORDER BY o.ORGANIZATION_NAME, o.ORGANIZATION_ID " + _limit(), scope_params),
+        "items": _query(
+            "SELECT p.PRINCIPAL_ID, p.DISPLAY_NAME " + candidates +
+            " ORDER BY CASE WHEN p.PRINCIPAL_ID = :existing THEN 0 ELSE 1 END, "
+            "p.DISPLAY_NAME, p.PRINCIPAL_ID " + _limit(), params,
+        ),
+    }
+
+
+def _require_department_leader_member(query_one: Any, organization_id: str, principal_id: str) -> None:
+    if not principal_id:
+        return
+    candidates, params = _department_leader_candidates(organization_id)
+    params["candidate"] = principal_id
+    if not query_one("SELECT p.PRINCIPAL_ID " + candidates + " AND p.PRINCIPAL_ID = :candidate", params):
+        raise OrganizationError("department leader must be an active primary member with a login")
+
+
 def list_people(actor_principal_id: str, organization_id: str, *, limit: int = 200) -> List[Dict[str, Any]]:
-    _require_visible(actor_principal_id, organization_id, PEOPLE_ACTION)
+    leadership = _directory_leadership_scope(actor_principal_id, organization_id, PEOPLE_ACTION)
+    if leadership is not None:
+        scope, params = leadership
+        params.update(organization_id=organization_id, limit=_bounded(limit))
+        return _query(
+            "SELECT m.MEMBERSHIP_ID, m.ORGANIZATION_ID, m.PRINCIPAL_ID, m.MEMBERSHIP_KIND, "
+            "p.DISPLAY_NAME, p.STATUS AS PRINCIPAL_STATUS "
+            "FROM CX_ORGANIZATION_MEMBERS m JOIN CX_PRINCIPALS p ON p.PRINCIPAL_ID = m.PRINCIPAL_ID "
+            "JOIN CX_ORGANIZATIONS o ON o.ORGANIZATION_ID = m.ORGANIZATION_ID "
+            "WHERE m.ORGANIZATION_ID = :organization_id AND p.PRINCIPAL_TYPE = 'HUMAN' AND "
+            + _current("m") + " AND " + scope +
+            " ORDER BY m.MEMBERSHIP_KIND, p.DISPLAY_NAME, m.PRINCIPAL_ID " + _limit(), params,
+        )
     return _query(
         "SELECT m.MEMBERSHIP_ID, m.ORGANIZATION_ID, m.PRINCIPAL_ID, m.MEMBERSHIP_KIND, "
         "m.MEMBERSHIP_ROLE, m.VALID_FROM, m.VALID_UNTIL, m.SOURCE_TYPE, m.STATUS, m.ROW_VERSION, "
@@ -321,20 +474,52 @@ def list_people(actor_principal_id: str, organization_id: str, *, limit: int = 2
     )
 
 
+def _directory_leadership_scope(actor: str, organization_id: str, action: str) -> Optional[tuple[str, Dict[str, Any]]]:
+    """Keep existing directory privileges and add only the scoped leadership projection."""
+    access = identity_api.effective_access(actor, action)
+    allowed = access["decision"] == "ALLOW"
+    if allowed and _visible_organization(actor, organization_id, action):
+        return None
+    if not allowed and any(str(source).startswith("override:") for source in access.get("sources", [])):
+        raise PermissionError(f"permission denied: {action}")
+    scope, params = _scope_clause(actor, leadership_only=True)
+    return scope, params
+
+
 def list_agent_relationships(actor_principal_id: str, *, organization_id: str = "", principal_id: str = "", limit: int = 200) -> List[Dict[str, Any]]:
-    _access(actor_principal_id, AGENT_ACTION)
     if not organization_id and not principal_id:
         raise OrganizationError("organization_id or principal_id is required")
     params: Dict[str, Any] = {"limit": _bounded(limit)}
     where = ""
     if organization_id:
-        _require_visible(actor_principal_id, organization_id, AGENT_ACTION)
+        leadership = _directory_leadership_scope(actor_principal_id, organization_id, AGENT_ACTION)
+        if leadership is not None:
+            scope, scope_params = leadership
+            params.update(scope_params, organization_id=organization_id)
+            domain = ""
+            if "SECURITY_DOMAIN" in identity_api._active_scopes(actor_principal_id):
+                domain = " AND " + identity_api._agent_security_domain_clause(":actor_principal_id")
+            return _query(
+                "SELECT ar.RELATIONSHIP_ID, ar.AGENT_ID, ar.PRINCIPAL_ID, ar.RELATIONSHIP_ROLE, "
+                "p.STATUS AS AGENT_STATUS FROM CX_AGENT_RELATIONSHIPS ar "
+                "JOIN CX_PRINCIPALS p ON p.PRINCIPAL_ID = ar.AGENT_ID "
+                "JOIN CX_ORGANIZATIONS o ON o.ORGANIZATION_ID = :organization_id "
+                "WHERE ar.RELATIONSHIP_ROLE = 'PRIMARY_OWNER' AND ar.STATUS = 'ACTIVE' "
+                "AND (ar.RESPONSIBLE_ORGANIZATION_ID = o.ORGANIZATION_ID OR "
+                "(ar.RESPONSIBLE_ORGANIZATION_ID IS NULL AND EXISTS "
+                "(SELECT 1 FROM CX_ORGANIZATION_MEMBERS m WHERE m.ORGANIZATION_ID = o.ORGANIZATION_ID "
+                "AND m.PRINCIPAL_ID = ar.PRINCIPAL_ID AND m.MEMBERSHIP_KIND = 'PRIMARY' AND "
+                + _current("m") + "))) "
+                "AND p.PRINCIPAL_TYPE = 'AGENT' AND " + scope + domain +
+                " ORDER BY ar.PRINCIPAL_ID, ar.AGENT_ID " + _limit(), params,
+            )
         params["organization_id"] = organization_id
         where = (
             "EXISTS (SELECT 1 FROM CX_ORGANIZATION_MEMBERS m WHERE m.PRINCIPAL_ID = ar.PRINCIPAL_ID "
             "AND m.ORGANIZATION_ID = :organization_id AND m.STATUS = 'ACTIVE')"
         )
     else:
+        _access(actor_principal_id, AGENT_ACTION)
         principal_id = _text(principal_id, "principal_id", 256, required=True)
         if not identity_api._principal_visible_to(actor_principal_id, principal_id):
             raise OrganizationError("principal is unavailable")
@@ -528,6 +713,9 @@ def organization_graph(
                 if any(node["id"] == "person:" + pid for node in nodes):
                     edges.append({"id": "agent-rel:" + str(rel["relationship_id"]), "from": "person:" + pid,
                                   "to": "agent:" + aid, "kind": rel.get("relationship_role")})
+                else:
+                    edges.append({"id": "agent-rel:" + str(rel["relationship_id"]), "from": "org:" + focus,
+                                  "to": "agent:" + aid, "kind": "CONTAINS"})
                 if len(nodes) >= budget:
                     break
     if focus and normalized_mode == "ANOMALIES":
@@ -678,7 +866,7 @@ def _canonical_operation(operation_type: str, target_id: str, payload: Mapping[s
     allowed = {
         "CREATE_ORGANIZATION": {"organization_id", "parent_id", "organization_code", "organization_name", "organization_type", "is_legal_entity", "sort_order", "responsible_principal_id", "security_domain_id", "source_type"},
         "RENAME_ORGANIZATION": {"organization_name"},
-        "UPDATE_ORGANIZATION": {"organization_code", "organization_type", "sort_order", "responsible_principal_id", "security_domain_id"},
+        "UPDATE_ORGANIZATION": {"organization_code", "organization_type", "sort_order", "responsible_principal_id", "security_domain_id", "leader_visible_descendant_ids"},
         "MOVE_ORGANIZATION": {"parent_id"},
         "RETIRE_ORGANIZATION": {"reason"},
         "ADD_MEMBERSHIP": {"membership_id", "organization_id", "principal_id", "membership_kind", "membership_role", "valid_from", "valid_until", "source_type"},
@@ -699,6 +887,13 @@ def _canonical_operation(operation_type: str, target_id: str, payload: Mapping[s
         target = clean["organization_id"]
     if operation == "RENAME_ORGANIZATION":
         clean["organization_name"] = _text(clean.get("organization_name"), "organization_name", 256, required=True)
+    if "responsible_principal_id" in clean:
+        clean["responsible_principal_id"] = _text(clean["responsible_principal_id"], "responsible_principal_id", 128) or None
+    if "leader_visible_descendant_ids" in clean and clean["leader_visible_descendant_ids"] is not None:
+        descendants = clean["leader_visible_descendant_ids"]
+        if not isinstance(descendants, list) or len(descendants) > 200 or not all(isinstance(item, str) for item in descendants):
+            raise OrganizationError("leader scope must be a list of at most 200 descendants")
+        clean["leader_visible_descendant_ids"] = sorted({_text(item, "organization_id", 128, required=True) for item in descendants})
     if operation in {"ADD_MEMBERSHIP", "END_MEMBERSHIP"} and "membership_kind" in clean:
         clean["membership_kind"] = str(clean["membership_kind"]).upper()
         if clean["membership_kind"] not in MEMBERSHIP_KINDS:
@@ -751,6 +946,8 @@ def append_operation(
         and not str((command or {}).get("organization_id") or "").strip()
     )
     operation = _canonical_operation(operation_type, target_id, command, expected_row_version)
+    if "leader_visible_descendant_ids" in operation["payload"] and normalized_target_type != "ORGANIZATION":
+        raise OrganizationError("operation target type is invalid")
     operation["target_type"] = normalized_target_type
     existing = _operations(change_id)
     if operation["operation_type"] == "CREATE_ORGANIZATION":
@@ -783,6 +980,16 @@ def append_operation(
             _require_visible(actor_principal_id, parent_id, CHANGE_ACTION)
     elif normalized_target_type == "ORGANIZATION":
         _require_visible(actor_principal_id, operation["target_id"], CHANGE_ACTION)
+        if "leader_visible_descendant_ids" in operation["payload"]:
+            _require_leader_scope(_query, actor_principal_id, operation["target_id"],
+                                  operation["payload"]["leader_visible_descendant_ids"])
+        if operation["operation_type"] == "UPDATE_ORGANIZATION" and "responsible_principal_id" in operation["payload"]:
+            department = _query_one(
+                "SELECT ORGANIZATION_TYPE FROM CX_ORGANIZATIONS WHERE ORGANIZATION_ID = :organization_id",
+                {"organization_id": operation["target_id"]},
+            )
+            if str((department or {}).get("organization_type") or "").upper() == "DEPARTMENT":
+                _require_department_leader_member(_query_one, operation["target_id"], operation["payload"]["responsible_principal_id"])
     elif normalized_target_type == "MEMBERSHIP":
         organization_id = str(operation["payload"].get("organization_id") or "")
         if not organization_id:
@@ -1150,7 +1357,10 @@ def _operation_snapshot_tx(tx: Any, item: Mapping[str, Any]) -> Dict[str, Any]:
     target = str(item.get("target_id") or "")
     payload = item.get("payload") or {}
     if target_type == "ORGANIZATION":
-        return _snapshot_tx(tx, target)
+        snapshot = _snapshot_tx(tx, target)
+        if snapshot and str(snapshot.get("organization_type") or "").upper() == "DEPARTMENT":
+            snapshot["leader_visible_descendant_ids"] = _leader_policy(tx.query, target)
+        return snapshot
     if target_type == "MEMBERSHIP":
         membership_id = str(payload.get("membership_id") or target)
         return _row(tx.query_one(
@@ -1211,6 +1421,17 @@ def _apply_operation_tx(tx: Any, item: Mapping[str, Any], actor: str) -> tuple[D
         if changed != 1:
             raise OrganizationConflict("organization row changed concurrently")
     elif kind == "UPDATE_ORGANIZATION":
+        organization_type = str(payload.get("organization_type", before.get("organization_type")) or "").upper()
+        leader = payload.get("responsible_principal_id", before.get("responsible_principal_id"))
+        leader_changed = "responsible_principal_id" in payload and leader != before.get("responsible_principal_id")
+        explicit_scope = "leader_visible_descendant_ids" in payload
+        if explicit_scope and (organization_type != "DEPARTMENT" or not leader or before.get("status") != "ACTIVE"):
+            raise OrganizationError("leader scope requires an active department and appointed leader")
+        if (
+            organization_type == "DEPARTMENT"
+            and ("responsible_principal_id" in payload or "organization_type" in payload or explicit_scope)
+        ):
+            _require_department_leader_member(tx.query_one, target, leader)
         assignments: List[str] = []
         params: Dict[str, Any] = {"organization_id": target, "updated_by": actor,
                                   "expected_version": int(item.get("expected_version") if item.get("expected_version") is not None else before.get("row_version") or 0)}
@@ -1221,15 +1442,28 @@ def _apply_operation_tx(tx: Any, item: Mapping[str, Any], actor: str) -> tuple[D
             if field in payload:
                 assignments.append(column + " = :" + field)
                 params[field] = payload[field]
-        if not assignments:
+        if not assignments and not explicit_scope:
             raise OrganizationError("organization metadata update is empty")
+        assignments.extend(("ROW_VERSION = ROW_VERSION + 1", "UPDATED_BY = :updated_by", "UPDATED_AT = CURRENT_TIMESTAMP"))
         changed = tx.execute(
-            "UPDATE CX_ORGANIZATIONS SET " + ", ".join(assignments) + ", ROW_VERSION = ROW_VERSION + 1, "
-            "UPDATED_BY = :updated_by, UPDATED_AT = CURRENT_TIMESTAMP WHERE ORGANIZATION_ID = :organization_id "
+            "UPDATE CX_ORGANIZATIONS SET " + ", ".join(assignments) + " WHERE ORGANIZATION_ID = :organization_id "
             "AND ROW_VERSION = :expected_version AND STATUS <> 'DELETED'", params,
         )
         if changed != 1:
             raise OrganizationConflict("organization row changed concurrently")
+        if explicit_scope or leader_changed or (
+            before.get("organization_type") == "DEPARTMENT" and organization_type != "DEPARTMENT"
+        ):
+            descendants = payload.get("leader_visible_descendant_ids", [])
+            tx.execute("DELETE FROM CX_DEPT_LEADER_ORG_SCOPE WHERE DEPARTMENT_ID = :department_id",
+                       {"department_id": target})
+            if organization_type == "DEPARTMENT" and leader and descendants is not None:
+                for organization_id in [target, *descendants]:
+                    tx.execute(
+                        "INSERT INTO CX_DEPT_LEADER_ORG_SCOPE (DEPARTMENT_ID, ORGANIZATION_ID) "
+                        "VALUES (:department_id, :organization_id)",
+                        {"department_id": target, "organization_id": organization_id},
+                    )
     elif kind == "MOVE_ORGANIZATION":
         changed = tx.execute(
             "UPDATE CX_ORGANIZATIONS SET PARENT_ID = :parent_id, ROW_VERSION = ROW_VERSION + 1, "
@@ -1436,6 +1670,11 @@ def _publish_change(
             structural = structural or changed_structure
             history.append((item, before, after, scope_organization_id))
         closure_rows = _rebuild_closure_tx(tx) if structural else 0
+        for item, _, _, organization_id in history:
+            payload = item.get("payload") or {}
+            if "leader_visible_descendant_ids" in payload:
+                _require_leader_scope(tx.query, str(change["author_principal_id"]), organization_id,
+                                      payload["leader_visible_descendant_ids"])
         version_id = _id("OV")
         published_version = current_version["version_number"] + 1
         content_digest = _digest([

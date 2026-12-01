@@ -1,4 +1,4 @@
-# 川序社区版 v5.0.5
+# 川序社区版 v5.0.6
 
 外部 Agent 注册后必须进入持续受管工作：动作前使用相关授权知识与记忆，关键
 节点记录事实，及时保存必要私有记忆，结束提供真实回执。企业运行方必须在可信
@@ -30,11 +30,11 @@ Portal 对话分配平台托管的本地 Agent。
 
 ## 当前版本
 
-v5.0.5 改进管理频道流式处理，将检索得分与证据充分性分开，并在共享问答发布前
+v5.0.6 改进管理频道流式处理，将检索得分与证据充分性分开，并在共享问答发布前
 检查有限的引用与表达规则。这些检查不提供校准正确概率，也不逐句证明事实正确。
 知识/记忆页面采用独立、有界加载，Portal 策略和 Agent 资产导航统一布局，并兼容
 普通 HTTP 下的请求标识生成。配置化来源采集及故障报告草稿仍需独立审核和晋升。
-已验证边界见[发布说明](RELEASE_NOTES_v5.0.5.md)和
+已验证边界见[发布说明](RELEASE_NOTES_v5.0.6.md)和
 [回答质量](docs/answer-quality_zh.md)。
 
 ## 安装与初始化
@@ -57,7 +57,7 @@ v5.0.5 改进管理频道流式处理，将检索得分与证据充分性分开�
    [最小权限](docs/minimum-privileges_zh.md)完成核验。
 4. 将初始管理员密码存入权限为 `0600` 的文件。执行
    `bash scripts/install_platform.sh initialize --database DB --edition EDITION
-   --version 5.0.5 --config /绝对路径/config.json --admin-password-file
+   --version 5.0.6 --config /绝对路径/config.json --admin-password-file
    /绝对路径/password-file`。将 `DB` 替换为支持的数据库标识，将 `EDITION`
    替换为 `community` 或 `enterprise`。
 5. 执行 `./start_web_server.sh start`。Dashboard 入口为 `/app/`，Portal 入口
@@ -94,13 +94,14 @@ v5.0.5 改进管理频道流式处理，将检索得分与证据充分性分开�
 - [架构说明](docs/architecture_zh.md)与[API 参考](docs/api-reference_zh.md)
 - [Agent 扩展](docs/agent-extensions_zh.md)与[DB4A2A](docs/db4a2a_zh.md)
 - [连续性操作](docs/continuity-operations_zh.md)
+- [任务溯源与分支合并](docs/property-graph-lineage_zh.md)
 - [记忆证据、工作便签与任务复盘](docs/memory-working-notes_zh.md)
 - [Agent 资产、上下文预算与来源同步](docs/agent-context-assets_zh.md)
 - [共享问答与最终回答验收](docs/answer-quality_zh.md)
 - [安全说明](docs/security_zh.md)与[交付验证](docs/release-signing_zh.md)
 - [原生 Agent 退役与账户状态前置](docs/native-identity_zh.md)
 - [访问 IP 配置与本机恢复](docs/source-ip-access_zh.md)
-- [版本说明](RELEASE_NOTES_v5.0.5.md)
+- [版本说明](RELEASE_NOTES_v5.0.6.md)
 
 模型能力按供应商与模型逐项验证。受控集成继续执行授权、隔离、运行限额及数据库
 审计检查。社区包不包含企业版专属代码和 SQL。人用户自助注册与外部 Agent 注册

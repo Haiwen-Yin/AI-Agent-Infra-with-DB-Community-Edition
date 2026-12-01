@@ -1,10 +1,15 @@
-# 迁移指南 v5.0.5
+# 迁移指南 v5.0.6
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
 [English](migration.md)
 
 ## 当前合同
+
+v5.0.6 使用生成的基线，明确选择 v5.0.5 作为升级来源。
+在 PostgreSQL、Oracle 和崖山数据库上，迁移 122 保存部门负责人的下级可见范围，迁移 123 保存上下文合并和任务溯源记录。
+升级时先核对前序结构及已应用 SQL 的摘要，再执行缺少的迁移。已有的 v5.0.6 安装使用 `--from-version 5.0.6` 执行同版本升级。
+[属性图使用指南](property-graph-lineage_zh.md)
 
 此包支持 **oracle, pg, yashandb**。其生成的基线清单和校验和定义了有序的部署合同。v5.0.0 保留现有架构，并通过 `102_v5_0_0_network_access.sql` 增加来源 IP 策略实体；打包和产品标识的变化不构成重命名或修改已应用 SQL 的理由。
 v5.0.1 新增 103–105，分别提供记忆质量、上下文资产及最终回答验收，生成的目标终点
@@ -84,15 +89,14 @@ Oracle、YashanDB 升级前，需由 SYS 在原有的确切应用 PDB 中单独�
 
 ```bash
 bash scripts/install_platform.sh upgrade \
-  --database pg --edition community --version 5.0.5 \
-  --from-version 5.0.4 \
+  --database pg --edition community --version 5.0.6 \
+  --from-version 5.0.5 \
   --config /absolute/path/config.json \
   --confirm-database-backup
 ```
 
-从 v5.0.4 升到 v5.0.5 时，`--from-version 5.0.4` 会先检查前序真实结构及
-APPLIED 校验和，再由 PostgreSQL 执行 121；其他受支持底座保持终点 119。
-更早版本应使用对应历史软件包逐级转换，本命令不支持跳过版本。续跑保留原日志声明的前序版本；
+安装器先核对前序真实结构及 APPLIED 校验和，再执行该升级路径需要的迁移。
+更早版本使用对应历史软件包逐级转换。续跑保留原日志声明的前序版本；
 旧的未声明日志不能重新标成已核验的升级。初始化和其他版本迁移不使用此参数。
 
 将数据库和社区版/企业版参数替换为此软件包支持的值。
@@ -144,10 +148,10 @@ PostgreSQL 在历史状态分区 Task Plan 表没有全局 PLAN_ID 键的情况�
 
 ```bash
 bash scripts/install_platform.sh status \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 bash scripts/install_platform.sh resume \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 ```
 
@@ -157,7 +161,7 @@ bash scripts/install_platform.sh resume \
 
 ```bash
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config /absolute/path/config.json
 ```
 

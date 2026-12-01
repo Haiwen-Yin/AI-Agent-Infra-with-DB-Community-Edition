@@ -11,6 +11,12 @@ export function commandQuery(body: string): string | null {
   return match ? match[1].toLowerCase() : null;
 }
 
+export function commandDraft(key: string, example?: string | null, executionMode?: string): string {
+  const draft = example?.trim() || `/platform ${key}`;
+  if (executionMode === "DIRECT_READ") return draft.replace(/\s+\[(?:reason|原因|command_key)\]$/i, "");
+  return draft;
+}
+
 // Keep identity bindings only for untouched spans; retyping a name cannot
 // silently transfer a selected mention to a different principal.
 export function rebaseMentions(previous: string, next: string, mentions: Mention[]): Mention[] {
@@ -44,5 +50,9 @@ export function selectedMentionIds(body: string, mentions: Mention[], memberIds:
 }
 
 export function hasCommandPlaceholders(body: string): boolean {
-  return /^\/platform\s/i.test(body) && /<[^>\n]+>|\[(?:reason|原因)\]/i.test(body);
+  return commandPlaceholder(body) !== null;
+}
+
+export function commandPlaceholder(body: string): RegExpMatchArray | null {
+  return /^\s*\/platform\s/i.test(body) ? body.match(/<[^>\n]+>|\[(?:reason|原因|command_key)\]/i) : null;
 }

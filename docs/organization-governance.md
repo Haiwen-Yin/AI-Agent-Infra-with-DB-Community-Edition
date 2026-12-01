@@ -1,4 +1,4 @@
-# Organization Governance - AI Agent Infra with DB v5.0.5
+# Organization Governance - AI Agent Infra with DB v5.0.6
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -31,6 +31,23 @@ preview profile.
   Web canvas is a replaceable, post-authorization projection.
 
 ## Graphical Workspace
+
+In the desktop Dashboard Organization workspace, select a department and choose **Set department leader**.
+Pick an active user whose primary organization is the department, or clear the
+current leader. Add the change to a draft and follow the edition's normal
+validation and publication workflow.
+
+Choose **Organization visibility** for this department only, all descendants,
+or individually selected descendants. Select deeper organizations separately.
+Existing appointments retain their configured visibility. A new appointment
+defaults to the leader's own department.
+
+Once published, the leader can open authorized organizations in the
+**People assignment** and **Agent responsibility** views. The Agent's active
+primary ownership record determines its affiliation. Its explicit responsible
+organization takes precedence, with the owner's primary organization as the
+fallback. The authorization applies to read-only organization views and ends
+when the appointment, primary membership, or department ceases to be active.
 
 The Organization page provides deterministic hierarchical layout, progressive
 subtree loading, bounded search, vertical or horizontal orientation, and four

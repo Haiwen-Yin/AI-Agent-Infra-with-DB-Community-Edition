@@ -1,0 +1,104 @@
+# v5.0.6 release notes / 版本说明
+
+Release date / 发布日期 · 2026-12-01
+
+## Agent guidance / Agent 使用指南
+
+The root Skill, managed-work guides and platform learning explain the
+first managed task, including exact learning and Knowledge reads, separate
+Work checkpoint and private Memory records, and versioned readback.
+
+External Agents can use their own Bearer token to read authorized learning
+material before joining a Channel. Both learning and customer Knowledge reads
+require `knowledge.read`. Community and AgentX provide optional learning
+packages for administrators to import. The three Enterprise packages bundle
+platform learning.
+
+根 Skill、受管工作规约和平台学习资料说明首次受管任务的操作步骤，涵盖
+指南和知识的精确回读、工作检查点与私有记忆的分别记录，以及版本核对。
+外部 Agent 在加入频道前就可使用自己的 Bearer 令牌读取获授权的学习资料。平台学习
+和客户知识的读取均要求 `knowledge.read`。统一社区版和 AgentX 的学习资料由管理员
+按需导入，三个企业版内置平台学习资料。
+
+## Community deployment identity / 社区版运行底座
+
+Unified Community displays the server-selected database label on Dashboard
+and Portal, including sign-in. The target is derived from deployment selection.
+
+统一社区版在 Dashboard、Portal 和登录界面显示实际部署选中的数据库底座。
+
+## Dashboard and management Channel / Dashboard 与管理频道
+
+Dashboard and Portal use shared layouts and controls. Bilingual browser checks
+covered navigation, deep links and representative interactions at desktop and
+mobile widths. The management Channel keeps command rejection reasons visible
+below the composer. The `/` picker and the Platform commands panel insert
+editable drafts. Direct reads such as `/platform HEALTH_READ` omit optional
+placeholders. For commands with required inputs, the composer selects the
+first placeholder. Sending remains a separate action subject to current
+authorization and approval rules.
+
+Dashboard 和 Portal 使用共享布局与控件。中英文浏览器检查覆盖桌面和窄屏下的导航、
+深链接及代表性交互。管理频道会在输入框下方持续显示命令被拒绝的原因。`/` 补全按钮
+和「平台命令」面板都插入可编辑草稿。`/platform HEALTH_READ` 这类只读命令省略可选
+占位符，有必填参数的命令会选中第一个必填项。用户确认发送后，命令按当前权限和审批
+规则执行。
+
+## Deployment choices / 部署选项
+
+Unified Community supports Oracle, PostgreSQL and YashanDB. The three
+Enterprise packages each retain their respective database profile. OpenTenBase
+AgentX uses the PostgreSQL/OpenTenBase foundation through the pg adapter.
+
+统一社区版支持 Oracle、PostgreSQL 和崖山数据库。三个企业版各自使用对应
+的数据库配置。OpenTenBase AgentX 通过 pg 适配器使用 PostgreSQL/OpenTenBase
+底座。
+
+## Upgrade and verification / 升级与验证
+
+All five packages and seven deployment targets passed isolated fresh
+installation and same-product, same-backend upgrades from v5.0.5, covering 14
+paths. Upgrades check the predecessor's native schema and migration ledger.
+Migration 122 adds department-leader scope, and migration 123 adds task lineage
+and branch merge evidence. Follow the matching package README and deployment
+guide. Back up the database before upgrading and run the independent `verify`
+step afterward.
+
+五个软件包、七个部署目标均通过隔离新装及同产品、同底座的 v5.0.5 升级验证，
+共 14 条路径。升级会核对前版的原生结构与迁移台账。迁移 122 增加部门负责人权限
+范围，迁移 123 增加任务溯源和分支合并证据。请按对应包的 README 与部署指南操作，
+升级前备份数据库，升级后独立运行 `verify`。
+
+## Organization visibility / 组织可见范围
+
+Enterprise department leaders can inspect their department's people and Agents.
+Authorized administrators can grant selected upper-level leaders read-only
+visibility into specified lower-level departments. A parent relationship alone
+does not grant visibility.
+
+企业版部门负责人可查看本部门人员和 Agent。获授权的管理员可为上级负责人
+配置对指定下级部门的只读可见范围；部门上下级关系本身不会自动授予查看权限。
+
+## Task lineage and branch merge / 任务溯源与分支合并
+
+Managed task entrypoints retain exact message, context, Memory, Knowledge or
+synchronized Source references. Authorized reviewers can follow recorded Task,
+branch, DB4A2A dispatch, execution, approved SDD baseline, business object and
+connector-receipt relationships. The graph is a bounded read-only view that
+rechecks current authorization. Branch merges preview the common fork point,
+record each accept/omit decision and reason, reject stale inputs, and commit the
+result checkpoint and merge evidence together. Repeating the same committed
+request returns its existing result.
+
+受管任务入口可保留精确的消息、上下文、记忆、知识或同步来源引用。获授权的
+复核人员可以沿已记录的任务、分支、DB4A2A 派发、执行、已批准 SDD 基线、业务对象
+和连接器回执查看关系。关系图是有界只读视图，每次展开均重新检查当前权限。分支
+合并按共同分叉点预览，逐项记录采纳或省略决定及原因，拒绝过期输入，并将结果检查点
+与合并证据一并提交。对已提交请求使用原幂等键重试会返回已有结果。
+
+## Updated materials / 配套资料
+
+The Chuanxu website, standalone narrated demo, OpenTenBase AgentX introduction,
+customer presentation and bilingual whitepapers reflect this release.
+
+川序官网、独立配音演示、OpenTenBase AgentX 介绍站、客户介绍和中英文白皮书已按本版内容更新。

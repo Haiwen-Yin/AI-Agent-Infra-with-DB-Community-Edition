@@ -1,6 +1,7 @@
 import { useUrlState, useUrlParam } from "./useUrlState";
 import { statusLabels, statusLabel } from "./statusLabels";
 import { usePageResource } from "./usePageResource";
+import { newRequestId } from "./requestId";
 import React, { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 import RecordDetails from "./RecordDetails";
 import FindingReview from "./FindingReview";
@@ -57,12 +58,15 @@ import {
 } from "lucide-react";
 import "./app.css";
 import ChannelComposer from "./ChannelComposer";
+import type { ChannelComposerHandle } from "./ChannelComposer";
+import { commandDraft } from "./channelCompletion";
 import ComplianceProfileDetail from "./ComplianceProfileDetail";
 import PortalKnowledgePolicy from "./PortalKnowledgePolicy";
 import NetworkAccessPolicy from "./NetworkAccessPolicy";
 import ContinuityWorkbench from "./ContinuityWorkbench";
 import PortalContinuity from "./PortalContinuity";
 import { useUIPreferences } from "./uiPreferences";
+import { DatabaseLabel, productIdentity } from "./productIdentity";
 
 const GraphRoutePage = lazy(() => import("./pages/GraphPage"));
 
@@ -70,7 +74,6 @@ type Lang = "zh" | "en";
 type Theme = "light" | "dark";
 type Row = Record<string, any>;
 
-const productIdentity: Row = JSON.parse(document.getElementById("cx-product-identity")?.textContent || "{}");
 const productBrand = (lang: Lang) => String(productIdentity[lang === "zh" ? "brand_zh" : "brand_en"] || (lang === "zh" ? "川序" : "Chuanxu"));
 const productLogo = String(productIdentity.logo || "/static/brand/chuanxu-mark.svg");
 const productLogoClass = productIdentity.brand_key === "agentx" ? "cx-product-logo cx-agentx-logo" : "cx-product-logo";
@@ -316,6 +319,10 @@ async function api<T = Row>(
         "only the organization requester can cancel this change": ["只有该变更集的申请人可以删除草稿。", "Only the requester can delete this draft."],
         "organization ID already exists": ["新组织 ID 已存在，请留空由平台自动生成，或填写其他唯一 ID。", "The new organization ID already exists; leave it blank for automatic generation or enter another unique ID."],
         "organization cannot be its own parent": ["新组织不能将自己设置为上级组织，请修改新组织 ID 或上级组织。", "A new organization cannot be its own parent; change its ID or parent."],
+        "department leader must be an active primary member with a login": ["请选择主组织为该部门且可以登录的有效人员。", "Select an active user whose primary organization is this department."],
+        "active department is unavailable": ["该部门当前不可用。", "This department is unavailable."],
+        "leader scope must contain only authorized active descendants": ["查看范围只能包含您有权配置的有效下级组织。", "The scope may include only active descendants you can configure."],
+        "leader scope requires an active department and appointed leader": ["请先为有效部门指定负责人。", "Select a leader for an active department."],
         "unique organization ID could not be generated": ["平台暂时无法生成唯一组织 ID，请重试。", "The platform could not generate a unique organization ID; try again."],
         "operation target is unavailable": ["操作对象不存在或不在当前账号的可见范围内。", "The operation target does not exist or is outside the current account's scope."],
         "Organization permission denied": ["当前账号没有执行该组织操作的权限。", "The current account is not allowed to perform this organization operation."],
@@ -653,6 +660,7 @@ function Header({
                 v{releaseVersion}
               </span>
             )}
+            <DatabaseLabel lang={lang} />
           </small>
         </span>
         <span
@@ -966,6 +974,7 @@ function AuthScreen({
             "Database-backed identity, context, execution, and audit boundaries.",
           )}
           {releaseVersion && <span>{productIdentity.brand_key !== "agentx" && `${text("版本", "Version")} `}v{releaseVersion}</span>}
+          <DatabaseLabel lang={lang} />
         </p>
       </div>
     </div>
@@ -1233,7 +1242,7 @@ function PageView({
   if (page === "specs")
     return <SddWorkbench lang={lang} text={text} onNotice={onNotice} />;
   if (page === "graph")
-    return <Suspense fallback={<PageLoading text={text} />}><GraphRoutePage lang={lang} text={text} onNotice={onNotice} /></Suspense>;
+    return <Suspense fallback={<PageLoading text={text} />}><GraphRoutePage lang={lang} text={text} onNotice={onNotice} lineage={<SearchLineage lang={lang} text={text} />} /></Suspense>;
   if (page === "approvals")
     return (
       <ApprovalsPage
@@ -2831,6 +2840,9 @@ const valueLabels: Record<string, [string, string]> = {
   SPONSOR: ["发起者", "Sponsor"],
   OPERATOR: ["操作员", "Operator"],
   VIEWER: ["查看者", "Viewer"],
+  PREPARED_INPUT: ["准备输入", "Prepared input"],
+  ASSEMBLED_SOURCE: ["组装来源", "Assembled source"],
+  ENGINEERING_BASELINE: ["工程基线", "Engineering baseline"],
   MANAGER: ["管理者", "Manager"],
   REVIEWER: ["复核者", "Reviewer"],
   APPROVER: ["审批者", "Approver"],
@@ -3312,7 +3324,7 @@ function DataPage({
         }
         onClose={() => setDetail(null)}
         text={text}
-        wide={["branches", "knowledge"].includes(page)}
+        wide={["branches", "knowledge", "tasks"].includes(page)}
       >
         <p className="cx-form-hint">
           {text(
@@ -3320,18 +3332,13 @@ function DataPage({
             "Click the backdrop or close button to exit; details remain within the current authorization scope.",
           )}
         </p>
-        {page === "branches" && detail && (
-          <NetworkGraph
-            nodes={branchDetailVisualization(detail, items, text).nodes}
-            edges={branchDetailVisualization(detail, items, text).edges}
+        {detail && (page === "branches" || page === "tasks") && (
+          <LineageView
+            key={page === "branches" ? String(detail.branch_id) : String(detail.plan_id)}
+            kind={page === "branches" ? "BRANCH" : "TASK"}
+            identifier={String(page === "branches" ? detail.branch_id : detail.plan_id)}
             lang={lang}
-            title={text("分支关系", "Branch relationships")}
-            loading={false}
             text={text}
-            onSelect={setDetail}
-            compact
-            hierarchical
-            showFilters={false}
           />
         )}
         {page === "knowledge" && detail && (
@@ -3386,104 +3393,374 @@ function DataPage({
   );
 }
 
-function branchDetailVisualization(
-  selected: Row,
-  items: Row[],
-  text: (zh: string, en: string) => string,
-): Row {
-  const nodes: Row[] = [];
-  const edges: Row[] = [];
-  const known = new Set<string>();
-  const addNode = (node: Row) => {
-    const id = String(node.id);
-    if (!known.has(id)) {
-      known.add(id);
-      nodes.push(node);
-    }
-  };
-  const branchId = String(rowField(selected, ["branch_id", "id"]));
-  const parentId = String(rowField(selected, ["parent_branch_id"]));
-  const workspaceId = String(rowField(selected, ["workspace_id"]));
-  const agentId = String(rowField(selected, ["agent_id", "owner_id"]));
-  const branchNode = (item: Row, level: number, focus = false) => ({
-    ...item,
-    id: String(rowField(item, ["branch_id", "id"])),
-    label: item.branch_name || String(rowField(item, ["branch_id", "id"])),
-    entity_type: "BRANCH",
-    level,
-    size: focus ? 22 : 16,
-    color: focus
-      ? { background: "#0f6f82", border: "#083f4c" }
-      : { background: "#4d8792", border: "#285e68" },
-  });
+const lineageRelationLabels: Record<string, [string, string]> = {
+  ASSIGNED_TO: ["分派给", "Assigned to"],
+  ON_BRANCH: ["所属分支", "On branch"],
+  DISPATCHED_AS: ["派发为", "Dispatched as"],
+  CONTAINS: ["包含", "Contains"],
+  FORKED_AT: ["分叉点", "Forked at"],
+  PARENT_BRANCH: ["父分支", "Parent branch"],
+  MERGED_SOURCE: ["合并来源", "Merge source"],
+  MERGED_TARGET: ["合并目标", "Merge target"],
+  PARENT_CONTEXT: ["父上下文", "Parent context"],
+  REFERENCED_CONTEXT: ["引用上下文", "Referenced context"],
+  SOURCE_BRANCH: ["源分支", "Source branch"],
+  CREATED_BRANCH: ["创建分支", "Created branch"],
+  COMMON_CONTEXT: ["共同起点", "Common context"],
+  RESULT_CONTEXT: ["合并结果", "Result context"],
+  ACCEPTED_CONTEXT: ["采纳内容", "Accepted context"],
+  ORIGINATED_FROM: ["触发来源", "Originated from"],
+  LOCATES_CONTEXT: ["定位上下文", "Locates context"],
+  LOCATES_MESSAGE: ["定位原始消息", "Locates original message"],
+  CONCERNS_OBJECT: ["关联业务对象", "Concerns business object"],
+  BUSINESS_SOURCE: ["业务来源", "Business source"],
+  HAS_CONNECTOR_RECEIPT: ["外部系统回执", "External system receipt"],
+  RECORDED_IN: ["记录于", "Recorded in"],
+  PREDECESSOR_SESSION: ["前序会话", "Predecessor session"],
+  HAS_STEP: ["计划步骤", "Task step"],
+  CALLED_TOOL: ["调用工具", "Called tool"],
+  HAS_EXECUTION_LINK: ["执行关联", "Execution link"],
+  EXECUTION_RECORD: ["运行记录", "Execution record"],
+  ATTEMPTED: ["执行尝试", "Attempted"],
+  REPORTED_BLOCK: ["记录阻塞", "Reported block"],
+  CALLED_MODEL: ["调用模型", "Called model"],
+  CURRENT_CHECKPOINT: ["当前检查点", "Current checkpoint"],
+  HAS_CHECKPOINT: ["检查点", "Checkpoint"],
+  RECOVERY_DECISION: ["恢复决定", "Recovery decision"],
+  RECONCILED_BY: ["核对结果", "Reconciliation result"],
+  OBSERVES_ATTEMPT: ["核对执行尝试", "Observes execution attempt"],
+  CONTINUED_AS: ["继续执行", "Continued as"],
+  USED_PROFILE: ["使用配置", "Used profile"],
+  CONFIGURED_PROFILE: ["当前指定的模型配置", "Configured model profile"],
+  CONFIGURED_ASSET: ["已配置资产", "Configured asset"],
+  CURRENT_REVISION: ["当前修订", "Current revision"],
+  HAS_REVISION: ["包含修订", "Has revision"],
+  BASED_ON: ["基于", "Based on"],
+  DERIVED_FROM: ["派生自", "Derived from"],
+  PRODUCED: ["产出", "Produced"],
+  VERIFIES: ["验证", "Verifies"],
+  HAS_GATE: ["验收关卡", "Has gate"],
+  HAS_GOVERNED_TURN: ["受治理的调用流程", "Governed turn"],
+  REQUIRES_DECISION: ["需要裁决", "Requires decision"],
+  BINDS_EXECUTION: ["关联执行", "Binds execution"],
+  RESOLVES_SOURCE: ["定位来源版本", "Resolves source"],
+  REFERENCED_SOURCE: ["引用来源", "Referenced source"],
+  PREPARED_INPUT: ["准备的输入", "Prepared input"],
+  ASSEMBLED_SOURCE: ["组装来源", "Assembled source"],
+  ENGINEERING_BASELINE: ["工程基线", "Engineering baseline"],
+  MEMBER_OF: ["所属组织", "Member of"],
+  PARENT_ORGANIZATION: ["上级组织", "Parent organization"],
+  PRIMARY_OWNER: ["主要所有者", "Primary owner"],
+  SPONSOR: ["担保人", "Sponsor"],
+  RESPONSIBLE: ["负责人", "Responsible"],
+  OPERATOR: ["操作员", "Operator"],
+  VIEWER: ["查看者", "Viewer"],
+};
 
-  addNode(branchNode(selected, 2, true));
-  if (workspaceId !== "-") {
-    const id = `workspace:${workspaceId}`;
-    addNode({
-      id,
-      label: workspaceId,
-      entity_type: "WORKSPACE",
-      level: 0,
-      color: { background: "#b36b2c", border: "#75431d" },
-    });
-    edges.push({
-      from: id,
-      to: branchId,
-      label: text("包含", "contains"),
-    });
+function SearchLineage({ lang, text }: {
+  lang: Lang;
+  text: (zh: string, en: string) => string;
+}) {
+  const [root, setRoot] = useState({ kind: "", identifier: "" });
+  const roots: [string, string, string][] = [
+    ["TASK", "任务", "Task"], ["BRANCH", "分支", "Branch"], ["WORKSPACE", "工作区", "Workspace"],
+    ["CONTEXT", "上下文", "Context"], ["SESSION", "工作区会话", "Workspace session"],
+    ["MESSAGE", "频道消息", "Channel message"], ["AGENT", "智能体", "Agent"],
+    ["BUSINESS_OBJECT", "业务对象", "Business object"], ["BUSINESS_RECEIPT", "外部系统回执", "External system receipt"],
+    ["PERSON", "人员", "Person"], ["ORGANIZATION", "组织", "Organization"],
+    ["DB4A2A", "DB4A2A 派发", "DB4A2A dispatch"], ["ACTION_CARD", "行动卡", "Action card"],
+    ["MODEL_PROFILE", "模型配置", "Model profile"], ["MODEL_REQUEST", "模型请求", "Model request"],
+    ["GRAPH_RUN", "图运行", "Graph run"], ["ATTEMPT", "执行尝试", "Attempt"],
+    ["SOURCE_REVISION", "来源版本", "Source revision"], ["WORK_CONTRACT", "工作契约", "Work contract"],
+    ["MEMORY_VERSION", "记忆版本", "Memory version"], ["KNOWLEDGE_REVISION", "知识修订", "Knowledge revision"],
+    ["CONTEXT_ASSEMBLY", "上下文组装", "Context assembly"],
+    ["SDD_CHANGE", "SDD 变更", "SDD change"], ["SDD_ARTIFACT", "SDD 制品", "SDD artifact"],
+  ];
+  return (
+    <>
+      <InfoPanel title={text("对象溯源", "Object lineage")} text={text}>
+        <form className="filter-row lineage-search" onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          setRoot({ kind: String(form.get("kind")), identifier: String(form.get("identifier")).trim() });
+        }}>
+          <label className="inline-field">
+            <span>{text("对象类型", "Object type")}</span>
+            <select name="kind">{roots.map(([kind, zh, en]) => <option key={kind} value={kind}>{text(zh, en)}</option>)}</select>
+          </label>
+          <label className="inline-field">
+            <span>{text("对象 ID", "Object ID")}</span>
+            <input name="identifier" required maxLength={128} />
+          </label>
+          <button className="primary-button">{text("查看关系", "View relationships")}</button>
+        </form>
+      </InfoPanel>
+      {root.identifier && <LineageView key={`${root.kind}:${root.identifier}`} {...root} lang={lang} text={text} />}
+    </>
+  );
+}
+
+function LineageView({
+  kind, identifier, lang, text,
+}: {
+  kind: string;
+  identifier: string;
+  lang: Lang;
+  text: (zh: string, en: string) => string;
+}) {
+  const [focus, setFocus] = useState({ kind, identifier });
+  const [selection, setSelection] = useState<Row | null>(null);
+  const endpoint = `/api/lineage/${encodeURIComponent(focus.kind)}/${encodeURIComponent(focus.identifier)}`;
+  const graph = usePageResource<Row>(endpoint, api, {});
+  const nodes = graph.data.nodes || [];
+  const edges = (graph.data.edges || []).map((edge: Row) => ({
+    ...edge,
+    label: lineageRelationLabels[edge.type] ? text(...lineageRelationLabels[edge.type]) : edge.type,
+  }));
+  const title = kind === "BRANCH"
+    ? text("分支关系", "Branch relationships")
+    : text("来源与关系", "Lineage and relationships");
+  const selected = selection && nodes.find((node: Row) => node.id === selection.id);
+  const focused = nodes.find((node: Row) => node.id === graph.data.root);
+  const dated = (nodes as Row[]).filter((node) => node.created_at)
+    .sort((left, right) => String(left.created_at).localeCompare(String(right.created_at)));
+  return (
+    <InfoPanel title={title} text={text}>
+      {graph.error ? <p role="alert">{graph.error}</p> : (
+        <NetworkGraph nodes={nodes} edges={edges} lang={lang} title={title}
+          loading={graph.loading} text={text} onSelect={setSelection} compact embedded />
+      )}
+      {graph.data.limit_reached && (
+        <p className="cx-form-hint">{text("已达到显示上限。可选择一个节点继续查看。", "The display limit was reached. Select a node to continue.")}</p>
+      )}
+      {selected && (
+        <div className="page-toolbar">
+          <span>{selected.label} · {selected.object_id}</span>
+          <button type="button" className="small-button" onClick={() => {
+            setFocus({ kind: selected.entity_type, identifier: selected.object_id });
+            setSelection(null);
+          }}>{text("查看此对象关系", "Follow this object")}</button>
+        </div>
+      )}
+      {selected && (
+        <RecordDetails value={Object.fromEntries(Object.entries(selected)
+          .filter(([key, value]) => !["id", "label", "object_id"].includes(key) && value != null))} text={text} />
+      )}
+      {selected?.entity_type === "MERGE" && (
+        <MergeEvidence key={selected.object_id} mergeId={selected.object_id} text={text} />
+      )}
+      {(selected || focused)?.source_id && (selected || focused)?.digest && (
+        <LineageTaskForm
+          key={(selected || focused).id}
+          source={selected || focused}
+          text={text}
+          onCreated={(taskId) => { setFocus({ kind: "TASK", identifier: taskId }); setSelection(null); }}
+        />
+      )}
+      {focus.identifier !== identifier || focus.kind !== kind ? (
+        <button type="button" className="small-button" onClick={() => {
+          setFocus({ kind, identifier });
+          setSelection(null);
+        }}>{text("返回起始对象", "Return to starting object")}</button>
+      ) : null}
+      {dated.length > 0 && (
+        <DataTable
+          headers={[text("时间", "Time"), text("记录", "Record"), text("状态", "Status")]}
+          rows={dated.map((node) => [formatDateTime(node.created_at),
+            <button key={node.id} type="button" className="small-button" onClick={() => setSelection(node)}>{node.label}</button>,
+            displayRowValue(lang, node.status)])}
+          empty={text("暂无可见过程记录", "No visible timeline records")}
+          text={text}
+        />
+      )}
+    </InfoPanel>
+  );
+}
+
+function LineageTaskForm({ source, text, onCreated }: {
+  source: Row;
+  text: (zh: string, en: string) => string;
+  onCreated: (id: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef({ content: "", key: "" });
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    const fields = new FormData(event.currentTarget);
+    const data = {
+      goal: String(fields.get("goal")).trim(),
+      agent_id: String(fields.get("agent_id")).trim(),
+      security_domain_id: String(fields.get("security_domain_id")).trim(),
+      source_kind: source.source_kind,
+      source_id: source.source_id,
+      revision_id: source.revision_id,
+      source_digest: source.digest,
+    };
+    const content = JSON.stringify(data);
+    if (request.current.content !== content) {
+      const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+      request.current = { content, key };
+    }
+    try {
+      const result = await api("/api/tasks/from-source", { method: "POST", body: JSON.stringify({
+        ...data, idempotency_key: request.current.key,
+      }) });
+      onCreated(String(result.plan_id));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
-  if (parentId !== "-") {
-    const parent = items.find(
-      (item) => String(rowField(item, ["branch_id", "id"])) === parentId,
-    );
-    addNode(
-      parent
-        ? branchNode(parent, 1)
-        : {
-            id: parentId,
-            label: parentId,
-            entity_type: "BRANCH",
-            level: 1,
-          },
-    );
-    edges.push({
-      from: parentId,
-      to: branchId,
-      label: text("派生", "fork"),
-    });
+  return (
+    <details>
+      <summary>{text("从此记录创建任务", "Create a task from this record")}</summary>
+      <form className="configuration-form compact-configuration-form" onSubmit={submit}>
+        <ConfigField label={text("任务目标", "Task objective")} hint={text("来源版本随任务保存。", "The task retains this source revision.")}>
+          <input name="goal" maxLength={500} required />
+        </ConfigField>
+        <ConfigField label={text("执行 Agent ID", "Assigned Agent ID")} hint={text("填写安全域内有权分派的 Agent。", "Enter an Agent you may assign within this security domain.")}>
+          <input name="agent_id" maxLength={64} required />
+        </ConfigField>
+        <ConfigField label={text("安全域 ID", "Security domain ID")} hint={text("选择本次任务的授权范围。", "Use the authorized domain for this task.")}>
+          <input name="security_domain_id" defaultValue={source.security_domain_id || ""} maxLength={128} required />
+        </ConfigField>
+        <button className="primary-button" disabled={busy}>{text("创建任务", "Create task")}</button>
+        {error && <p role="alert">{error}</p>}
+      </form>
+    </details>
+  );
+}
+
+function MergeEvidence({ mergeId, text }: {
+  mergeId: string;
+  text: (zh: string, en: string) => string;
+}) {
+  const result = usePageResource<Row>(`/api/branch/merge/result/${encodeURIComponent(mergeId)}`, api, {});
+  if (result.loading) return <PageLoading text={text} />;
+  if (result.error) return <p role="alert">{result.error}</p>;
+  return <RecordDetails value={result.data.evidence} text={text} />;
+}
+
+function ContextMergePanel({
+  source, targets, lang, text, onMerged,
+}: {
+  source: Row;
+  targets: Row[];
+  lang: Lang;
+  text: (zh: string, en: string) => string;
+  onMerged: () => void;
+}) {
+  const [target, setTarget] = useState("");
+  const [preview, setPreview] = useState<Row | null>(null);
+  const [decisions, setDecisions] = useState<Record<string, string>>({});
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState<Row | null>(null);
+  const retry = useRef({ signature: "", key: "" });
+  const inputs = { source_branch_id: String(source.branch_id), target_branch_id: target };
+  const entries = (preview?.source_entries || []).filter((entry: Row) => entry.type !== "BRANCH_POINT") as Row[];
+  async function post(path: string, body: Row) {
+    return api(path, { method: "POST", body: JSON.stringify(body) });
   }
-  items
-    .filter(
-      (item) =>
-        String(rowField(item, ["parent_branch_id"])) === branchId &&
-        String(rowField(item, ["branch_id", "id"])) !== branchId,
-    )
-    .forEach((child) => {
-      const childId = String(rowField(child, ["branch_id", "id"]));
-      addNode(branchNode(child, 3));
-      edges.push({
-        from: branchId,
-        to: childId,
-        label: text("派生", "fork"),
-      });
-    });
-  if (agentId !== "-") {
-    const id = `agent:${agentId}`;
-    addNode({
-      id,
-      label: agentId,
-      entity_type: "AGENT",
-      level: 1,
-      color: { background: "#5f7f6f", border: "#355445" },
-    });
-    edges.push({
-      from: id,
-      to: branchId,
-      label: text("执行", "executes"),
-    });
+  async function review() {
+    setBusy(true);
+    setError("");
+    setPreview(null);
+    setDecisions({});
+    try {
+      setPreview(await post("/api/branch/merge/preview", inputs));
+    } catch (failure) {
+      const status = (failure as Error & { status?: number }).status;
+      setError(status === 409
+        ? text("合并输入已变化或存在冲突。请重新预览并复核后重试。", "Merge inputs changed or conflict. Preview again, review the entries, and retry.")
+        : String(failure instanceof Error ? failure.message : failure));
+    } finally {
+      setBusy(false);
+    }
   }
-  return { nodes, edges };
+  async function merge(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!preview) return;
+    const body = { ...inputs, input_digest: preview.input_digest, decisions, reason: reason.trim() };
+    const signature = JSON.stringify(body);
+    if (retry.current.signature !== signature) retry.current = { signature, key: newRequestId() };
+    setBusy(true);
+    setError("");
+    try {
+      setResult(await post("/api/branch/merge/commit", { ...body, idempotency_key: retry.current.key }));
+      onMerged();
+    } catch (failure) {
+      const status = (failure as Error & { status?: number }).status;
+      setError(status === 409
+        ? text("合并输入已变化或存在冲突。请重新预览并复核后重试。", "Merge inputs changed or conflict. Preview again, review the entries, and retry.")
+        : String(failure instanceof Error ? failure.message : failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <InfoPanel title={text("合并分支", "Merge branch")} text={text}>
+      <form className="operation-explainer-form" onSubmit={(event) => { event.preventDefault(); void review(); }}>
+        <label className="workbench-field">
+          <span>{text("目标分支", "Target branch")}</span>
+          <select required value={target} disabled={busy} onChange={(event) => {
+            setTarget(event.target.value);
+            setPreview(null);
+            setResult(null);
+          }}>
+            <option value="">{text("选择同工作区的分支", "Select a branch in this workspace")}</option>
+            {targets.map((item) => <option key={item.branch_id} value={item.branch_id}>
+              {item.branch_name || item.branch_id}
+            </option>)}
+          </select>
+        </label>
+        <div className="workbench-field workbench-action">
+          <button type="submit" className="small-button" disabled={busy || !target}>
+            {text("预览合并", "Preview merge")}
+          </button>
+        </div>
+      </form>
+      {error && <p role="alert">{error}</p>}
+      {result ? <p role="status">{text("合并已提交，结果上下文", "Merge committed. Result context")} {result.result_context_id}</p> : (
+        preview && (
+          <form onSubmit={(event) => void merge(event)}>
+            <p>{text("共同起点", "Common context")} {preview.fork.context_id}</p>
+            {preview.target_entries.length > 0 && (
+              <p>{text("目标分支在分叉后的记录", "Target records added after the fork")} {preview.target_entries.map((entry: Row) => entry.context_id).join(", ")}</p>
+            )}
+            <DataTable
+              headers={[text("源上下文", "Source context"), text("类型", "Type"), text("处理决定", "Decision")]}
+              rows={entries.map((entry) => [
+                entry.context_id, displayRowValue(lang, entry.type),
+                <select key={entry.context_id} aria-label={`${text("处理决定", "Decision")} ${entry.context_id}`}
+                  required disabled={busy} value={decisions[entry.context_id] || ""}
+                  onChange={(event) => setDecisions({ ...decisions, [entry.context_id]: event.target.value })}>
+                  <option value="">{text("选择处理方式", "Select a decision")}</option>
+                  <option value="ACCEPT">{text("采纳", "Accept")}</option>
+                  <option value="OMIT">{text("省略", "Omit")}</option>
+                </select>,
+              ])}
+              empty={text("分支没有可采纳的上下文", "No source context entries to accept")}
+              text={text}
+            />
+            <label className="workbench-field">
+              <span>{text("合并理由", "Merge reason")}</span>
+              <input required maxLength={1000} disabled={busy} value={reason} onChange={(event) => setReason(event.target.value)} />
+            </label>
+            <button type="submit" className="primary-button" disabled={
+              busy || !reason.trim() || entries.some((entry) => !decisions[entry.context_id])
+              || !Object.values(decisions).includes("ACCEPT")
+            }>{text("提交合并", "Commit merge")}</button>
+          </form>
+        )
+      )}
+    </InfoPanel>
+  );
 }
 
 let visLoader: Promise<void> | null = null;
@@ -3512,6 +3789,7 @@ function NetworkGraph({
   compact = false,
   hierarchical = false,
   showFilters = true,
+  embedded = false,
 }: {
   nodes: Row[];
   edges: Row[];
@@ -3523,6 +3801,7 @@ function NetworkGraph({
   compact?: boolean;
   hierarchical?: boolean;
   showFilters?: boolean;
+  embedded?: boolean;
 }) {
   const container = useRef<HTMLDivElement | null>(null);
   const network = useRef<VisNetwork | null>(null);
@@ -3667,8 +3946,8 @@ function NetworkGraph({
         String(edge.label || edge.edge_type || "RELATED").toUpperCase() ===
           edgeTypeFilter),
   ).length;
-  return (
-    <InfoPanel title={title} text={text}>
+  const content = (
+    <>
       {showFilters && (
         <div className="graph-toolbar">
           <label className="inline-field graph-search-field"><span>{text("搜索节点", "Search nodes")}</span><input value={search} onChange={(event) => setSearch(event.target.value)} /></label>
@@ -3728,8 +4007,9 @@ function NetworkGraph({
           className={`network-canvas ${compact ? "compact" : ""}`}
         />
       </div>
-    </InfoPanel>
+    </>
   );
+  return embedded ? content : <InfoPanel title={title} text={text}>{content}</InfoPanel>;
 }
 
 function GraphVisualization({
@@ -4440,6 +4720,57 @@ function OrganizationCanvas({
   );
 }
 
+function DepartmentLeaderScope({ options, search, onSearch, busy, text }: {
+  options: Row;
+  search: string;
+  onSearch: (value: string) => void;
+  busy: boolean;
+  text: (zh: string, en: string) => string;
+}) {
+  const current = options.department.responsible_principal_id;
+  const [mode, setMode] = useState(current ? "KEEP" : "SELF");
+  const [selected, setSelected] = useState<Row[]>(() => organizationItems(options.scope_selected, []));
+  const choices = organizationItems(options.scope_items, []).filter(
+    (item) => !selected.some((row) => row.organization_id === item.organization_id),
+  );
+  const currentLabel = options.scope_mode === "ALL" ? text("全部下级", "All descendants")
+    : options.scope_mode === "SELF" ? text("仅本部门", "This department only") : text("指定下级", "Selected descendants");
+  const label = (row: Row) => row.organization_code
+    ? `${row.organization_name} · ${row.organization_code}` : row.organization_name;
+  return <>
+    <label>{text("可查看的组织", "Organization visibility")}
+      <select name="leader_scope_mode" value={mode} onChange={(event) => setMode(event.target.value)} disabled={busy}>
+        {current && <option value="KEEP">{text("保留现有范围", "Keep current scope")} · {currentLabel}</option>}
+        <option value="SELF">{text("仅本部门", "This department only")}</option>
+        <option value="SELECTED">{text("本部门及指定下级", "This department and selected descendants")}</option>
+        {options.can_grant_all && <option value="ALL">{text("本部门及全部下级", "This department and all descendants")}</option>}
+      </select>
+    </label>
+    {mode === "SELECTED" && <>
+      <label>{text("按名称或编码搜索下级组织", "Find a descendant by name or code")}
+        <input value={search} onChange={(event) => onSearch(event.target.value)} disabled={busy} />
+      </label>
+      <label>{text("加入查看范围", "Add to visibility scope")}
+        <select value="" disabled={busy || selected.length >= 200} onChange={(event) => {
+          const choice = choices.find((row) => row.organization_id === event.target.value);
+          if (choice) setSelected((previous) => [...previous, choice]);
+        }}>
+          <option value="">{text("选择下级组织", "Select a descendant")}</option>
+          {choices.map((row) => <option key={row.organization_id} value={row.organization_id}>{label(row)}</option>)}
+        </select>
+      </label>
+      <p className="cx-form-hint">{text("逐个选择需要开放的下级组织。所选组织的下级需单独选择。", "Select each descendant to include. Its own descendants can be selected individually.")}</p>
+      {selected.map((row) => <div className="inline-field-pair" key={row.organization_id}>
+        <span>{label(row)}</span>
+        <input type="hidden" name="leader_descendant_id" value={row.organization_id} />
+        <button type="button" className="small-button" disabled={busy} onClick={() =>
+          setSelected((previous) => previous.filter((item) => item.organization_id !== row.organization_id))
+        }>{text("移除", "Remove")}</button>
+      </div>)}
+    </>}
+  </>;
+}
+
 function OrganizationPage({
   lang,
   capabilities,
@@ -4481,6 +4812,11 @@ function OrganizationPage({
   const [sideLoading, setSideLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [draftOperationType, setDraftOperationType] = useState("MOVE_ORGANIZATION");
+  const [leaderSearch, setLeaderSearch] = useState("");
+  const [leaderScopeSearch, setLeaderScopeSearch] = useState("");
+  const [leaderOptions, setLeaderOptions] = useState<Row | null>(null);
+  const [leaderLoading, setLeaderLoading] = useState(false);
+  const [leaderError, setLeaderError] = useState("");
   const [layoutVersion, setLayoutVersion] = useState(0);
   const graphRequest = useRef(0);
   const newChangeModeRef = useRef(false);
@@ -4494,6 +4830,33 @@ function OrganizationPage({
     "organizations.manage",
   );
   const canvasEditable = canEdit && desktopEditing;
+  const assigningLeader = draftOperationType === "SET_DEPARTMENT_LEADER";
+  const selectedDepartment = !!selected && organizationNodeType(selected).includes("ORG") &&
+    String(selected.organization_type || detail?.organization_type).toUpperCase() === "DEPARTMENT";
+  const leaderDepartmentId = selectedDepartment && selected ? organizationResourceId(selected) : "";
+
+  useEffect(() => {
+    if (panel !== "draft" || !assigningLeader || !leaderDepartmentId || !canEdit) return;
+    let cancelled = false;
+    setLeaderLoading(true);
+    setLeaderError("");
+    const timer = window.setTimeout(() => {
+      const query = new URLSearchParams({ q: leaderSearch.trim(), scope_q: leaderScopeSearch.trim() });
+      api<Row>(`/api/organization/nodes/${encodeURIComponent(leaderDepartmentId)}/leader-options?${query}`)
+        .then((options) => {
+          if (!cancelled) setLeaderOptions({ ...options, organizationId: leaderDepartmentId });
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setLeaderOptions(null);
+            setLeaderError(error instanceof Error ? error.message : text("无法读取部门人员", "Unable to load department members"));
+          }
+        })
+        .finally(() => { if (!cancelled) setLeaderLoading(false); });
+    }, 180);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [panel, assigningLeader, leaderDepartmentId, leaderSearch, leaderScopeSearch, canEdit, lang]);
+  const currentLeaderOptions = leaderOptions?.organizationId === leaderDepartmentId ? leaderOptions : null;
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 780px)");
@@ -4602,6 +4965,11 @@ function OrganizationPage({
     setSelected(node);
     setDetail(node);
     setPanel("details");
+    if (!organizationNodeType(node).includes("ORG")) {
+      setOrganizationKnowledge([]);
+      setSideLoading(false);
+      return;
+    }
     setSideLoading(true);
     try {
       const resourceId = organizationResourceId(node);
@@ -4684,10 +5052,27 @@ function OrganizationPage({
 
   const submitOperation = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const form = new FormData(event.currentTarget);
+    const data = Object.fromEntries(form.entries());
     const operationType = String(data.operation_type || "MOVE_ORGANIZATION");
     const requestedOrganizationId = String(data.subject_id || "").trim();
     const requestedParentId = String(data.target_id || "").trim();
+    if (operationType === "SET_DEPARTMENT_LEADER") {
+      const person = String(data.responsible_principal_id || "");
+      if (!currentLeaderOptions?.department || !person || leaderLoading) return;
+      const operation: Row = {
+        operation_type: "UPDATE_ORGANIZATION",
+        subject_id: leaderDepartmentId,
+        responsible_principal_id: person === "__clear__" ? null : person,
+        expected_row_version: currentLeaderOptions.department.row_version,
+      };
+      if (person !== "__clear__" && data.leader_scope_mode !== "KEEP") {
+        const descendants = form.getAll("leader_descendant_id").map(String);
+        operation.leader_visible_descendant_ids = data.leader_scope_mode === "ALL" ? null : descendants;
+      }
+      void addOperation(operation, String(data.reason || ""));
+      return;
+    }
     if (operationType === "CREATE_ORGANIZATION" && requestedOrganizationId) {
       if (requestedOrganizationId === requestedParentId) {
         onNotice(text("新组织不能将自己设置为上级组织。", "A new organization cannot be its own parent."));
@@ -5024,6 +5409,12 @@ function OrganizationPage({
                   </div>
                 )}
                 {!sideLoading && !detail && <p className="empty-text">{text("在画布或左侧组织树中选择节点查看详情。", "Select a node in the canvas or organization tree to inspect it.")}</p>}
+                {canvasEditable && selectedDepartment && <button className="small-button" onClick={() => {
+                  setLeaderSearch("");
+                  setLeaderScopeSearch("");
+                  setDraftOperationType("SET_DEPARTMENT_LEADER");
+                  setPanel("draft");
+                }}>{text("设置部门负责人", "Set department leader")}</button>}
               </>
             )}
             {panel === "draft" && (
@@ -5041,10 +5432,38 @@ function OrganizationPage({
                       <option value="MOVE_ORGANIZATION">{text("移动组织", "Move organization")}</option>
                       <option value="CREATE_ORGANIZATION">{text("创建组织", "Create organization")}</option>
                       <option value="UPDATE_ORGANIZATION">{text("修改组织", "Update organization")}</option>
+                      <option value="SET_DEPARTMENT_LEADER">{text("设置部门负责人", "Set department leader")}</option>
                       <option value="ASSIGN_PERSON">{text("分配人员", "Assign person")}</option>
                       <option value="ASSIGN_AGENT">{text("配置智能体责任", "Configure Agent responsibility")}</option>
                     </select>
                   </label>
+                  {assigningLeader ? <>
+                    {leaderDepartmentId ? <>
+                      <label>{text("部门", "Department")}<input value={currentLeaderOptions?.department?.organization_name || organizationNodeLabel(selected || {})} readOnly /></label>
+                      <label>{text("按姓名搜索部门人员", "Find a department member by name")}
+                        <input value={leaderSearch} onChange={(event) => setLeaderSearch(event.target.value)} disabled={!canEdit || busy} />
+                      </label>
+                      <label>{text("部门负责人", "Department leader")}
+                        <select key={`${leaderDepartmentId}:${currentLeaderOptions?.department?.row_version ?? ""}`} name="responsible_principal_id"
+                          defaultValue={currentLeaderOptions?.department?.responsible_principal_id || ""}
+                          required disabled={!canEdit || busy || leaderLoading || !currentLeaderOptions}>
+                          <option value="">{leaderLoading ? text("读取中", "Loading") : text("请选择", "Select")}</option>
+                          {organizationItems(currentLeaderOptions, ["items"]).map((person) => (
+                            <option key={person.principal_id} value={person.principal_id}>
+                              {person.display_name || person.principal_id}{person.principal_id === currentLeaderOptions?.department?.responsible_principal_id ? text("（现任）", " (current)") : ""}
+                            </option>
+                          ))}
+                          {currentLeaderOptions?.department?.responsible_principal_id && <option value="__clear__">{text("清除现任负责人", "Clear current leader")}</option>}
+                        </select>
+                      </label>
+                      {currentLeaderOptions?.department && <DepartmentLeaderScope
+                        key={`${leaderDepartmentId}:${currentLeaderOptions.department.row_version}`}
+                        options={currentLeaderOptions} search={leaderScopeSearch} onSearch={setLeaderScopeSearch}
+                        busy={!canEdit || busy} text={text}
+                      />}
+                      {leaderError && <p role="alert" className="empty-text">{leaderError}</p>}
+                    </> : <p className="empty-text">{text("请先在组织树中选择一个部门。", "Select a department in the organization tree.")}</p>}
+                  </> : <>
                   <label>{draftOperationType === "CREATE_ORGANIZATION" ? text("新组织 ID（留空自动生成）", "New organization ID (blank for automatic generation)") : text("对象 ID", "Subject ID")}<input key={`${draftOperationType}:${selected ? organizationResourceId(selected) : ""}`} name="subject_id" defaultValue={draftOperationType === "CREATE_ORGANIZATION" ? "" : selected ? organizationResourceId(selected) : ""} disabled={!canEdit || busy} required={draftOperationType !== "CREATE_ORGANIZATION"} placeholder={draftOperationType === "CREATE_ORGANIZATION" ? text("留空由平台生成", "Generated when blank") : ""} /></label>
                   <label>{draftOperationType === "CREATE_ORGANIZATION" ? text("上级组织", "Parent organization") : text("目标组织", "Target organization")}
                     <select key={`${draftOperationType}:${selected ? organizationResourceId(selected) : ""}`} name="target_id" defaultValue={draftOperationType === "CREATE_ORGANIZATION" && selected ? organizationResourceId(selected) : ""} disabled={!canEdit || busy}>
@@ -5060,8 +5479,9 @@ function OrganizationPage({
                   <label>{text("成员关系", "Membership kind")}
                     <select name="membership_kind" disabled={!canEdit || busy}><option value="">-</option><option value="PRIMARY">{text("主组织", "Primary")}</option><option value="SECONDARY">{text("兼职组织", "Secondary")}</option></select>
                   </label>
+                  </>}
                   {(newChangeMode || !draft) && <label>{text("变更原因", "Change reason")}<textarea name="reason" required disabled={!canEdit || busy} /></label>}
-                  <button className="primary-button" disabled={!canEdit || busy}><Plus size={14} />{text("加入草稿", "Add to draft")}</button>
+                  <button className="primary-button" disabled={!canEdit || busy || (assigningLeader && (leaderLoading || !currentLeaderOptions))}><Plus size={14} />{text("加入草稿", "Add to draft")}</button>
                 </form>
                 <div className="organization-draft-actions org-edit-only">
                   <button className={newChangeMode ? "small-button active" : "small-button"} disabled={busy} onClick={() => {
@@ -6600,6 +7020,7 @@ function Channels({
   const [messageFeedback, setMessageFeedback] = useState("");
   const [commandCatalog, setCommandCatalog] = useState<Row[]>([]);
   const [showCommandPanel, setShowCommandPanel] = useState(false);
+  const composerRef = useRef<ChannelComposerHandle>(null);
   const channelEpoch = useRef(0);
   const currentChannel = useRef("");
   const sendLock = useRef(false);
@@ -6612,10 +7033,13 @@ function Channels({
   const messageStreamRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(false);
   const feedbackTimerRef = useRef<number | null>(null);
-  const showTransientFeedback = (value: string, duration = 5000) => {
-    if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+  const showMessageFeedback = (value: string, duration?: number) => {
+    if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     setMessageFeedback(value);
-    feedbackTimerRef.current = window.setTimeout(() => setMessageFeedback(""), duration);
+    feedbackTimerRef.current = duration === undefined ? null : window.setTimeout(() => {
+      feedbackTimerRef.current = null;
+      setMessageFeedback("");
+    }, duration);
   };
   const load = async (cursor = cursorHistory[cursorHistory.length - 1] || "") => {
     setLoading(true);
@@ -6800,7 +7224,7 @@ function Channels({
     const epoch = channelEpoch.current;
     followLatestRef.current = true;
     setSending(true);
-    setMessageFeedback("");
+    showMessageFeedback("");
     try {
       const result = await api<Row>(
         `/api/channels/${encodeURIComponent(selected.channel_id)}/messages`,
@@ -6841,7 +7265,7 @@ function Channels({
         : mentions.length
         ? text(`消息已发送，已提及 ${mentions.length} 位频道成员。`, `Message sent; mentioned ${mentions.length} Channel member(s).`)
         : text("消息已发送并已写入审计。", "Message sent and recorded in audit.");
-      showTransientFeedback(message);
+      showMessageFeedback(message, dispatchErrors.length ? undefined : 5000);
       if (dispatches.length) {
         // A model invocation can legitimately outlive a single HTTP refresh.
         // Bounded polling keeps the Channel current without creating a stream
@@ -6853,7 +7277,7 @@ function Channels({
     } catch (error) {
       if (epoch !== channelEpoch.current) return;
       const message = error instanceof Error ? error.message : text("发送失败", "Send failed");
-      showTransientFeedback(message, 8000); onNotice(message);
+      showMessageFeedback(message, 8000); onNotice(message);
     } finally { sendLock.current = false; setSending(false); }
   };
   const createThread = async (event: FormEvent<HTMLFormElement>) => {
@@ -7147,13 +7571,10 @@ function Channels({
       </section>
     );
   const isAdministrationChannel = String(selected.channel_id) === "CH_PLATFORM_ADMINISTRATION";
-  const insertCommand = (item: Row) => {
-    setBody(String(item.example || `/platform ${item.command_key}`));
-    showTransientFeedback(text("已插入命令模板。请替换尖括号参数后再发送。", "Command template inserted. Replace angle-bracket placeholders before sending."), 4000);
-  };
-  const insertHelp = () => {
-    setBody("/platform HELP");
-    showTransientFeedback(text("已插入平台命令帮助。", "Platform command help inserted."), 4000);
+  const composerReadOnly = !channelAcceptsWrites || !canAction(capabilities, "channels.write");
+  const insertCommand = (draft: string) => {
+    composerRef.current?.insertCommand(draft);
+    setShowCommandPanel(false);
   };
   return (
     <section>
@@ -7224,7 +7645,7 @@ function Channels({
                 <button type="button" className="small-button" onClick={() => setShowCommandPanel((value) => !value)}>
                   <CircleHelp size={14} />{text("平台命令", "Platform commands")}
                 </button>
-                <button type="button" className="small-button" onClick={insertHelp}>
+                <button type="button" className="small-button" disabled={composerReadOnly || sending} onClick={() => insertCommand("/platform HELP")}>
                   {text("命令帮助", "Command help")}
                 </button>
               </div>
@@ -7239,7 +7660,8 @@ function Channels({
                 <div className="subhead"><b>{text("可用平台命令", "Available platform commands")}</b></div>
                 <p className="cx-form-hint">{text("只读命令可省略原因；如填写，至少需要 3 个字符。变更命令须提供完整参数和原因，并遵守审批要求。", "Read-only commands may omit the reason; when supplied it requires at least 3 characters. Change commands require complete parameters, a reason, and any required approvals.")}</p>
                 {(commandCatalog || []).map((item) => (
-                  <button type="button" key={String(item.command_id)} onClick={() => insertCommand(item)}>
+                  <button type="button" key={String(item.command_id)} disabled={composerReadOnly || sending}
+                    onClick={() => insertCommand(commandDraft(item.command_key, item.example, item.execution_mode))}>
                     <span>
                       <b>{item.command_key}</b>
                       <small>{String(item.metadata?.[lang === "zh" ? "name_zh" : "name_en"] || "")}</small>
@@ -7284,10 +7706,10 @@ function Channels({
                 </div>
               )}
             </div>
-            <ChannelComposer key={String(selected.channel_id)} body={body} setBody={setBody}
+            <ChannelComposer ref={composerRef} key={String(selected.channel_id)} body={body} setBody={setBody}
               members={members} commands={isAdministrationChannel ? commandCatalog : []}
               threads={threads} threadId={threadId} setThreadId={setThreadId}
-              sending={sending} readOnly={!channelAcceptsWrites || !canAction(capabilities, "channels.write")}
+              sending={sending} readOnly={composerReadOnly}
               feedback={messageFeedback} lang={lang} text={text} onSend={send} />
           </div>
         </div>
@@ -9444,6 +9866,7 @@ function LegacyOperations({
     };
     const target = items.find((item) => String(item.branch_id) === selected);
     return (
+      <>
       <InfoPanel title={text("分支操作", "Branch operations")} text={text}>
         <p className="cx-form-hint">{text("创建分支只建立独立上下文与归属记录，不会合并、执行或覆盖源上下文。后续暂停、恢复和废弃均保留审计轨迹。", "Creating a Branch establishes isolated context and ownership only; it does not merge, execute, or overwrite the source context. Later pause, resume, and abandonment actions remain auditable.")}</p>
         <form className="operation-explainer-form" onSubmit={fork}>
@@ -9502,6 +9925,19 @@ function LegacyOperations({
           </span>
         </div>
       </InfoPanel>
+      {target && canAction(capabilities, "branches.write") && (
+        <ContextMergePanel
+          key={String(target.branch_id)}
+          source={target}
+          targets={items.filter((item) => String(item.workspace_id) === String(target.workspace_id)
+            && String(item.branch_id) !== String(target.branch_id)
+            && String(item.branch_status || item.status).toUpperCase() === "ACTIVE")}
+          lang={lang}
+          text={text}
+          onMerged={() => void load()}
+        />
+      )}
+      </>
     );
   }
   const createLoop = async (event: FormEvent<HTMLFormElement>) => {

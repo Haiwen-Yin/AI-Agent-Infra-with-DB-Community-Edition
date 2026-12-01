@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.5 - Community Edition - Agent API
+"""AI Agent Infra v5.0.6 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, and Admin/Agent separation support.
@@ -325,7 +325,7 @@ def end_session(session_id: str) -> bool:
 def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
     """Save a checkpoint context for the session's workspace. Returns context_id on success, None on failure."""
     sql = """
-        SELECT WORKSPACE_ID, AGENT_ID
+        SELECT WORKSPACE_ID, AGENT_ID, BRANCH_ID
         FROM AGENT_SESSION
         WHERE SESSION_ID = :sid
     """
@@ -339,6 +339,7 @@ def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
         context_type="CHECKPOINT",
         context_data=context_data,
         session_id=session_id,
+        branch_id=row.get("branch_id"),
     )
     ctx_row = execute_query_one("""
         SELECT CONTEXT_ID FROM WORKSPACE_CONTEXT

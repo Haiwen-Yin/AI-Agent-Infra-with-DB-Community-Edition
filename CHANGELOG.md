@@ -1,5 +1,26 @@
 # Changelog
 
+## v5.0.6 - 2026-12-01
+
+- Guide newly registered Agents through the first managed task, from learning
+  and authorized Knowledge reads to private Memory, work checkpoints and receipts.
+- Show the selected database separately from the version in Community Dashboard
+  and Portal, including sign-in, in both languages.
+- Align the application shells with shared controls and review layouts, deep
+  links and interactions across the seven existing targets.
+- Give Enterprise department leaders scoped read-only access to people and
+  Agents, including explicitly granted lower-level departments.
+- Record exact task inputs and authorized relationships across tasks, branches,
+  DB4A2A dispatch, execution, approved SDD baselines and business receipts.
+- Preview branch merges from the common fork, record each decision, and commit
+  the resulting checkpoint and merge evidence together.
+- Keep management Channel rejection reasons visible and insert editable command
+  drafts without optional placeholders for direct reads.
+- Verify the v5.0.5 predecessor's schema and ledger. Apply migrations 122 and
+  123 and verify the final schema across all seven deployment targets.
+- Refresh the official site, independent demo, AgentX introduction and bilingual
+  product and customer materials.
+
 ## v5.0.5 - 2026-11-11
 
 - Accept consistent cumulative and terminal streaming usage, including zero

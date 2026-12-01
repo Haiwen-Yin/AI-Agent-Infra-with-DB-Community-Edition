@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.0.5 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.0.6 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -36,18 +36,20 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.concurrency import run_in_threadpool
 
 try:
-    from lib import effective_capabilities, product_identity, network_access
+    from lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins
+    from lib.continuity_state import ContinuityConflict
     from lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 except ModuleNotFoundError as exc:
     # Only a missing top-level package means this is the source tree.  Do not
     # hide missing packaged dependencies by incorrectly falling back to shared.
     if exc.name != "lib":
         raise
-    from shared.lib import effective_capabilities, product_identity, network_access
+    from shared.lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins
+    from shared.lib.continuity_state import ContinuityConflict
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.0.5"
+VERSION = "5.0.6"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -1929,6 +1931,49 @@ class DB4A2ABranchBody(BaseModel):
     purpose: str = Field(min_length=1, max_length=500)
 
 
+class ContextMergePreviewBody(BaseModel):
+    source_branch_id: str = Field(min_length=1, max_length=128)
+    target_branch_id: str = Field(min_length=1, max_length=128)
+
+
+class ContextMergeBody(ContextMergePreviewBody):
+    input_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    decisions: dict[str, str] = Field(min_length=1, max_length=100)
+    reason: str = Field(min_length=1, max_length=1000)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class TaskOriginBody(BaseModel):
+    security_domain_id: str = Field(min_length=1, max_length=128)
+    agent_id: str = Field(min_length=1, max_length=64)
+    goal: str = Field(min_length=1, max_length=500)
+    source_kind: str = Field(pattern=r"^(CONTEXT|KNOWLEDGE|MEMORY|SOURCE|MESSAGE)$")
+    source_id: str = Field(min_length=1, max_length=128)
+    revision_id: str = Field(min_length=1, max_length=128)
+    source_digest: str = Field(pattern=r"^(sha256:)?[0-9a-f]{64}$")
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class TaskEngineeringLinkBody(BaseModel):
+    revision_id: str = Field(min_length=1, max_length=128)
+    revision_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+class TaskBusinessLinkBody(BaseModel):
+    namespace: str = Field(pattern=r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+    external_key: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+    source_revision_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    source_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class TaskBusinessReceiptBody(BaseModel):
+    object_id: str = Field(pattern=r"^BO_[0-9a-f]{64}$")
+    attempt_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    source_revision_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    source_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class NativeAgentActivationBody(BaseModel):
     llm_profile_id: str = Field(min_length=1, max_length=128)
     reason: str = Field(min_length=3, max_length=2000)
@@ -2315,6 +2360,7 @@ def _shell() -> HTMLResponse:
 def health() -> Dict[str, Any]:
     """Process liveness only; database readiness is exposed separately."""
     product = product_identity.identity()
+    selected = product_identity.selected_database_label(product)
     return {
         "status": "ok",
         "product": product["brand_en"],
@@ -2325,7 +2371,7 @@ def health() -> Dict[str, Any]:
         "technical_project": "OpenTenBase-AgentX" if product["brand_key"] == "agentx" else "AI Agent Infra with DB",
         "version": VERSION,
         "profile": _runtime_profile(),
-        "database": os.environ.get("CX_DATABASE_DIALECT") or os.environ.get("CX_DATABASE", "adapter"),
+        "database": selected.get("key") or os.environ.get("CX_DATABASE_DIALECT") or os.environ.get("CX_DATABASE", "adapter"),
     }
 
 
@@ -3220,6 +3266,122 @@ def db4a2a_dispatch_branch(
         )
     except Exception as exc:
         raise _identity_http_error(exc, "DB4A2A branch was denied") from exc
+
+
+@app.post("/api/branch/merge/preview")
+def preview_context_merge(body: ContextMergePreviewBody, session=Depends(require_action("branches.write"))):
+    try:
+        with _schema_owner_context():
+            return context_merge.preview(
+                str(session["principal_id"]), body.source_branch_id, body.target_branch_id,
+            )
+    except context_merge.MergeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid context branch identifier") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Context merge preview is unavailable") from exc
+
+
+@app.post("/api/branch/merge/commit")
+def commit_context_merge(body: ContextMergeBody, session=Depends(require_action("branches.write"))):
+    try:
+        with _schema_owner_context():
+            return context_merge.commit(
+                str(session["principal_id"]), body.source_branch_id, body.target_branch_id,
+                body.input_digest, body.decisions, body.reason, body.idempotency_key,
+            )
+    except context_merge.MergeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid context merge request") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Context merge is unavailable") from exc
+
+
+@app.get("/api/lineage/{kind}/{object_id}")
+def inspect_lineage(kind: str, object_id: str, depth: int = 2, limit: int = 40,
+                    session: Dict[str, Any] = Depends(principal)):
+    try:
+        with _schema_owner_context():
+            return lineage_api.inspect(str(session["principal_id"]), kind, object_id, depth=depth, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid lineage request") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Lineage is unavailable") from exc
+
+
+@app.get("/api/branch/merge/result/{merge_id}")
+def read_context_merge_result(merge_id: str, session=Depends(require_action("branches.read"))):
+    try:
+        with _schema_owner_context():
+            return context_merge.read_result(str(session["principal_id"]), merge_id)
+    except context_merge.MergeConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Context merge result is unavailable") from exc
+
+
+@app.post("/api/tasks/from-source")
+def create_task_from_source(body: TaskOriginBody, session=Depends(require_action("tasks.write"))):
+    try:
+        with _schema_owner_context():
+            return connection.execute_transaction_callback(lambda tx: task_origins.create(
+                tx, str(session["principal_id"]), body.security_domain_id, body.goal,
+                body.agent_id, body.source_kind, body.source_id, body.revision_id,
+                body.source_digest, body.idempotency_key,
+            ))
+    except ContinuityConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid task source") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Task creation is unavailable") from exc
+
+
+@app.post("/api/tasks/{plan_id}/lineage/sdd")
+def bind_task_engineering(plan_id: str, body: TaskEngineeringLinkBody, session=Depends(require_action("tasks.write"))):
+    try:
+        with _schema_owner_context():
+            return connection.execute_transaction_callback(lambda tx: lineage_api.bind_sdd_revision(
+                tx, str(session["principal_id"]), plan_id, body.revision_id, body.revision_digest, body.reason,
+            ))
+    except ContinuityConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid engineering evidence link") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Engineering evidence link is unavailable") from exc
+
+
+@app.post("/api/tasks/{plan_id}/lineage/business-object")
+def bind_task_business_object(plan_id: str, body: TaskBusinessLinkBody, session=Depends(require_action("tasks.write"))):
+    try:
+        with _schema_owner_context():
+            return connection.execute_transaction_callback(lambda tx: lineage_api.bind_business_object(
+                tx, str(session["principal_id"]), plan_id, body.namespace, body.external_key,
+                body.source_revision_id, body.source_digest,
+            ))
+    except ContinuityConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid business source link") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Business source link is unavailable") from exc
+
+
+@app.post("/api/tasks/{plan_id}/lineage/business-receipt")
+def attach_task_business_receipt(plan_id: str, body: TaskBusinessReceiptBody, session=Depends(require_action("tasks.write"))):
+    try:
+        with _schema_owner_context():
+            return connection.execute_transaction_callback(lambda tx: lineage_api.attach_business_receipt(
+                tx, str(session["principal_id"]), plan_id, body.object_id, body.attempt_id,
+                body.source_revision_id, body.source_digest,
+            ))
+    except ContinuityConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Business receipt is unavailable") from exc
 
 
 @app.get("/api/graph-assurance/invariants")
@@ -4756,7 +4918,7 @@ def _organization_operation(value: Dict[str, Any]) -> tuple[str, str, str, Dict[
             "organization_type": str(item.get("organization_type") or "DEPARTMENT"),
         }
         return requested, "ORGANIZATION", "", command, expected
-    if requested == "UPDATE_ORGANIZATION" and item.get("name"):
+    if requested == "UPDATE_ORGANIZATION" and item.get("name") and not ({"responsible_principal_id", "leader_visible_descendant_ids"} & item.keys()):
         return "RENAME_ORGANIZATION", "ORGANIZATION", subject, {"organization_name": item["name"]}, expected
     if requested == "ASSIGN_PERSON":
         membership_id = identity_api._id("OMEM")
@@ -4776,7 +4938,7 @@ def _organization_operation(value: Dict[str, Any]) -> tuple[str, str, str, Dict[
         }, expected
     command = {key: item[key] for key in (
         "organization_code", "organization_type", "sort_order",
-        "responsible_principal_id", "security_domain_id",
+        "responsible_principal_id", "security_domain_id", "leader_visible_descendant_ids",
     ) if key in item}
     return requested, "ORGANIZATION", subject, command, expected
 
@@ -4818,6 +4980,21 @@ def organization_search(q: str, limit: int = 50, session: Dict[str, Any] = Depen
 def organization_node(organization_id: str, session: Dict[str, Any] = Depends(require_action("organizations.read"))) -> Dict[str, Any]:
     try:
         return organization_api.get_detail(str(session["principal_id"]), _organization_id(organization_id))
+    except Exception as exc:
+        raise _organization_http_error(exc) from exc
+
+
+@app.get("/api/organization/nodes/{organization_id}/leader-options")
+def organization_leader_options(
+    organization_id: str,
+    q: str = "",
+    scope_q: str = "",
+    session: Dict[str, Any] = Depends(require_action("organizations.changes.write")),
+) -> Dict[str, Any]:
+    try:
+        return organization_api.department_leader_options(
+            str(session["principal_id"]), _organization_id(organization_id), q, scope_q,
+        )
     except Exception as exc:
         raise _organization_http_error(exc) from exc
 

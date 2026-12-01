@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.5 - Community Edition - Agent API
+"""AI Agent Infra v5.0.6 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, pool management, and Admin/Agent separation support.
@@ -196,7 +196,7 @@ def end_session(session_id: str) -> bool:
 
 def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
     row = execute_query_one("""
-        SELECT workspace_id, agent_id
+        SELECT workspace_id, agent_id, branch_id
         FROM agent_session
         WHERE session_id = %s
     """, [session_id])
@@ -209,6 +209,7 @@ def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
         context_type="CHECKPOINT",
         context_data=context_data,
         session_id=session_id,
+        branch_id=row.get("branch_id"),
     )
     ctx_row = execute_query_one("""
         SELECT context_id FROM workspace_context

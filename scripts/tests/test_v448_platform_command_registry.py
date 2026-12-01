@@ -127,7 +127,7 @@ def test_channel_and_api_contracts_exist():
     assert "response_language: lang" in ui
     assert 'open={isAdministrationChannel && showCommandPanel}' in ui
     assert 'title={text("平台命令", "Platform commands")}' in ui
-    assert 'showTransientFeedback(' in ui
+    assert 'showMessageFeedback(message, dispatchErrors.length ? undefined : 5000)' in ui
     assert "platform_command_help" in native
     assert "platform_command_result" in native
     assert "_platform_command_help_markdown" in runtime

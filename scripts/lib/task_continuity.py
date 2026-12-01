@@ -146,10 +146,14 @@ def schema_statements(dialect: str) -> list[str]:
 
 
 def _canonical_task(tx: Any, task_id: str) -> str:
+    from . import connection
+
     value = str(task_id or "").strip()
     if not value or len(value) > 64:
         raise ContinuityError("INVALID_TASK", "A canonical Task Plan identifier is required")
-    row = _row(tx.query_one("SELECT PLAN_ID,STATUS FROM TASK_PLANS WHERE PLAN_ID=:task FOR UPDATE", {"task": value}))
+    partition_filter = getattr(connection, "TASK_PLAN_PARTITION_FILTER", "")
+    row = _row(tx.query_one("SELECT PLAN_ID,STATUS FROM TASK_PLANS WHERE PLAN_ID=:task"
+                            + partition_filter + " FOR UPDATE", {"task": value}))
     if not row:
         raise ContinuityError("TASK_NOT_FOUND", "The canonical Task Plan is unavailable")
     return str(row["plan_id"])
@@ -167,8 +171,8 @@ def ensure_task_root(tx: Any, actor: str, task_id: str | None = None, *, goal: s
     # DB4A2A have historically accepted opaque business keys, so only reuse a
     # Task Plan after proving an exact unique match; otherwise create a new
     # canonical root and leave the protocol key on its source row.
-    from .connection import DATABASE_DIALECT
-    pg_identity = DATABASE_DIALECT in {"pg", "postgresql"}
+    from . import connection
+    pg_identity = connection.DATABASE_DIALECT in {"pg", "postgresql"}
     if task_id:
         value = str(task_id).strip()
         # Opaque protocol keys are valid inputs but cannot be compared to a
@@ -176,8 +180,10 @@ def ensure_task_root(tx: Any, actor: str, task_id: str | None = None, *, goal: s
         # existing sequence rather than inserting an application UUID.
         native_key = value.isascii() and value.isdecimal() and 0 < int(value) < (1 << 63)
         if value and len(value) <= 64 and (not pg_identity or native_key):
+            partition_filter = getattr(connection, "TASK_PLAN_PARTITION_FILTER", "")
             existing = _row(tx.query_one(
-                "SELECT PLAN_ID FROM TASK_PLANS WHERE PLAN_ID=:task FOR UPDATE", {"task": value}))
+                "SELECT PLAN_ID FROM TASK_PLANS WHERE PLAN_ID=:task" + partition_filter + " FOR UPDATE",
+                {"task": value}))
             if existing:
                 return str(existing["plan_id"])
     principal = _row(tx.query_one("SELECT PRINCIPAL_TYPE,STATUS FROM CX_PRINCIPALS WHERE PRINCIPAL_ID=:actor FOR UPDATE", {"actor": actor}))
@@ -301,8 +307,9 @@ def claim_attempt(tx: Any, *, continuity_id: str, worker_id: str, business_key: 
                   request_digest: str, lease_seconds: int = 60,
                   lease_expires_at: datetime | None = None) -> dict[str, Any]:
     """Claim one fenced attempt; expired leases are replaced atomically."""
-    from . import processing_recovery
+    from . import connection, processing_recovery
     processing_enabled = processing_recovery.schema_enabled()
+    fixed_attempt_deadline = getattr(connection, "TASK_ATTEMPT_LEASE_IMMUTABLE", False)
     now = _now()
     expiry = now + timedelta(seconds=max(1, min(int(lease_seconds), 3600)))
     if lease_expires_at is not None:
@@ -330,22 +337,30 @@ def claim_attempt(tx: Any, *, continuity_id: str, worker_id: str, business_key: 
             "SELECT ATTEMPT_ID,ATTEMPT_NO,FENCING_TOKEN,LEASE_EXPIRES_AT FROM CX_TASK_CONTINUITY_ATTEMPTS "
             "WHERE CONTINUITY_ID=:id AND BUSINESS_KEY=:business AND REQUEST_DIGEST=:digest AND STATUS='SENDING' "
             "ORDER BY ATTEMPT_NO DESC", {"id": continuity_id, "business": str(business_key)[:256], "digest": request_digest}))
-        if str(lease.get("lease_owner")) == str(worker_id) and active:
+        if (str(lease.get("lease_owner")) == str(worker_id) and active
+                and (not fixed_attempt_deadline or active["fencing_token"] == lease["fencing_token"])):
             if processing_enabled:
                 processing_recovery.prepare_attempt(tx, continuity_id, business_key)
                 processing_recovery.claim_gate(tx, continuity_id)
             return {"attempt_id": active["attempt_id"], "continuity_id": continuity_id,
                     "attempt_no": int(active["attempt_no"]), "fencing_token": int(active["fencing_token"]),
-                    "lease_expires_at": active.get("lease_expires_at"), "replayed": True}
+                    "lease_expires_at": lease_expiry if fixed_attempt_deadline else active.get("lease_expires_at"),
+                    "replayed": True}
         raise ContinuityConflict("LEASE_HELD", "The task is leased by another worker")
     if lease and lease.get("status") == "ACTIVE" and lease_expiry and lease_expiry <= now:
         # The external outcome of an expired SENDING attempt is unknown.  Do
         # not issue a new request until a caller reconciles its business key.
         # Use the same UTC instant as the lease check, not session-local time.
+        deadline_filter = "LEASE_EXPIRES_AT<=:utc_now"
+        deadline_params = {"id": continuity_id, "utc_now": now}
+        if fixed_attempt_deadline:
+            # The live lease was locked and has expired. Its fence identifies
+            # the corresponding attempt without rewriting the initial expiry.
+            deadline_filter = "FENCING_TOKEN=:expired_fence"
+            deadline_params = {"id": continuity_id, "expired_fence": lease["fencing_token"]}
         stale = _row(tx.query_one(
             "SELECT ATTEMPT_ID FROM CX_TASK_CONTINUITY_ATTEMPTS WHERE CONTINUITY_ID=:id "
-            "AND STATUS='SENDING' AND LEASE_EXPIRES_AT<=:utc_now ORDER BY ATTEMPT_NO DESC",
-            {"id": continuity_id, "utc_now": now}))
+            "AND STATUS='SENDING' AND " + deadline_filter + " ORDER BY ATTEMPT_NO DESC", deadline_params))
         if stale:
             if processing_enabled:
                 processing_recovery.on_attempt_finished(tx, continuity_id=continuity_id, attempt_id=stale["attempt_id"],
@@ -389,10 +404,13 @@ def claim_attempt(tx: Any, *, continuity_id: str, worker_id: str, business_key: 
 def finish_attempt(tx: Any, *, attempt_id: str, worker_id: str, fencing_token: int,
                    status: str, request_digest: str, error_code: str | None = None,
                    error_message: str | None = None) -> dict[str, Any]:
+    from . import connection
+
     target = str(status or "").upper()
     if target not in ATTEMPT_STATES:
         raise ContinuityError("INVALID_ATTEMPT_STATE", "Unknown attempt state")
-    row = _row(tx.query_one("SELECT a.CONTINUITY_ID,a.FENCING_TOKEN,a.STATUS,a.REQUEST_DIGEST,a.LEASE_EXPIRES_AT,l.LEASE_OWNER,l.FENCING_TOKEN AS LEASE_TOKEN,c.ACTOR_ID FROM CX_TASK_CONTINUITY_ATTEMPTS a JOIN CX_TASK_CONTINUITY_LEASES l ON l.CONTINUITY_ID=a.CONTINUITY_ID JOIN CX_TASK_CONTINUITY_LINKS c ON c.CONTINUITY_ID=a.CONTINUITY_ID WHERE a.ATTEMPT_ID=:attempt FOR UPDATE", {"attempt": attempt_id}))
+    deadline_source = "l" if getattr(connection, "TASK_ATTEMPT_LEASE_IMMUTABLE", False) else "a"
+    row = _row(tx.query_one(f"SELECT a.CONTINUITY_ID,a.FENCING_TOKEN,a.STATUS,a.REQUEST_DIGEST,{deadline_source}.LEASE_EXPIRES_AT,l.LEASE_OWNER,l.FENCING_TOKEN AS LEASE_TOKEN,c.ACTOR_ID FROM CX_TASK_CONTINUITY_ATTEMPTS a JOIN CX_TASK_CONTINUITY_LEASES l ON l.CONTINUITY_ID=a.CONTINUITY_ID JOIN CX_TASK_CONTINUITY_LINKS c ON c.CONTINUITY_ID=a.CONTINUITY_ID WHERE a.ATTEMPT_ID=:attempt FOR UPDATE", {"attempt": attempt_id}))
     if not row or int(row.get("fencing_token") or 0) != int(fencing_token) or int(row.get("lease_token") or 0) != int(fencing_token) or str(row.get("lease_owner")) != str(worker_id):
         raise ContinuityConflict("FENCING_MISMATCH", "The worker lease is stale")
     if row.get("status") != "SENDING":

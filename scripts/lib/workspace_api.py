@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.5 - Community Edition - Workspace API
+"""AI Agent Infra v5.0.6 - Community Edition - Workspace API
 
 Workspace lifecycle management, context chains, agent handoff sessions,
 workspace recovery, and task linking.
@@ -13,6 +13,7 @@ from .connection import (
     DATABASE_DIALECT, execute, execute_query, execute_query_one,
     execute_insert_returning_id,
 )
+from . import connection as connection_module
 
 logger = logging.getLogger(__name__)
 
@@ -173,8 +174,14 @@ def save_context(
     visibility: 'PRIVATE' (only creating agent can see) or 'SHARED' (collab group members can see)
     """
     context_data = _sanitize_context_data(context_data)
-    ctx_id_sql = "'CTX_' || AI_NEW_ID()"
     data_val = json.dumps(context_data) if isinstance(context_data, (dict, list)) else context_data
+    if branch_id is not None:
+        return _save_branch_context(
+            workspace_id, agent_id, context_type, data_val, session_id,
+            parent_context_id, branch_id, visibility,
+        )
+
+    ctx_id_sql = "'CTX_' || AI_NEW_ID()"
     sql = f"""
         INSERT INTO WORKSPACE_CONTEXT (CONTEXT_ID, WORKSPACE_ID, AGENT_ID,
                                        SESSION_ID, CONTEXT_TYPE, CONTEXT_DATA,
@@ -192,6 +199,67 @@ def save_context(
         "vbrid": branch_id,
         "vis": visibility,
     }, id_column="CONTEXT_ID")
+
+
+def _save_branch_context(
+    workspace_id: str,
+    agent_id: str,
+    context_type: str,
+    context_data: Any,
+    session_id: Optional[str],
+    parent_context_id: Optional[str],
+    branch_id: str,
+    visibility: str,
+) -> str:
+    """Serialize branch context writes with merge commits on the branch row."""
+    pg = DATABASE_DIALECT in {"pg", "postgresql"}
+    status_column = "STATUS" if pg else "BRANCH_STATUS"
+    branch_key = str(branch_id)
+
+    def save(tx):
+        branch = tx.query_one(
+            f"SELECT WORKSPACE_ID, {status_column} AS STATUS FROM CONTEXT_BRANCHES "
+            "WHERE BRANCH_ID=:id FOR UPDATE",
+            {"id": branch_key},
+        )
+        if (not branch or str(branch["workspace_id"]) != str(workspace_id)
+                or str(branch["status"]).upper() != "ACTIVE"):
+            raise ValueError("context branch is unavailable for writes")
+
+        params = {
+            "workspace": workspace_id,
+            "agent": agent_id,
+            "session": session_id,
+            "context_type": context_type,
+            "context_data": context_data,
+            "parent": parent_context_id,
+            "branch": branch_key,
+            "visibility": visibility,
+        }
+        if pg:
+            row = tx.query_one(
+                "INSERT INTO WORKSPACE_CONTEXT (WORKSPACE_ID, AGENT_ID, SESSION_ID, CONTEXT_TYPE, "
+                "CONTEXT_DATA, PARENT_CONTEXT_ID, BRANCH_ID, VISIBILITY, CREATED_AT) "
+                "VALUES (:workspace,:agent,:session,:context_type,:context_data,:parent,:branch,:visibility,CURRENT_TIMESTAMP) "
+                "RETURNING CONTEXT_ID",
+                params,
+            )
+            if not row or row.get("context_id") is None:
+                raise RuntimeError("branch context insert did not return an identifier")
+            return str(row["context_id"])
+
+        context_id = "CTX_" + uuid.uuid4().hex
+        changed = tx.execute(
+            "INSERT INTO WORKSPACE_CONTEXT (CONTEXT_ID, WORKSPACE_ID, AGENT_ID, SESSION_ID, CONTEXT_TYPE, "
+            "CONTEXT_DATA, PARENT_CONTEXT_ID, BRANCH_ID, VISIBILITY, CREATED_AT) "
+            "VALUES (:id,:workspace,:agent,:session,:context_type,:context_data,:parent,:branch,:visibility,CURRENT_TIMESTAMP)",
+            {**params, "id": context_id},
+        )
+        if changed != 1:
+            raise RuntimeError("branch context insert did not persist one row")
+        return context_id
+
+    return connection_module.execute_transaction_callback(save)
 
 
 def get_context_chain(

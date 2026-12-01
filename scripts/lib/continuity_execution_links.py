@@ -25,8 +25,9 @@ def authorize(tx,actor,domain,kind,entity_id):
         raise ContinuityError('INVALID_REFERENCE','Invalid native execution identifier') from exc
     # Identifiers come only from the fixed mapping. Native Task IDs remain
     # locators, not status-dependent foreign keys into partitioned task rows.
+    partition_filter = getattr(connection, 'TASK_PLAN_PARTITION_FILTER', '') if kind == 'TASK' else ''
     row=tx.query_one(f'SELECT {owner_column} AS OWNER_ID'+(',OWNER_USER_ID' if kind=='WORKSPACE' else '')+
-                     f' FROM {table} WHERE {key}=:entity',{'entity':native_id})
+                     f' FROM {table} WHERE {key}=:entity' + partition_filter, {'entity':native_id})
     if not row:
         raise PermissionError('Execution resource access denied')
     principal=row['owner_id']

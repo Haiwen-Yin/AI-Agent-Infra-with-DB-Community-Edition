@@ -1,4 +1,4 @@
-# Chuanxu v5.0.5 Operations and Technical Documentation
+# Chuanxu v5.0.6 Operations and Technical Documentation
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -69,7 +69,7 @@ Community. For other supported targets, select `oracle` / `yashandb` and
 `community` / `enterprise` as appropriate:
 
 ```bash
-bash scripts/install_platform.sh initialize --version 5.0.5 \
+bash scripts/install_platform.sh initialize --version 5.0.6 \
   --database pg --edition community --config config.json
 bash start_web_server.sh start
 ```
@@ -97,7 +97,7 @@ readiness, and the management page for database governance. These are separate
 checks; none alone establishes release acceptance. Reverify the deployment with:
 
 ```bash
-bash scripts/install_platform.sh verify --version 5.0.5 \
+bash scripts/install_platform.sh verify --version 5.0.6 \
   --database pg --edition community --config config.json
 ```
 
@@ -116,11 +116,12 @@ Single-backend packages use their sole `scripts/deploy/baseline_v*.json`;
 unified packages use the selected manifest under `scripts/deploy/<database>/`.
 Historical template filenames do not define the deployment terminal.
 
-For v5.0.5, PostgreSQL ends at 121 and Oracle/YashanDB at 119. Verify
-the full backend-selected chain, including PostgreSQL 120 before 119 and 121's
-own-context read/denial checks. Upgrade from v5.0.4 using the explicit predecessor
-argument in [migration](migration.md); earlier releases require their matching
-intermediate packages. The historical terminals above are not current targets.
+For v5.0.6, all three backends end at migration 123. Verify the full
+backend-selected chain, including PostgreSQL 120 before 119, 121's own-context
+read/denial checks, 122's department visibility structures and 123's lineage
+objects. Upgrade from v5.0.5 or update an existing v5.0.6 installation using
+the explicit predecessor in [migration](migration.md); earlier releases require
+their matching intermediate packages. The historical terminals above are not current targets.
 
 Complete native backup and a recovery drill, recording the target, applied
 checksums, runtime directory and processes. Never reinitialize existing data.

@@ -336,8 +336,10 @@ def test_react_dashboard_exposes_switchable_views_and_dismissible_details():
     css = _react_css_source()
     if is_source:
         assert '["knowledge", "memory"]' in ui
-        assert "branchDetailVisualization(detail, items, text)" in ui
-        assert "hierarchical" in ui and 'wide={["branches", "knowledge"].includes(page)}' in ui
+        assert "/api/lineage/" in ui
+        assert 'kind={page === "branches" ? "BRANCH" : "TASK"}' in ui
+        assert "lineage={<SearchLineage" in ui
+        assert 'wide={["branches", "knowledge", "tasks"].includes(page)}' in ui
         assert "event.target === event.currentTarget" in ui
     else:
         assert "Knowledge graph" in ui and "Memory graph" in ui

@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.5 - Community Edition - Embedding API
+"""AI Agent Infra v5.0.6 - Community Edition - Embedding API
 
 Generate, store, and search vector embeddings for entities.
 Uses external Embedding API (OpenAI-compatible) + Oracle TO_VECTOR() for storage.
@@ -783,7 +783,8 @@ def search_authorized_knowledge(query: str, *, channel: str, actor: str, agent: 
         native = knowledge_retrieval_adapter.channel_sql(channel, tokens, metric)
         params.update(native["params"])
         predicates.extend(native["predicates"])
-        base = "SELECT e.ENTITY_ID," + native["score"] + " AS CHANNEL_SCORE FROM " + tables + " WHERE " + " AND ".join(predicates)
+        base = ("SELECT " + knowledge_candidates.source_columns("e") + native["score"]
+                + " AS CHANNEL_SCORE FROM " + tables + " WHERE " + " AND ".join(predicates))
         rows = execute_query(knowledge_candidates.query(base, params, ordering=native['ordering'],
             suffix=suffix, bound=candidate_scope), params)
     except PermissionError:

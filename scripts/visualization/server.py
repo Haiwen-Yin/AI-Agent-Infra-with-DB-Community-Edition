@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.5 - Community Edition - Web Visualization Server
+"""AI Agent Infra v5.0.6 - Community Edition - Web Visualization Server
 
 Lightweight HTTP server providing session-based auth, page routing,
 and JSON API endpoints for knowledge, memory, agents, tasks, workspaces,
@@ -58,7 +58,7 @@ if edition_features.has_feature('governance'):
 else:
     governance_api = None
 
-VERSION = "5.0.5"
+VERSION = "5.0.6"
 
 TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), 'templates')
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'static')
@@ -5062,8 +5062,8 @@ class VisHandler(BaseHTTPRequestHandler):
             with open(filepath, 'r', encoding='utf-8') as f:
                 html = f.read()
             timeout = _session_timeout()
-            html = html.replace('5.0.5', VERSION)
-            html = html.replace('2026-11-11', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
+            html = html.replace('5.0.6', VERSION)
+            html = html.replace('2026-12-01', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
             html = html.replace('{{DB_DISPLAY}}', _product_database_display())
             html = html.replace('{{EDITION_TIER}}', _product_tier())
             html = html.replace(
@@ -5075,6 +5075,10 @@ class VisHandler(BaseHTTPRequestHandler):
                 '{{SESSION_TIMEOUT_DISPLAY}}',
                 '{:02d}:{:02d}'.format(timeout // 60, timeout % 60),
             )
+            if filename in {'login.html', 'portal_login.html', 'portal_chat.html'}:
+                from lib import product_identity
+                html = product_identity.document_database_label(
+                    html, product_identity.identity(), show_version=filename == 'portal_chat.html')
             self._send_html(html)
         except Exception as e:
             self._send_error(500, str(e))

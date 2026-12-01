@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.5 - Context Branching API
+"""AI Agent Infra v5.0.6 - Context Branching API
 
 Context branch lifecycle management: fork, merge, abandon, pause, resume,
 branch comparison, conflict detection, and lesson extraction from abandoned branches.
@@ -317,15 +317,8 @@ def merge_branch(
             "vcr": cr_json,
         })
     except Exception as e:
-        logger.debug(f"merge_branch PL/SQL call failed, falling back: {e}")
-        try:
-            execute(
-                "UPDATE CONTEXT_BRANCHES SET STATUS='MERGED', MERGED_AT=CURRENT_TIMESTAMP "
-                "WHERE BRANCH_ID = :vsbid",
-                {"vsbid": source_branch_id},
-            )
-        except Exception as e2:
-            logger.debug(f"merge_branch fallback failed: {e2}")
+        logger.warning("Legacy context branch merge did not complete: %s", type(e).__name__)
+        return {"status": "MERGE_UNAVAILABLE", "conflicts": conflicts}
     result = "PARTIAL" if total > 0 else "SUCCESS"
     return {"status": result, "conflicts": conflicts}
 
@@ -597,12 +590,14 @@ def merge_branch_with_validation(source_branch_id: str, target_branch_id: str,
                                   conflict_resolutions: Optional[Any] = None) -> Dict[str, Any]:
     """Merge a branch with optional spec validation. Returns merge result + validation."""
     result = {"merge_status": None, "validation": None}
-    merge_branch(
+    merged = merge_branch(
         source_branch_id=source_branch_id,
         target_branch_id=target_branch_id,
         merged_by_agent=merged_by_agent,
         conflict_resolutions=conflict_resolutions,
     )
+    if merged["status"] not in {"SUCCESS", "PARTIAL"}:
+        return {"merge_status": merged["status"], "validation": None, "conflicts": merged["conflicts"]}
     result["merge_status"] = "completed"
     if spec_id:
         from . import spec_api
@@ -651,13 +646,16 @@ def merge_parallel_branches(source_branch_ids: List[str], target_branch_id: str,
             if conflict_count > 0:
                 all_conflicts.append({"source_branch_id": src_id, "conflicts": conflicts})
             else:
-                merge_branch(
+                outcome = merge_branch(
                     source_branch_id=src_id,
                     target_branch_id=target_branch_id,
                     merge_type="MERGE",
                     merged_by_agent=agent,
                 )
-                merged.append(src_id)
+                if outcome["status"] in {"SUCCESS", "PARTIAL"}:
+                    merged.append(src_id)
+                else:
+                    all_conflicts.append({"source_branch_id": src_id, "status": outcome["status"]})
         except Exception as e:
             all_conflicts.append({"source_branch_id": src_id, "error": str(e)})
     

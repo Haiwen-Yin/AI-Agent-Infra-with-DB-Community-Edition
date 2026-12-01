@@ -342,6 +342,8 @@ def finish(tx, graph_attempt_id, *, outcome, error_code=None, token_count=0, che
 
 def heartbeat(tx, graph_attempt_id, expires):
     """Extend the exact shadow lease inside the native heartbeat transaction."""
+    from . import connection
+
     attempt, link, task_attempt, target = _target_for_attempt(tx, graph_attempt_id)
     if attempt["status"] != "RUNNING" or task_attempt["status"] != "SENDING":
         return False
@@ -354,8 +356,9 @@ def heartbeat(tx, graph_attempt_id, expires):
     if current is None or current <= tasks._now():
         finish(tx, graph_attempt_id, outcome="UNOBSERVED", error_code="LEASE_EXPIRED")
         return False
-    tx.execute("UPDATE CX_TASK_CONTINUITY_ATTEMPTS SET LEASE_EXPIRES_AT=:expires WHERE ATTEMPT_ID=:attempt AND STATUS='SENDING'",
-               {"expires": expires, "attempt": task_attempt["attempt_id"]})
+    if not getattr(connection, "TASK_ATTEMPT_LEASE_IMMUTABLE", False):
+        tx.execute("UPDATE CX_TASK_CONTINUITY_ATTEMPTS SET LEASE_EXPIRES_AT=:expires WHERE ATTEMPT_ID=:attempt AND STATUS='SENDING'",
+                   {"expires": expires, "attempt": task_attempt["attempt_id"]})
     tx.execute("UPDATE CX_TASK_CONTINUITY_LEASES SET LEASE_EXPIRES_AT=:expires,UPDATED_AT=CURRENT_TIMESTAMP WHERE CONTINUITY_ID=:chain AND FENCING_TOKEN=:token",
                {"expires": expires, "chain": link["continuity_id"], "token": task_attempt["fencing_token"]})
     return True

@@ -1,4 +1,4 @@
-# Chuanxu Community Edition v5.0.5
+# Chuanxu Community Edition v5.0.6
 
 [简体中文](README_zh.md)
 
@@ -36,14 +36,14 @@ runtimes must adopt organizational policy in their trusted configuration.
 Start with [managed-work protocol](docs/managed-agent-work.md) and root `SKILL.md`;
 these client duties do not imply control of arbitrary off-platform processes.
 
-v5.0.5 improves management-channel stream handling, separates retrieval
+v5.0.6 improves management-channel stream handling, separates retrieval
 scores from evidence sufficiency, and checks bounded citation/expression rules
 before publishing shared answers. These checks do not provide a calibrated
 correctness probability or verify every claim. Knowledge/Memory pages use
 independent bounded loading; Portal policy and Agent asset navigation are
 aligned, including ordinary-HTTP request identifiers. Configured source intake
 and incident-report drafts still require independent review and promotion.
-See [release notes](RELEASE_NOTES_v5.0.5.md) and
+See [release notes](RELEASE_NOTES_v5.0.6.md) and
 [answer quality](docs/answer-quality.md) for the verified boundaries.
 
 ## Install and initialize
@@ -67,7 +67,7 @@ including `vendor/`. From the package root:
    and [minimum privileges](docs/minimum-privileges.md) before initialization.
 4. Store an initial administrator password in an owner-readable file (mode
    `0600`). Run `bash scripts/install_platform.sh initialize --database DB
-   --edition EDITION --version 5.0.5 --config /absolute/path/config.json
+   --edition EDITION --version 5.0.6 --config /absolute/path/config.json
    --admin-password-file /absolute/path/password-file`, replacing `DB` with a
    supported database key and `EDITION` with `community` or `enterprise`.
 5. Run `./start_web_server.sh start`. Dashboard: `/app/`; Portal: `/portal`.
@@ -108,13 +108,14 @@ driver; switching configuration is not a dependency or data migration.
 - [Architecture](docs/architecture.md) and [API reference](docs/api-reference.md)
 - [Agent extensions](docs/agent-extensions.md) and [DB4A2A](docs/db4a2a.md)
 - [Continuity operations](docs/continuity-operations.md)
+- [Task lineage and reviewed branch merges](docs/property-graph-lineage.md)
 - [Memory evidence, working notes and retrospectives](docs/memory-working-notes.md)
 - [Agent assets, context budgets and source synchronization](docs/agent-context-assets.md)
 - [Shared answers and final-answer evaluation](docs/answer-quality.md)
 - [Security](docs/security.md) and [release verification](docs/release-signing.md)
 - [Native Agent offboarding and account-status prerequisites](docs/native-identity.md)
 - [Source IP access and local recovery](docs/source-ip-access.md)
-- [Release notes](RELEASE_NOTES_v5.0.5.md)
+- [Release notes](RELEASE_NOTES_v5.0.6.md)
 
 Model features are verified per provider and model. Controlled integrations keep
 their authorization, isolation, bounded execution and database audit checks.

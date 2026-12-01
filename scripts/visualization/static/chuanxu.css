@@ -393,6 +393,8 @@ input::placeholder, textarea::placeholder { color: var(--cx-text-muted) !importa
 .lang-toggle, .admin-link { background: var(--cx-surface) !important; border-color: var(--cx-border) !important; color: var(--cx-text-secondary) !important; }
 .alert-danger, .error-msg { color: var(--cx-danger) !important; }
 .version-badge { color: var(--cx-text-muted) !important; border-color: var(--cx-border) !important; }
+.cx-deployment-database { color: var(--cx-text-secondary); font-size: .75rem; overflow-wrap: anywhere; }
+.version-badge + .cx-deployment-database { display: block; text-align: center; margin-top: .25rem; }
 
 /* Keep the standalone Dashboard/Portal auth actions identical to the App auth panel. */
 .login-card .btn-login,

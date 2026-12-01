@@ -31,6 +31,23 @@ def learning(lifecycle,monkeypatch):
     return root,db,product
 
 
+def test_v506_task_lineage_guidance_keeps_bilingual_sentences_separated():
+    product=dict(product_key='agentx-community',name_zh='OpenTenBase AgentX',name_en='OpenTenBase AgentX',
+                 version='5.0.6',edition='Community',databases=['pg'])
+
+    units = platform_learning.sections(product, 'pg')
+    if not units:
+        pytest.skip('Complete learning payload is delivered separately for this product')
+    unit = next(item for item in units if item['key'] == 'learn-loop-graph')
+
+    assert 'Do not infer causality from a shared Channel, session or Trace.\n\nDashboard object lineage' in unit['content']
+    assert 'grants no access.\n\nReview a branch merge' in unit['content']
+    assert 'Trace.Dashboard' not in unit['content']
+    assert 'access.Review' not in unit['content']
+    assert 'docs/property-graph-lineage.md' in unit['source_paths']
+    assert 'docs/property-graph-lineage_zh.md' in unit['source_paths']
+
+
 @pytest.mark.parametrize('database,key,edition',[
     ('oracle','unified-community','Community'),('pg','unified-community','Community'),
     ('yashandb','unified-community','Community'),('pg','agentx-community','Community'),

@@ -50,7 +50,7 @@ def business(record_property):
         from pathlib import Path
         from version_validation_runtime import selected
         package, target, _state, version = selected()
-        assert version == '5.0.5' and read_manifest()['version'] == version
+        assert version in {'5.0.5', '5.0.6'} and read_manifest()['version'] == version
         assert target['classification'] == 'temporary'
         assert Path(connection.__file__).resolve().is_relative_to(package/'scripts')
     else:

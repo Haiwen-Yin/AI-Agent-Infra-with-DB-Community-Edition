@@ -1014,6 +1014,13 @@ def claim_ready(worker_id: str, runtime: str, capabilities: Optional[List[str]] 
         if not ready:
             return None
         ready_id = ready["ready_id"]
+        claim_lock = getattr(connection, "GRAPH_READY_LOCK_SUFFIX", "")
+        if claim_lock and not tx.query_one(
+            "SELECT READY_ID FROM GRAPH_READY_NODES WHERE READY_ID=:ready_id "
+            "AND STATUS='READY' AND AVAILABLE_AT<=CURRENT_TIMESTAMP" + claim_lock,
+            {"ready_id": ready_id},
+        ):
+            return None
         # The conditional update is the database-level claim barrier.  Two
         # workers may read the same candidate, but only one can continue.
         if tx.execute(

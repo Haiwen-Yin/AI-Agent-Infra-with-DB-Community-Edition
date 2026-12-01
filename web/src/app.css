@@ -117,6 +117,15 @@ a {
   color: var(--brand-deep);
   font-weight: 700;
 }
+.cx-deployment-database {
+  color: var(--muted);
+  font-size: .75rem;
+  overflow-wrap: anywhere;
+}
+.cx-brand .cx-deployment-database {
+  display: block;
+  font-size: inherit;
+}
 .cx-brand-pillars {
   display: grid;
   flex: 0 0 auto;
@@ -959,6 +968,16 @@ form:has(input[name="roles"][value="ADMIN_AGENT"]) {
 }
 .filter-row {
   margin-top: 2px;
+}
+.lineage-search {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  align-items: end;
+  gap: 10px;
+}
+.lineage-search .inline-field {
+  display: grid;
+  min-width: 0;
 }
 .filter-button {
   min-height: 30px;
@@ -3034,7 +3053,7 @@ form:has(input[name="roles"][value="ADMIN_AGENT"]) {
   .cx-auth-entry-actions,
   .cx-auth-return-actions { grid-template-columns: 1fr; }
 }
-.cx-auth-foot { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 0; padding-top: 14px; border-top: 1px solid var(--line); }
+.cx-auth-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 12px; margin-bottom: 0; padding-top: 14px; border-top: 1px solid var(--line); }
 .cx-agentx-auth .cx-auth-foot { justify-content: center; }
 .cx-form-notice {
   padding: 8px 10px;

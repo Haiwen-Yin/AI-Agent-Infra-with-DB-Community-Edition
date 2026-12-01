@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +43,7 @@ def identity(root: Path | None = None) -> dict[str, Any]:
         "brand_key": "agentx" if donated else "chuanxu",
         "brand_zh": "OpenTenBase AgentX" if donated else "川序",
         "brand_en": "OpenTenBase AgentX" if donated else "Chuanxu",
-        "version": manifest.get("version") or "5.0.5",
+        "version": manifest.get("version") or "5.0.6",
         "edition": manifest.get("edition") or "Community",
         "databases": product.get("databases") or [
             (manifest.get("database") or {}).get("key") or "pg"
@@ -54,9 +55,41 @@ def identity(root: Path | None = None) -> dict[str, Any]:
     }
 
 
+def selected_database_label(product: dict[str, Any], root: Path | None = None) -> dict[str, str]:
+    if product.get("product_key") != "unified-community":
+        return {}
+    from .database_selection import configured_database, selected_database
+    key = selected_database() if root is None else configured_database(root)
+    zh, en = {
+        "oracle": ("Oracle", "Oracle"),
+        "pg": ("PostgreSQL", "PostgreSQL"),
+        "yashandb": ("崖山数据库", "YashanDB"),
+    }[key]
+    return {"key": key, "zh": zh, "en": en}
+
+
+def document_database_label(document: str, product: dict[str, Any], *, show_version: bool = False) -> str:
+    marker = "<!-- cx-selected-database -->"
+    if marker not in document:
+        return document
+    backend = selected_database_label(product)
+    label = ""
+    if backend:
+        label = (f'<span class="cx-deployment-database" data-adapter="{escape(backend["key"])}">'
+                 f'<span data-zh title="数据库底座">{escape(backend["zh"])}</span>'
+                 f'<span data-en title="Database backend">{escape(backend["en"])}</span></span>')
+        if show_version:
+            label = f'<span class="cx-portal-build"><span>v{escape(product["version"])}</span>{label}</span>'
+    return document.replace(marker, label)
+
+
 def web_shell(document: str, root: Path | None = None) -> str:
     """Bind every SPA entry to the installed product, including shared UI bundles."""
-    payload = json.dumps(identity(root), ensure_ascii=False).replace("<", "\\u003c")
+    product = identity(root)
+    backend = selected_database_label(product, root)
+    if backend:
+        product["selected_database"] = backend
+    payload = json.dumps(product, ensure_ascii=False).replace("<", "\\u003c")
     document = re.sub(
         r'<script\b(?=[^>]*\bid=[\'\"]cx-product-identity[\'\"])[^>]*>.*?</script\s*>\n?',
         '', document, flags=re.S | re.I,

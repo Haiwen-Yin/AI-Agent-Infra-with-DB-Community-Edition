@@ -1,10 +1,18 @@
-# Migration guide v5.0.5
+# Migration guide v5.0.6
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
 [简体中文](migration_zh.md)
 
 ## Current contract
+
+For v5.0.6, use the generated baseline and the explicit upgrade source
+v5.0.5. On PostgreSQL, Oracle and YashanDB, migration 122
+adds department leader visibility settings and 123 adds context merge and task
+provenance records. Upgrade verifies predecessor objects and applied SQL
+digests before applying the missing migrations. To upgrade an existing
+v5.0.6 installation, use `--from-version 5.0.6`.
+[Property graph guide](property-graph-lineage.md)
 
 This package supports **oracle, pg, yashandb**. Its generated baseline manifest and
 checksums define the ordered deployment contract. v5.0.0 preserves the existing
@@ -117,17 +125,15 @@ Use the installed package's Python environment and work from its root:
 
 ```bash
 bash scripts/install_platform.sh upgrade \
-  --database pg --edition community --version 5.0.5 \
-  --from-version 5.0.4 \
+  --database pg --edition community --version 5.0.6 \
+  --from-version 5.0.5 \
   --config /absolute/path/config.json \
   --confirm-database-backup
 ```
 
-For the v5.0.4 to v5.0.5 transition, `--from-version 5.0.4` checks the actual
-predecessor objects and APPLIED checksums before any new migration. PostgreSQL
-then applies 121; the other supported backends retain terminal 119. Use the
-matching historical package for each earlier transition; this command does not
-support skipping releases. A resumed upgrade retains the declared
+The installer checks actual predecessor objects and APPLIED checksums before
+applying any migrations required by the selected transition. Use the matching
+historical package for each earlier transition. A resumed upgrade retains the declared
 predecessor in its original journal; an older undeclared journal cannot be
 relabelled as a checked transition. Do not use this argument for initialization
 or another version transition.
@@ -201,10 +207,10 @@ checksum, skip a failed fragment or assume an interrupted statement committed.
 
 ```bash
 bash scripts/install_platform.sh status \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 bash scripts/install_platform.sh resume \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 ```
 
@@ -218,7 +224,7 @@ verified, stop and use the database's documented recovery procedure.
 
 ```bash
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config /absolute/path/config.json
 ```
 

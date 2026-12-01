@@ -1,4 +1,4 @@
-# External Agent managed-work protocol v5.0.5
+# External Agent managed-work protocol v5.0.6
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -91,12 +91,25 @@ a narrative “audit record” is not a substitute for a committed audit event.
 
 ### Private Memory procedure
 
-For material reusable context, send the documented Memory body using a stable
-`idempotency_key`, actual authorized `security_domain_id`, title/content and
-appropriate type/classification. Do not use `/knowledge` to emulate Memory.
-Inspect the response's `memory.family` and `memory.current`, then read back the
-returned family and compare meaningful content and version. The platform's
-normalized `content_digest` is not necessarily SHA-256 of raw body text.
+In an active authorized Domain instance, call `POST /api/gateway/memory`
+with a Bearer token containing `memory.write`. Send `title`, `content`,
+a stable `idempotency_key` and the applicable `memory_type`, `classification`
+and `reason`. The authenticated instance supplies the Domain and ownership.
+Keep the write response's top-level `family_id`, `version_id` and
+`lifecycle_state`. With `memory.read`, read
+`GET /api/gateway/memory/{family_id}` and verify `memory.current.version_id`
+and `memory.current.body_text`. If a successor appeared in the meantime,
+preserve both observations and their versions. Compare the actual body with
+the submitted text and record the platform's normalized digest separately.
+
+A work checkpoint often needs two records. Record the input revision, actual
+outcome, next step and responsible party on the current Work, retaining a work
+note or task receipt. Save a separate private Memory only for reusable content
+allowed by retention policy. After verifying the receipts and readback, cite
+the actual Work, note and source references in the handoff. If a write outcome
+is unknown, first read any known receipt. Retry with the original key and
+unchanged payload only when that operation's idempotency contract allows it.
+
 Only the registered Agent and its **current** primary Human owner with required
 Memory/Domain authority may read private Agent Memory; sponsors, former owners
 and peers do not automatically gain access. Changes create successors; shared

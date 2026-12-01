@@ -218,7 +218,8 @@ def _keyword_candidates(actor, agent, terms, *, entity_ids,artifact_domain=None,
         predicates.append("e.ENTITY_ID IN (" + ",".join(f":id{i}" for i in range(len(entity_ids))) + ")")
         params.update({f"id{i}": key for i, key in enumerate(entity_ids)})
     suffix = " LIMIT :lim" if str(connection.DATABASE_DIALECT).lower() in {"pg", "postgresql"} else " FETCH FIRST :lim ROWS ONLY"
-    base = "SELECT e.ENTITY_ID,(" + relevance + ") AS CHANNEL_SCORE FROM ENTITIES e WHERE " + " AND ".join(predicates)
+    base = ("SELECT " + knowledge_candidates.source_columns("e") + "(" + relevance
+            + ") AS CHANNEL_SCORE FROM ENTITIES e WHERE " + " AND ".join(predicates))
     sql = knowledge_candidates.query(base, params, suffix=suffix, bound=candidate_scope)
     return connection.execute_query(sql, params)
 

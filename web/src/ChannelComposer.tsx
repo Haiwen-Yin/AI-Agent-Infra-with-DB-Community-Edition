@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AtSign, Slash, Send } from "lucide-react";
-import { commandQuery, hasCommandPlaceholders, mentionQuery, rebaseMentions, selectedMentionIds } from "./channelCompletion";
+import { commandDraft, commandPlaceholder, commandQuery, hasCommandPlaceholders, mentionQuery, rebaseMentions, selectedMentionIds } from "./channelCompletion";
 import type { Mention } from "./channelCompletion";
 
 type Row = Record<string, any>;
+export type ChannelComposerHandle = { insertCommand: (draft: string) => void };
 type Props = {
+  ref?: React.Ref<ChannelComposerHandle>;
   body: string; setBody: (body: string) => void; members: Row[]; commands: Row[];
   threads: Row[]; threadId: string; setThreadId: (id: string) => void;
   sending: boolean; readOnly?: boolean; feedback: string; lang: "zh" | "en";
@@ -45,9 +47,18 @@ export default function ChannelComposer(props: Props) {
     setBindings({ body: next, mentions: nextMentions });
     setBody(next); setCaret(position); setActive(0); setDismissed(false); setError("");
   };
-  const focus = (position: number) => requestAnimationFrame(() => {
-    input.current?.focus(); input.current?.setSelectionRange(position, position);
+  const focus = (start: number, end = start) => requestAnimationFrame(() => {
+    input.current?.focus(); input.current?.setSelectionRange(start, end);
   });
+  const insertCommand = (draft: string) => {
+    if (props.readOnly || props.sending) return;
+    update(draft, draft.length);
+    setDismissed(true);
+    const placeholder = commandPlaceholder(draft);
+    const start = placeholder?.index ?? draft.length;
+    focus(start, start + (placeholder?.[0].length ?? 0));
+  };
+  useImperativeHandle(props.ref, () => ({ insertCommand }));
   const pick = (item: Row) => {
     if (mention) {
       const label = `@${managementMentionLabel(item)}`;
@@ -56,15 +67,12 @@ export default function ChannelComposer(props: Props) {
       update(next, position, [...rebaseMentions(body, next, mentions), { start: mention.start, end: position - 1, label, principalId: String(item.principal_id) }]);
       setDismissed(true); focus(position);
     } else {
-      const next = String(item.example || `/platform ${item.command_key}`).trimEnd() + " ";
-      update(next, next.length); setDismissed(true); focus(next.length);
-      const placeholder = next.match(/<[^>]+>|\[reason\]/i);
-      if (placeholder) requestAnimationFrame(() => input.current?.setSelectionRange(placeholder.index!, placeholder.index! + placeholder[0].length));
+      insertCommand(commandDraft(item.command_key, item.example, item.execution_mode));
     }
   };
   const submit = async () => {
     if (props.readOnly || props.sending || composing.current || !body.trim()) return;
-    if (hasCommandPlaceholders(body)) { setError(text("请填写命令中的参数和原因。", "Complete the command parameters and reason.")); return; }
+    if (hasCommandPlaceholders(body)) { setError(text("请填写必填参数，并删去不使用的可选占位符。", "Fill in required parameters and remove unused optional placeholders.")); return; }
     const memberIds = new Set(members.map((item) => String(item.principal_id)));
     const selectedIds = selectedMentionIds(body, mentions, memberIds);
     // Accept the localized labels for the two built-in management Agents when
@@ -76,14 +84,20 @@ export default function ChannelComposer(props: Props) {
     }).map((item) => String(item.principal_id));
     await props.onSend([...new Set([...selectedIds, ...directIds])]);
   };
-  const insertTrigger = (trigger: string) => {
+  const insertMention = () => {
     if (props.readOnly) return;
     const position = input.current?.selectionStart ?? body.length;
     const prefix = position && !/\s/.test(body[position - 1]) ? " " : "";
-    const next = trigger === "/" && !body.trim() ? "/" : body.slice(0, position) + prefix + trigger + body.slice(position);
-    const nextCaret = trigger === "/" && !body.trim() ? 1 : position + prefix.length + trigger.length;
+    const next = body.slice(0, position) + prefix + "@" + body.slice(position);
+    const nextCaret = position + prefix.length + 1;
     update(next, nextCaret); focus(nextCaret);
   };
+  const openCommandCompletion = () => {
+    const draft = body.trim() ? body : "/";
+    update(draft, draft.length);
+    focus(draft.length);
+  };
+  const completionLabel = text("补全平台命令", "Complete platform command");
   return <form className="message-compose" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
     <div className="channel-composer-input">
       {items.length > 0 && <div id="channel-completions" className="mention-menu channel-completions" role="listbox" aria-label={mention ? text("频道成员", "Channel members") : text("平台命令", "Platform commands")}>
@@ -107,8 +121,8 @@ export default function ChannelComposer(props: Props) {
       {!dismissed && mention && !mentionItems.length && <small role="status">{text("没有匹配的频道成员", "No matching channel members")}</small>}
     </div>
     <div className="compose-controls">
-      <button type="button" className="icon-button" disabled={props.readOnly} title={text("提及成员", "Mention member")} onClick={() => insertTrigger("@")}><AtSign size={17} /></button>
-      {commands.length > 0 && <button type="button" className="icon-button" disabled={props.readOnly || Boolean(body.trim())} title={text("平台命令", "Platform commands")} onClick={() => insertTrigger("/")}><Slash size={17} /></button>}
+      <button type="button" className="icon-button" disabled={props.readOnly} title={text("提及成员", "Mention member")} onClick={insertMention}><AtSign size={17} /></button>
+      {commands.length > 0 && <button type="button" className="icon-button" disabled={props.readOnly || props.sending || (query === null && Boolean(body.trim()))} title={completionLabel} aria-label={completionLabel} onClick={openCommandCompletion}><Slash size={17} /></button>}
       <select aria-label={text("消息线程", "Message thread")} value={props.threadId} onChange={(event) => props.setThreadId(event.target.value)}><option value="">{text("频道消息", "Channel message")}</option>{props.threads.map((item) => <option key={item.thread_id} value={item.thread_id}>{item.thread_type} · {item.thread_id}</option>)}</select>
       <button className="primary-button" disabled={props.readOnly || !body.trim() || props.sending}><Send size={16} />{props.sending ? text("发送中", "Sending") : text("发送", "Send")}</button>
     </div>

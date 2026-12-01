@@ -992,7 +992,7 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                 started=time.monotonic()
                 while True:
                     ready=embedding_api.search_authorized_knowledge(token,channel='fulltext',actor=actor,agent=reviewer)
-                    if {item['entity_id'] for item in ready}=={native['anchor'],native['title-match']}:
+                    if {item['entity_id'] for item in ready}=={native['anchor'],native['title-match'],native['private-agent']}:
                         break
                     assert time.monotonic()-started<30,'Native SEARCH publication did not become visible within 30 seconds'
                     time.sleep(1)
@@ -1022,10 +1022,12 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                 tagged=knowledge_signals.candidates(actor,reviewer,[token],channel='tag')
                 graph=knowledge_signals.candidates(actor,reviewer,[token],channel='graph',anchors=[native['anchor']])
                 fulltext=embedding_api.search_authorized_knowledge(token,channel='fulltext',actor=actor,agent=reviewer)
-                assert ids(relational)=={native['metadata']}
+                # The active Human owner and the Agent can both read the
+                # Agent's private Knowledge. Human-only Knowledge is excluded.
+                assert ids(relational)=={native['metadata'],native['private-agent']}
                 assert ids(tagged)=={native['tag']}
-                assert ids(graph)=={native['neighbor']}
-                assert ids(fulltext)=={native['anchor'],native['title-match']}
+                assert ids(graph)=={native['neighbor'],native['private-agent']}
+                assert ids(fulltext)=={native['anchor'],native['title-match'],native['private-agent']}
                 # Deliberate vector ablation, not a Provider failure or model
                 # acceptance: all remaining channels and body reads are real.
                 search=embedding_api.search_authorized_knowledge
@@ -1040,11 +1042,11 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                     assert retrieval['status']=='MATCHED'
                     # A lexical title hit alone supplies no relationship:
                     # answer evidence retains the actual edge endpoints.
-                    assert ids(retrieval['items'])=={native['anchor'],native['neighbor']}
+                    assert ids(retrieval['items'])=={native['anchor'],native['neighbor'],native['private-agent']}
                     plan=answer_planning.prepare(question,'offline-ablation',dict(mode='KNOWLEDGE_ONLY',disclosure_profiles=['offline-ablation']),retrieval)
                     wire=json.loads(plan['messages'][-1]['content'])
-                    assert len(wire['authorized_relationships'])==1
-                    assert wire['authorized_relationships'][0]['edge_type']=='RELATED_TO'
+                    assert len(wire['authorized_relationships'])==2
+                    assert all(edge['edge_type']=='RELATED_TO' for edge in wire['authorized_relationships'])
                     neighbor=next(item for item in plan['citations'] if item['entity_id']==native['neighbor'])
                     business_channel_runtime._check_sources(reviewer,dict(requester_principal_id=actor),[neighbor],{actor})
                 assert knowledge_signals.candidates(actor,reviewer,[token],channel='graph',anchors=[native['anchor']],entity_ids=[native['tag']])==[]
@@ -1055,10 +1057,10 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                 knowledge_api.set_access_policy(native['neighbor'],'PRINCIPAL_PRIVATE',actor,principal_id=actor,reason=reason)
                 with pytest.raises(PermissionError):
                     knowledge_grounding.validate_citation(actor,reviewer,neighbor)
-                assert knowledge_signals.candidates(actor,reviewer,[token],channel='graph',anchors=[native['anchor']])==[]
+                assert ids(knowledge_signals.candidates(actor,reviewer,[token],channel='graph',anchors=[native['anchor']]))=={native['private-agent']}
                 knowledge_api.set_access_policy(native['anchor'],'PRINCIPAL_PRIVATE',actor,principal_id=actor,reason=reason)
                 assert knowledge_signals.candidates(actor,reviewer,[token],channel='graph',anchors=[native['anchor']])==[]
-                assert ids(embedding_api.search_authorized_knowledge(token,channel='fulltext',actor=actor,agent=reviewer))=={native['title-match']}
+                assert ids(embedding_api.search_authorized_knowledge(token,channel='fulltext',actor=actor,agent=reviewer))=={native['title-match'],native['private-agent']}
                 identity_api.assign_permission_override(actor,reviewer,'knowledge.read','DENY','OWNED',reason)
                 with pytest.raises(PermissionError):
                     knowledge_signals.candidates(actor,reviewer,[token],channel='relational')

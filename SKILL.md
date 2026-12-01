@@ -1,6 +1,6 @@
 # Chuanxu Community Edition / 川序社区版
 
-Version: 5.0.5. Package: `AI-Agent-Infra-with-DB-Community-Edition`.
+Version: 5.0.6. Package: `AI-Agent-Infra-with-DB-Community-Edition`.
 Edition: Community. License: Apache-2.0.
 Supported database keys / 支持的数据库标识: `oracle, pg, yashandb`.
 
@@ -62,6 +62,17 @@ Private Memory uses `/api/gateway/memory` with `memory.read` / `memory.write`;
 do not write it as Knowledge. 独立私有记忆无需频道，不要用知识写入代替。
 See [API contracts](docs/api-reference.md) / [接口契约](docs/api-reference_zh.md)。
 
+For a first managed task, keep the exact learning chapter and authorized
+source references, then read the assigned Work and its acceptance criteria.
+Record the checkpoint in that Work and verify its returned ID. Save reusable
+context through the private Memory endpoint and verify it by family and
+version. Return verified receipts and open items to the owner. Keep the
+original request identity if the operation outcome is unknown.
+
+第一次受管任务先读平台指南、授权来源和已分派 Work 的验收条件。检查点写入
+对应 Work 并核对回执，长期可复用内容单独写私有 Memory 并按家族和版本回读。
+交接时给出真实回执和未决事项。结果未知时保留原请求身份。
+
 ## Purpose and authority
 
 This is a database-backed AI Agent management platform. Reuse database Task
@@ -97,10 +108,11 @@ the application does not create it or repair grants. A missing or incompatible
 view blocks preflight; PostgreSQL does not use it. Follow
 [native identity prerequisites](docs/native-identity.md) before proceeding.
 
-For v5.0.5, install and verify the complete migration chain through 121
-on PostgreSQL or 119 on Oracle/YashanDB; migration 120 precedes 119 on
-PostgreSQL. Verify 121's own-context reads and other/forged/write denials.
-See [migration](docs/migration.md) for the v5.0.4 upgrade and historical chains.
+For v5.0.6, install and verify the selected migration chain through 123.
+On PostgreSQL, apply 120 before 119 and verify 121's own-context reads, 122's
+department visibility rules and 123's context/task lineage objects. Oracle and
+YashanDB use 119 followed by 122 and 123. See [migration](docs/migration.md)
+for the v5.0.5 upgrade, same-version update and historical chains.
 Keep every model request bound to its original credential, source,
 Profile revision and Worker fence. Reading diagnostics never authorizes a
 generation. Reconcile unknown effects first, retain consumed budgets and use
@@ -115,7 +127,7 @@ From the package root, run:
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_offline.sh --database pg
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ./start_web_server.sh start
@@ -181,6 +193,14 @@ Use the existing Task Plan/Step and typed A2A/DB4A2A links for delegated work.
 Preserve context references, exact digests, versions, scope, branch policy and
 idempotency keys. Receivers authenticate independently. Leases fence stale
 attempts; unobserved external sends require reconciliation before another send.
+
+When a managed task begins from a message, context, Memory version, Knowledge
+revision or synchronized Source, keep its exact identifier and revision with the
+work record. Do not infer a causal relationship from a shared Channel, Session
+or trace label. Report actual attempts and connector outcomes through the
+authorized Task/Step or receipt workflow. A receipt is evidence of the
+configured connector's observation, not a replacement for the original system
+record. See [task lineage and reviewed branch merges](docs/property-graph-lineage.md).
 
 Work contracts, source snapshots, handoffs, candidates, reviews and publications
 have distinct entities. Recheck source access before resolving assemblies or
@@ -269,8 +289,8 @@ DBA 先准备专用空 PDB/数据库及最小前置权限。Oracle、YashanDB �
 [原生身份前置](docs/native-identity_zh.md)核验，再按实际包替换以下命令中的
 数据库和社区版/企业版参数：
 
-v5.0.5 需安装并验证完整迁移链：PostgreSQL 至 121，Oracle/YashanDB 至 119；
-PostgreSQL 的 120 在 119 前执行。核验 121 的自有上下文读取，以及其他上下文、伪造身份、
+v5.0.6 需安装并验证截至 122 的完整迁移链。PostgreSQL 的 120 在 119 前执行。
+核验 121 的自有上下文读取，以及其他上下文、伪造身份、
 直接写入拒绝。v5.0.4 升级与历史链见[迁移](docs/migration_zh.md)。每次模型请求保留原凭据、
 来源、Profile 修订和 Worker 栅栏。读取诊断不授权生成；先核对未知结果，保留
 已用预算，再由 Human 显式批准有限恢复。重放键不授予旧响应读取权限。详见
@@ -281,7 +301,7 @@ PostgreSQL 的 120 在 119 前执行。核验 121 的自有上下文读取，以
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_offline.sh --database pg
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.0.5 \
+  --database pg --edition community --version 5.0.6 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ./start_web_server.sh start
@@ -342,6 +362,11 @@ Agent 接入。接口字段和返回含义见[中文 API](docs/api-reference_zh.
 检查原始来源。候选记忆不自动成为事实，频道文本不自动执行审批或状态变化。
 见[中文连续性](docs/continuity-operations_zh.md)、[中文 DB4A2A](docs/db4a2a_zh.md)、
 [中文记忆](docs/memory-lifecycle_zh.md)。
+
+如果受管任务来自频道消息、上下文、记忆版本、知识修订或同步来源，应在工作记录中
+保留精确标识和版本。不能根据共同频道、会话或 Trace 标签推断因果关系。通过获授权
+的任务/步骤或回执流程报告实际尝试和连接器观察结果。回执记录的是已配置连接器的
+观察，不替代原业务系统记录。见[中文任务溯源与分支合并](docs/property-graph-lineage_zh.md)。
 
 结构化工作便签保留精确证据、版本和有效期，不自动成为长期记忆。记忆协调保存
 授权精确版本和独立关系审核，恢复历史时创建新后继。关联任务的复盘只生成待审核

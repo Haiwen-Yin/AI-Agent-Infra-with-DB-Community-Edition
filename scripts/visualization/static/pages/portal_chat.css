@@ -3,6 +3,7 @@ body{background:var(--cx-canvas);color:var(--cx-text);font-family:var(--cx-font-
 .cx-chat-brand{display:flex;align-items:center;gap:10px;min-width:0}
 .cx-chat-brand .cx-lockup{display:block;width:116px;height:auto;max-height:40px;object-fit:contain}
 .cx-chat-platform{color:var(--cx-text);font-size:.88rem;font-weight:600;white-space:nowrap}
+.cx-portal-build{display:flex;flex-wrap:wrap;gap:0 .5rem;color:var(--cx-text-secondary);font-size:.75rem;min-width:0}
 .top-bar .title{font-weight:600;font-size:1rem;color:var(--cx-brand-blue)}
 .top-bar .actions{display:flex;gap:8px}
 .top-bar .action-btn{background:none;border:1px solid var(--cx-border);color:var(--cx-text-secondary);border-radius:6px;padding:6px 14px;font-size:.8rem;cursor:pointer;transition:all .2s}

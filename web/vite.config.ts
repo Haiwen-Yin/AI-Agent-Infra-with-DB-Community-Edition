@@ -2,7 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 function files(directory: string): string[] {
   return readdirSync(directory, {withFileTypes: true}).flatMap(entry => {
@@ -16,10 +16,12 @@ const sourceFiles = [...files(join(webRoot, "src")), ...["index.html", "package.
 // Capture inputs before compilation. A concurrent source edit must not bless
 // an older bundle; the Python package builder rechecks these exact bytes.
 const sources = Object.fromEntries(sourceFiles.sort().map(file => [relative(webRoot, file), digest(file)]));
+let dist: string;
 
 export default defineConfig({
-  plugins: [react(), {name: "chuanxu-source-provenance", closeBundle() {
-    const dist = join(webRoot, "dist");
+  plugins: [react(), {name: "chuanxu-source-provenance", apply: "build", configResolved(config) {
+    dist = resolve(config.root, config.build.outDir);
+  }, closeBundle() {
     const assets = Object.fromEntries(files(dist).filter(file => !file.endsWith("/source-manifest.json")).sort()
       .map(file => [relative(dist, file), digest(file)]));
     writeFileSync(join(dist, "source-manifest.json"), JSON.stringify({schema: "chuanxu-frontend-sources/v1", sources, assets}, null, 2) + "\n");

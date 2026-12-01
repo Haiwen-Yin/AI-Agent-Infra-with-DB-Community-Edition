@@ -19,12 +19,26 @@ def artifact_entity_join(native_column, entity_column):
     return native.artifact_entity_join(native_column, entity_column)
 
 
+def source_columns(alias, *, grouped=False):
+    """Project the entity timestamp from the authorized scan when required."""
+    if not getattr(native, 'candidate_single_entity_scan', False):
+        return f'{alias}.ENTITY_ID,'
+    timestamp = f'{alias}.CREATED_AT'
+    if grouped:
+        timestamp = f'MIN({timestamp})'
+    return f'{alias}.ENTITY_ID,{timestamp} AS CX_ENTITY_CREATED_AT,'
+
+
 def query(base, params, *, ordering='DESC', suffix, bound=None, deduplicate=True):
     if ordering not in {'ASC', 'DESC'}:
         raise ValueError('Invalid internal candidate ordering')
     values = {field: native.intake_value('cx_ci.METADATA_JSON', field) for field in FIELDS}
-    joined = (' FROM (' + base + ') cx_c JOIN ENTITIES cx_e ON cx_e.ENTITY_ID=cx_c.ENTITY_ID '
-        "AND cx_e.ENTITY_TYPE='KNOWLEDGE' LEFT JOIN CX_CONTINUITY_ARTIFACT_REVS cx_cr "
+    joined = ' FROM (' + base + ') cx_c'
+    created_at = 'cx_c.CX_ENTITY_CREATED_AT'
+    if not getattr(native, 'candidate_single_entity_scan', False):
+        joined += " JOIN ENTITIES cx_e ON cx_e.ENTITY_ID=cx_c.ENTITY_ID AND cx_e.ENTITY_TYPE='KNOWLEDGE'"
+        created_at = 'cx_e.CREATED_AT'
+    joined += (' LEFT JOIN CX_CONTINUITY_ARTIFACT_REVS cx_cr '
         'ON ' + artifact_entity_join('cx_cr.NATIVE_ENTITY_ID', 'cx_c.ENTITY_ID') + ' '
         'LEFT JOIN CX_CONTINUITY_ARTIFACTS cx_ca ON cx_ca.ARTIFACT_ID=cx_cr.ARTIFACT_ID '
         "AND cx_ca.FAMILY='KNOWLEDGE' AND cx_ca.STATUS='ACTIVE' "
@@ -66,7 +80,7 @@ def query(base, params, *, ordering='DESC', suffix, bound=None, deduplicate=True
         'cx_ca.SECURITY_DOMAIN_ID', *values.values()]
     return ('SELECT ENTITY_ID,CHANNEL_SCORE FROM (SELECT cx_c.ENTITY_ID,cx_c.CHANNEL_SCORE,'
         'ROW_NUMBER() OVER (PARTITION BY ' + ','.join(partition) +
-        ' ORDER BY cx_e.CREATED_AT,cx_c.ENTITY_ID) AS CX_DUPLICATE_SLOT' + joined +
+        ' ORDER BY ' + created_at + ',cx_c.ENTITY_ID) AS CX_DUPLICATE_SLOT' + joined +
         ') cx_unique ORDER BY CX_DUPLICATE_SLOT,CHANNEL_SCORE ' + ordering + ',ENTITY_ID' + suffix)
 
 

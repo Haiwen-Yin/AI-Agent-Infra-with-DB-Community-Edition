@@ -1149,6 +1149,15 @@ def _principal_visibility_clause(principal_id: str, target_principal_sql: str = 
     return f"({scoped} AND {domain_clause})" if domain_clause else scoped
 
 
+def _agent_security_domain_clause(actor_bind: str = ":principal_id") -> str:
+    return (
+        "EXISTS (SELECT 1 FROM CX_DOMAIN_MEMBERS actor_domain "
+        "JOIN CX_DOMAIN_MEMBERS agent_domain ON agent_domain.SECURITY_DOMAIN_ID = actor_domain.SECURITY_DOMAIN_ID "
+        f"WHERE actor_domain.PRINCIPAL_ID = {actor_bind} AND agent_domain.PRINCIPAL_ID = p.PRINCIPAL_ID "
+        "AND actor_domain.STATUS = 'ACTIVE' AND agent_domain.STATUS = 'ACTIVE')"
+    )
+
+
 def _agent_visibility_clause(principal_id: str) -> str:
     scopes = _active_scopes(principal_id)
     _ensure_scope_tables(scopes)
@@ -1196,12 +1205,7 @@ def _agent_visibility_clause(principal_id: str) -> str:
         )
     domain_clause = ""
     if "SECURITY_DOMAIN" in scopes:
-        domain_clause = (
-            "EXISTS (SELECT 1 FROM CX_DOMAIN_MEMBERS actor_domain "
-            "JOIN CX_DOMAIN_MEMBERS agent_domain ON agent_domain.SECURITY_DOMAIN_ID = actor_domain.SECURITY_DOMAIN_ID "
-            "WHERE actor_domain.PRINCIPAL_ID = :principal_id AND agent_domain.PRINCIPAL_ID = p.PRINCIPAL_ID "
-            "AND actor_domain.STATUS = 'ACTIVE' AND agent_domain.STATUS = 'ACTIVE')"
-        )
+        domain_clause = _agent_security_domain_clause()
     scoped = "(" + " OR ".join(clauses) + ")" if clauses else ("1 = 1" if domain_clause else "1 = 0")
     return f"({scoped} AND {domain_clause})" if domain_clause else scoped
 

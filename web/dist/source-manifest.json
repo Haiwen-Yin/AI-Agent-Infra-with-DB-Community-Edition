@@ -5,9 +5,9 @@
     "package-lock.json": "a29d65a65cbd4c87399836e32e5fcce917e286aee18f89c64af3c4de993f6178",
     "package.json": "ed381a180129446a5fe0093747bc1a6fc08f54cd4a98ca1a247a49356f5ce015",
     "rollup-wasm-hook.cjs": "aded60609bc9f701c35c0c11a297dd103dc03c40f538208c280c9d424c3ad774",
-    "src/App.tsx": "c2544a4ba816237b9dded389a34f17ae96ab759e78b13cdbb42877cfe1a996b6",
+    "src/App.tsx": "b91902d32a3871a90b44cba1c37072de36a6ae98121f691d361bda5d371d9aa0",
     "src/CatalogPicker.tsx": "2e91684cf448d094c215647413e70e5732e7d6fb4c64db98a185c0e546d5c2f3",
-    "src/ChannelComposer.tsx": "f482a5ae6208ac4c8f9a45a9d5109b9589987808f4775b0dc0aa2ed3b38c9841",
+    "src/ChannelComposer.tsx": "8f96089e83b0561822765051f3c46fb680ef57dfe5dc7979790e90bb5d02d1f2",
     "src/ComplianceProfileDetail.tsx": "00a981a7ff0abfba2e6dff9fe9dcde28042f3e632b301d589e3e99206980b878",
     "src/ContextEvidence.tsx": "05e1594df4521ee9961dc41fa80c53ec9426f15957c5d46874da56b176023039",
     "src/ContinuityAgentAssets.tsx": "0325c5e51506b9f1725c4a3bbd68e327ed4f348b85caa5446d75b6e10425430d",
@@ -25,7 +25,7 @@
     "src/ModelWorkflows.css": "ca5bba45179d15c2a08195c0c074b8e84fa4c4902b0ae7fbae55594d063211cc",
     "src/NetworkAccessPolicy.tsx": "4f4652f6b6970e89c3f8d2040df244e39a911acd3cf700b065be03a7c1eb08c5",
     "src/PlatformLearning.tsx": "5cb5a42db4435c13ba95c9e526e5a3b2ed94fbd7353c56b2ed01047cd37f4688",
-    "src/PortalContinuity.tsx": "0c1e7bd2f6f60897315829d8d55f668cff15e4c4d17a69c8fd5b93b4232f286a",
+    "src/PortalContinuity.tsx": "27ea60655179ec47461290e4a424951bfb8dea3cd1d09b59b0dc4bfedde1b274",
     "src/PortalKnowledgePolicy.tsx": "35afd502423798fd7dc28c45601ba1e14c928be48cf7ae7ed4ef709f5ebec215",
     "src/PrincipalPicker.tsx": "0d397d7d4272f7ac929e795e428e7878601826861767f74682f49152d1e70d11",
     "src/ProcessingRecovery.tsx": "d2ac144e68ccfbd4dea768871988cec1be340ba10c9ffbfcda690bafcf576782",
@@ -33,12 +33,13 @@
     "src/RetrospectiveOutputContract.tsx": "55d56621d0cc191a04f72bbb2f11aa530a949bebba06c1f628d339259bfb08c6",
     "src/RuntimeObservations.tsx": "0aff249b161ece23524dd9e4bfe671d114ab71adbe278be7c1201ee252047763",
     "src/ToolsCatalog.tsx": "de8bd6304d8e0eb3265612b2b955748986036f37a0b98a99d77003eaa1d01b52",
-    "src/app.css": "4c00737ad15c169ca960bbd93cab018e1331ef23cfabb1bcb50c414b1a17083c",
-    "src/channelCompletion.test.mjs": "c5be6f3f36b4d4ab5d0823087c4b41bf618585216951670845142c9bfbf6832f",
-    "src/channelCompletion.ts": "b62947eaabd0cfdee296431274e0dfe7db4877c536b654c0b04093c198961135",
+    "src/app.css": "593a8a919635e49883e9798f0c522d72cb17a9fa47bb9dd7663e9aa51c1af1e9",
+    "src/channelCompletion.test.mjs": "2550e1e295d5048d5e6b5316b6d28c50ac6b8525fde198678ec7157ee9424376",
+    "src/channelCompletion.ts": "f9ec0cacc1e064facc78558130019103bf8b31d8fa980b86b71882152b15bb81",
     "src/contentDigest.test.mjs": "bb16901cb0a9d83a446554ae7cec0071236d9ae3b326bccda5c6b936df9c7d6a",
     "src/contentDigest.ts": "8c7bc87f41c0ea34b80fcf84a4d8f456c2a620d8f9cda6f6df638aa5fb44fc9d",
-    "src/pages/GraphPage.tsx": "80ab6d0d0e63b66a81590a941aaf5dcd4a1490a96182ee3bcd6e5187ddb8c11a",
+    "src/pages/GraphPage.tsx": "ccc9c2941f679b0d5b6daf0ee75014eedb673ec99786e9360922cd0e80dda67b",
+    "src/productIdentity.tsx": "09a4f045a67ab8112bcf8b9631a856a753edb93e5daa01b363831a848750f449",
     "src/requestId.test.mjs": "7e5ee99f1a7b823e5008c90af8e177e53f815e07c0d322348bbd43020435674e",
     "src/requestId.ts": "26fc4727cd14da5d20907f2db98cdbe608a8068af301f3828e5fdff65237e17b",
     "src/statusLabels.test.mjs": "fe825360dd81bd19bad43637529aab27b81b0d72ec76693ff53e00930302eb71",
@@ -46,14 +47,14 @@
     "src/uiPreferences.ts": "5006df9f983857d291b51bc2562677e48190214e48829790ad217a9b3dca04da",
     "src/usePageResource.ts": "185d6893c1f211384a0ac192c5b53905a2aa23d1fab82cff46ce9b194b07c85d",
     "src/useUrlState.ts": "dce7fbbe107c65946c8b4e47af85a06dce6d5435bf584817c0fb29b6edf57bc7",
-    "vite.config.ts": "c3afdaeea0c3bde40cc07dfab4714da9887f30898ebded1c4f276882653f01f8"
+    "vite.config.ts": "e8bfd4fa13284ec5b9219aeb9caf24c35853f0213e11be7b763305d050ecb1ed"
   },
   "assets": {
-    "assets/GraphPage-CQFlxjgk.js": "0db30c6223d7487c5989858bc7a5a3ddb0bc7712a7ead5f1a1ac63f845151011",
+    "assets/GraphPage-B7WMBhh6.js": "df6f6c1b9d3974ce5d130f706380332115f8b62597120f0a15c78a88355df428",
     "assets/icon-vendor-BPfXul8j.js": "d05c085037985e4f56d1a3b937247472f244c379219b9f07744813440e2b18b9",
-    "assets/index-2RqwKDuo.css": "1284b1f515890585332ddd7dc9c0225d0d655836f4e7c20b05a65a748c2b5a2e",
-    "assets/index-CFSNsoxQ.js": "75206f8646bfe105d873bf0c9361cebe99b869033b8f10429f19c4b3d263269f",
+    "assets/index-BZDoa8i7.css": "c9fc6bb368f082ae105aaf6e9553bcd66e3eb8ca5e59ae92658313aa38488967",
+    "assets/index-CAHwEADJ.js": "6778eb62edcf287c97a34ffdfa7d518c39a09595add19e86d3a599a6dbbc9905",
     "assets/vendor-YRoSpSIE.js": "6b12d21e3f8100225e6eb5893a1f8b17e581b832d4e86f18170a2a082ecffae1",
-    "index.html": "c48a32ac2017a9398a6b92ab872a73416b8f9b2f2aa3f988df9af166db878ef6"
+    "index.html": "18a44cdfbcec22a470318eae70ef2be82111ccd82f60e8cd0eaaf92bc453d976"
   }
 }

@@ -85,7 +85,8 @@ def candidates(actor, agent, terms, *, channel, entity_ids=None, anchors=(), lim
         params.update({f"anchor_id{i}": key for i, key in enumerate(anchors)})
         score = "MAX(r.STRENGTH*r.CONFIDENCE)"
         grouping = " GROUP BY e.ENTITY_ID"
-    base = "SELECT e.ENTITY_ID," + score + " AS CHANNEL_SCORE FROM " + tables + " WHERE " + " AND ".join(predicates) + grouping
+    base = ("SELECT " + knowledge_candidates.source_columns("e", grouped=bool(grouping)) + score
+            + " AS CHANNEL_SCORE FROM " + tables + " WHERE " + " AND ".join(predicates) + grouping)
     sql = knowledge_candidates.query(base, params, suffix=native.limit_clause(), bound=candidate_scope,
         deduplicate=channel != 'graph')
     try:

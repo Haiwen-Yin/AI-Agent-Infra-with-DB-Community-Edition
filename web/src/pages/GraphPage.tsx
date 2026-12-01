@@ -9,6 +9,7 @@ type Props = {
   lang: Lang;
   text: (zh: string, en: string) => string;
   onNotice: (value: string) => void;
+  lineage: React.ReactNode;
 };
 type VisNetwork = { destroy: () => void; fit: (options?: Row) => void; getPositions: (nodeIds?: string[]) => Record<string, { x: number; y: number }>; on: (event: string, handler: (params: Row) => void) => void };
 
@@ -103,9 +104,9 @@ const field = (row: Row, keys: string[]) => {
   return "-";
 };
 
-export default function GraphPage({ lang, text, onNotice }: Props) {
+export default function GraphPage({ lang, text, onNotice, lineage }: Props) {
   const initial = new URLSearchParams(window.location.search).get("view") || "overview";
-  const [view, setView] = useState(["overview", "definitions", "types", "runs", "relationships"].includes(initial) ? initial : "overview");
+  const [view, setView] = useState(["overview", "definitions", "types", "runs", "relationships", "lineage"].includes(initial) ? initial : "overview");
   const [graphs, setGraphs] = useState<Row[]>([]);
   const [types, setTypes] = useState<Row[]>([]);
   const [runs, setRuns] = useState<Row[]>([]);
@@ -165,6 +166,7 @@ export default function GraphPage({ lang, text, onNotice }: Props) {
     ["types", text("图类型", "Types"), Layers3],
     ["runs", text("运行记录", "Runs"), PlayCircle],
     ["relationships", text("实体关系", "Entity relationships"), GitBranch],
+    ["lineage", text("对象溯源", "Object lineage"), GitBranch],
   ];
   const table = (headers: string[], rows: React.ReactNode[][], empty: string) => (
     <div className="table-wrap"><table><thead><tr>{headers.map((header) => <th key={header}>{header}</th>)}</tr></thead><tbody>
@@ -175,7 +177,7 @@ export default function GraphPage({ lang, text, onNotice }: Props) {
   return <section>
     <div className="section-heading"><div className="section-heading-main"><h1>{text("图探索", "Graph")}</h1><p>{text("图定义、类型、运行和实体关系分区呈现；数据均来自当前数据库授权范围。", "Definitions, types, runs, and relationships are separated into focused authorized views.")}</p></div><div className="section-heading-actions"><button className="icon-button" onClick={() => void load()}><RefreshCw className={loading ? "spin" : ""} size={15} />{text("刷新", "Refresh")}</button></div></div>
     <div className="view-toggle" role="tablist">{tabs.map(([key, label, Icon]) => <button type="button" role="tab" aria-selected={view === key} className={view === key ? "active" : ""} key={key} onClick={() => changeView(key)}><Icon size={14} /><span>{label}</span></button>)}</div>
-    {loading ? <div className="empty-state cx-data-loading" role="status"><span className="cx-loader spinner" /><span>{text("正在读取数据库", "Reading database")}</span></div> : <>
+    {view === "lineage" ? lineage : loading ? <div className="empty-state cx-data-loading" role="status"><span className="cx-loader spinner" /><span>{text("正在读取数据库", "Reading database")}</span></div> : <>
       {view === "overview" && <div className="metric-grid">{[[text("图定义", "Graph definitions"), graphs.length], [text("图类型", "Graph types"), types.length], [text("运行记录", "Runs"), runs.length], [text("实体关系", "Relationships"), (relations.edges || []).length]].map(([label, value]) => <div className="metric" key={String(label)}><span>{label}</span><strong>{value}</strong></div>)}</div>}
       {view === "definitions" && <section className="info-panel"><div className="panel-title"><h2>{text("图定义", "Graph definitions")}</h2></div>{table(["ID", text("名称", "Name"), text("说明", "Description"), text("所有者", "Owner"), text("状态", "Status")], graphs.map((row) => [detailButton(row, field(row, ["graph_id", "definition_id", "id"])), display(field(row, ["graph_name", "name", "title"])), display(field(row, ["description", "summary"])), display(field(row, ["owner_ref", "owner"])), statusLabel(field(row, ["status"]), text)]), text("暂无图定义", "No Graph definitions"))}</section>}
       {view === "types" && <section className="info-panel"><div className="panel-title"><h2>{text("图类型", "Graph types")}</h2></div>{table([text("类型", "Type"), text("名称", "Name"), text("版本", "Version"), text("状态", "Status")], types.map((row) => [graphTypeKind(field(row, ["type_kind", "kind", "type", "graph_type"])), graphTypeName(field(row, ["type_name", "name", "title"])), display(field(row, ["type_version", "version"])), statusLabel(field(row, ["status"]), text)]), text("暂无图类型", "No Graph types"))}</section>}

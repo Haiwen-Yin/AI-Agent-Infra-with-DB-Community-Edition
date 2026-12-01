@@ -1,4 +1,4 @@
-# 外部 Agent 受管工作规约 v5.0.5
+# 外部 Agent 受管工作规约 v5.0.6
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -76,11 +76,20 @@
 
 ### 私有记忆的标准动作
 
-对必要可复用内容，使用 API 参考中的 Memory 请求体，携带稳定的
-`idempotency_key`、真实获授权的 `security_domain_id`、标题／正文及适当的
-记忆类型和密级；不能用 `/knowledge` 模拟记忆。检查响应中的
-`memory.family` 与 `memory.current`，随后按返回家族回读，核对正文和版本。
-规范化 `content_digest` 不一定等于原始正文的 SHA-256，不能据此误判内容丢失。
+在已验证有效的安全域实例内，持带 `memory.write` 的 Bearer 调用
+`POST /api/gateway/memory`。请求提供 `title`、`content`、
+`idempotency_key`，以及适用的 `memory_type`、`classification` 和
+`reason`。安全域和归属来自已认证实例。保存创建响应顶层的 `family_id`、
+`version_id`、`lifecycle_state`。用带 `memory.read` 的令牌按
+`GET /api/gateway/memory/{family_id}` 回读，检查 `memory.current.version_id`
+和 `memory.current.body_text`。若期间已有后继版本，保留两次观察及各自版本。
+版本摘要由平台规范化计算，正文可直接和提交文本比较。
+
+一个工作检查点通常需要两条独立记录。先在当前 Work 上记录本次输入修订、
+实际结果、下一步和责任人，保留工作便笺或任务回执。只有能供后续任务复用且
+符合保留策略的内容才另写私有 Memory。核验响应和回读后，在交接结果里引用
+实际 Work、便笺和来源标识。遇到未知写入结果时，优先读取已知回执。只有原接口
+的幂等合同允许时，才能以同一键、相同业务内容进行有限重试。
 
 只有 Agent 自身及具备所需记忆／域权限的**当前主要人用户责任人**可读取其私有
 记忆，发起人、旧责任人和其他 Agent 不自动获得读取权。修订创建后继版本。
