@@ -29,7 +29,10 @@ def scalar_select_suffix() -> str:
 def database_version_observation() -> str:
     # Some deployments deliberately hide this view from application users.
     # The diagnostics service reports unavailable metadata without widening SQL grants.
-    row=execute_query_one('SELECT VERSION FROM V$INSTANCE',{})
+    try:
+        row = execute_query_one('SELECT BANNER AS VERSION FROM V$VERSION', {})
+    except yaspy.DatabaseError:
+        row = execute_query_one('SELECT VERSION FROM V$INSTANCE', {})
     return str(row['version']) if row else ''
 
 

@@ -781,6 +781,16 @@ def search_authorized_knowledge(query: str, *, channel: str, actor: str, agent: 
             if not tokens or len(tokens) > 24:
                 return []
         native = knowledge_retrieval_adapter.channel_sql(channel, tokens, metric)
+        rank_fulltext = getattr(knowledge_retrieval_adapter, "ranked_fulltext_sql", None)
+        if channel == "fulltext" and rank_fulltext:
+            from .connection import database_version_observation
+            try:
+                database_version = database_version_observation()
+            except Exception:
+                # The application owner may not have access to version metadata.
+                database_version = ""
+            native = rank_fulltext(tokens, database_version) or native
+            tables += native.get("join", "")
         params.update(native["params"])
         predicates.extend(native["predicates"])
         base = ("SELECT " + knowledge_candidates.source_columns("e") + native["score"]

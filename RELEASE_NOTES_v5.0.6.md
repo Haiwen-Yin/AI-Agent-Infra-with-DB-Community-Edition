@@ -2,6 +2,12 @@
 
 Release date / 发布日期 · 2026-12-01
 
+## YashanDB deployment requirement / 崖山数据库部署要求
+
+从川序 v5.0.6 开始，崖山企业版和选择崖山底座的统一社区版均要求 **YashanDB 23.5.8 及以上版本**。现有数据库低于该版本时，请先升级数据库，再安装或升级川序。本次适配验证使用 YashanDB AI Edition 23.5.8.100。部署预检查验应用账号的 `CREATE PROPERTY GRAPH` 权限；授权知识全文检索支持按标题和正文的原生相关性评分排序。
+
+Starting with Chuanxu v5.0.6, YashanDB Enterprise and Unified Community deployments using YashanDB require **YashanDB 23.5.8 or later**. Upgrade older database servers before installing or upgrading Chuanxu. Adapter verification used YashanDB AI Edition 23.5.8.100. Deployment preflight checks the application owner's `CREATE PROPERTY GRAPH` privilege on this release. Authorized Knowledge searches can rank title and body matches by native relevance score.
+
 ## Agent guidance / Agent 使用指南
 
 The root Skill, managed-work guides and platform learning explain the

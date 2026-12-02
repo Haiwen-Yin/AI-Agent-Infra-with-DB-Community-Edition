@@ -28,7 +28,7 @@ DBA 负责创建并打开目标 PDB/数据库、表空间和独立 Owner，准�
 | --- | --- |
 | Oracle AI Database 26ai | 字符集 AL32UTF8、Partitioning、有效 Oracle Text、有限表空间配额及包内 `0_oracle_database_prerequisites.sql` 要求。Community 与 Enterprise 都需要受管 End User、DATA ROLE、DATA GRANT 与会话角色前置。使用 Thin 客户端时须匹配数据库传输加密策略，不能关闭加密来绕过连接失败。 |
 | PostgreSQL 18 | 已授权环境当前实测 18.6；核对 `0_pg_database_prerequisites.sql` 中的角色管理、AGE、向量和作业扩展前置。Owner 与每个 Agent 的 LOGIN 角色分开，强制行级安全不能由普通 Agent 绕过。 |
-| YashanDB 23.5.4+ | DSN 指向正确 PDB，确认独立用户、对象授权、字符集、表空间和包内前置脚本；使用匹配服务端的原生客户端与 yaspy。不能复制 Oracle 专用语法或错误码处理。 |
+| YashanDB 23.5.8+ | DSN 指向正确 PDB，确认独立用户、对象授权、字符集、表空间和包内前置脚本；使用匹配服务端的原生客户端与 yaspy。不能复制 Oracle 专用语法或错误码处理。 |
 
 在可信目录解压安装包，并核验取得的 SHA-256；需要签名验证时按[中文发布签名说明](release-signing_zh.md)使用独立取得的公钥。安装 Python 3.14+，从包根目录执行。以下示例选择 PostgreSQL；只有所选包支持相应底座时，才将 `pg` 替换为 `oracle` 或 `yashandb`。配置向导提示时保持同一底座：
 

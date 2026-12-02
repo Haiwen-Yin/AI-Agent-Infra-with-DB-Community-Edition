@@ -414,7 +414,9 @@ def preflight(database: str, config: Dict[str, Any], *, require_empty: bool = Fa
                     checks.append(status_view)
                 version = ""
                 try:
-                    version = str(_scalar(cursor, "SELECT VERSION FROM V$INSTANCE") or "")
+                    version_sql = ("SELECT BANNER FROM V$VERSION" if database == "yashandb"
+                                   else "SELECT VERSION FROM V$INSTANCE")
+                    version = str(_scalar(cursor, version_sql) or "")
                 except Exception:
                     checks.append(_check("DB_VERSION_VIEW", "WARN", "Database version view is not visible to the deployment user", "Grant a read-only version view privilege for richer preflight evidence."))
                 count = int(_scalar(cursor, "SELECT COUNT(*) FROM USER_TABLES") or 0)
@@ -464,6 +466,8 @@ def preflight(database: str, config: Dict[str, Any], *, require_empty: bool = Fa
                         required = set(ORACLE_OWNER_BASE_PRIVILEGES)
                     elif database == "yashandb":
                         required = set(YASHAN_OWNER_BASE_PRIVILEGES)
+                        if "AI Edition Release 23.5.8." in version:
+                            required.add("CREATE PROPERTY GRAPH")
                     else:
                         required = {"CREATE TABLE", "CREATE PROCEDURE", "CREATE SEQUENCE"}
                     if database == "oracle":

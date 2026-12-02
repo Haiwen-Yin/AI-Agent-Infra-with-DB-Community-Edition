@@ -59,3 +59,20 @@ def channel_sql(channel, tokens, metric):
             "predicates": ['e.ENTITY_ID IN ('+title+' UNION '+body+')'],
             "params": {},
             "ordering": "DESC"}
+
+
+def ranked_fulltext_sql(tokens, version):
+    """Use native scores for plain search words on the qualified AI release."""
+    if "AI Edition Release 23.5.8." not in version:
+        return None
+    fulltext_literal(tokens)
+    operators = {"AND", "OR", "NOT", "NEAR", "ACCUM", "MINUS", "WITHIN", "ABOUT"}
+    if any(not word.isalnum() or word.upper() in operators for word in tokens):
+        return None
+    query = "'" + " OR ".join(tokens) + "'"
+    hits = ("SELECT ENTITY_ID, SCORE(1) AS relevance FROM ENTITIES WHERE CONTAINS(TITLE, "
+            + query + ", 1)>0 UNION ALL SELECT ENTITY_ID, SCORE(2) AS relevance FROM ENTITIES "
+            "WHERE CONTAINS(CONTENT, " + query + ", 2)>0")
+    return {"join": " JOIN (SELECT ENTITY_ID, MAX(relevance) AS relevance FROM (" + hits
+            + ") cx_hits GROUP BY ENTITY_ID) cx_ft ON cx_ft.ENTITY_ID=e.ENTITY_ID",
+            "score": "cx_ft.relevance", "predicates": [], "params": {}, "ordering": "DESC"}

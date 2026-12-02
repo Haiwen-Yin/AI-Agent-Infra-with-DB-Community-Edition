@@ -1,4 +1,4 @@
--- YashanDB 23.5 v4.4.10 application-owner prerequisites.
+-- YashanDB 23.5 application-owner prerequisites.
 -- Run as the database administrator in the dedicated application PDB.
 -- Replace the default owner before execution.
 WHENEVER SQLERROR EXIT SQL.SQLCODE
@@ -12,6 +12,18 @@ SELECT SYS_CONTEXT('USERENV', 'CON_NAME') AS TARGET_PDB FROM DUAL;
 GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE,
       CREATE PROCEDURE, CREATE TRIGGER, CREATE TYPE, CREATE JOB
   TO &&SCHEMA_OWNER;
+
+-- AI Edition 23.5.8 checks this grant when creating the product graphs.
+-- The deployment owner can read the version banner without DBA privileges.
+DECLARE
+    v_version VARCHAR2(256);
+BEGIN
+    SELECT VERSION INTO v_version FROM V$INSTANCE;
+    IF INSTR(v_version, 'AI Edition Release 23.5.8.') > 0 THEN
+        EXECUTE IMMEDIATE 'GRANT CREATE PROPERTY GRAPH TO &&SCHEMA_OWNER';
+    END IF;
+END;
+/
 
 -- Business Agents receive independent database users. The bounded application
 -- Owner creates those users and rotates only their credentials; it does not
@@ -41,7 +53,7 @@ SELECT PRIVILEGE
    AND PRIVILEGE IN (
        'CREATE SESSION', 'CREATE TABLE', 'CREATE VIEW', 'CREATE SEQUENCE',
        'CREATE PROCEDURE', 'CREATE TRIGGER', 'CREATE TYPE', 'CREATE JOB',
-       'CREATE USER', 'ALTER USER'
+       'CREATE USER', 'ALTER USER', 'CREATE PROPERTY GRAPH'
    )
  ORDER BY PRIVILEGE;
 

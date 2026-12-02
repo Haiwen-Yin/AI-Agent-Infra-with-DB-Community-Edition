@@ -49,7 +49,7 @@ not create clusters, change firewalls or replace DBA authorization.
 | --- | --- |
 | Oracle AI Database 26ai | AL32UTF8, Partitioning, valid Oracle Text, bounded tablespace quotas and the packaged `0_oracle_database_prerequisites.sql`. Both Community and Enterprise require the managed End User, DATA ROLE, DATA GRANT and session-role prerequisites. Thin-client settings must match database transport encryption; do not disable encryption to bypass a connection failure. |
 | PostgreSQL 18 | The authorized environment currently uses 18.6. Check role management, AGE, vector and job-extension prerequisites in `0_pg_database_prerequisites.sql`. The Owner and each Agent have separate LOGIN roles; ordinary Agents cannot bypass forced RLS. |
-| YashanDB 23.5.4+ | Verify the correct PDB DSN, separate user, object grants, character set, tablespaces and packaged prerequisites. Match the native client and yaspy to the server. Oracle-only syntax and error handling are not portable. |
+| YashanDB 23.5.8+ | Verify the correct PDB DSN, separate user, object grants, character set, tablespaces and packaged prerequisites. Match the native client and yaspy to the server. Oracle-only syntax and error handling are not portable. |
 
 Extract into a trusted directory and verify the supplied SHA-256. When signature verification is required, use an independently obtained public key and the [release verification guide](release-signing.md). Install Python 3.14+ and run from the package root. This example selects PostgreSQL; replace `pg` with `oracle` or `yashandb` only when that backend is supported by the selected package. Keep the same backend when the wizard prompts:
 
