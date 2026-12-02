@@ -6373,6 +6373,10 @@ function AgentPermissionsDialog({ agentId, text, onClose }: {
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [action, setAction] = useState("memory.read");
+  const [readerWorkspace, setReaderWorkspace] = useState("");
+  const [readerContext, setReaderContext] = useState("");
+  const [readerReason, setReaderReason] = useState("");
+  const [readerEffect, setReaderEffect] = useState("grant");
   const [effect, setEffect] = useState("ALLOW");
   const [reason, setReason] = useState("");
   const load = async () => {
@@ -6401,7 +6405,7 @@ function AgentPermissionsDialog({ agentId, text, onClose }: {
     setFeedback(null);
     try {
       await api(`/api/agents/${encodeURIComponent(agentId)}/permissions`, { method: "POST", body: JSON.stringify({
-        resource_action: action, effect, data_scope: "OWNED", reason,
+        resource_action: action, effect, data_scope: data.action_scopes?.[action] || "OWNED", reason,
         expected_permission_version: data.permission_version,
       }) });
       setReason(""); await load();
@@ -6415,6 +6419,10 @@ function AgentPermissionsDialog({ agentId, text, onClose }: {
     "memory.write": text("写入自身记忆", "Write own Memory"),
     "knowledge.read": text("读取授权知识", "Read authorized Knowledge"),
     "knowledge.write": text("创建私有知识", "Create private Knowledge"),
+    "workspaces.read": text("读取工作区", "Read workspaces"),
+    "workspaces.write": text("写入工作区", "Write workspaces"),
+    "agents.operate": text("执行智能体操作", "Operate agents"),
+    "graphs.read": text("读取授权图运行", "Read authorized Graph runs"),
   };
   return <dialog ref={dialogRef} className="catalog-dialog agent-permissions-dialog" aria-labelledby="agent-permissions-title"
     onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
@@ -6428,16 +6436,42 @@ function AgentPermissionsDialog({ agentId, text, onClose }: {
     }}>
     <div className="subhead"><h2 id="agent-permissions-title">{text("智能体业务权限", "Agent business permissions")}</h2><button type="button" className="icon-button" disabled={busy} onClick={onClose} aria-label={text("关闭", "Close")}><X size={16} /></button></div>
     <p className="agent-permissions-identity">{agentId}</p>
-    <p className="cx-form-hint">{text("当前负责人可管理自身记忆读写；权限管理员还可管理知识权限。安全域、私有归属和共享内容审核始终独立校验。", "Current owners can manage own-Memory access; permission administrators can also manage Knowledge access. Security Domains, private ownership and shared-content review are checked independently.")}</p>
+    <p className="cx-form-hint">{text("负责人可管理智能体自身记忆。权限管理员还可管理知识、工作区和智能体操作权限。工作区和操作权限使用 ASSIGNED 范围。", "Owners can manage the agent’s own Memory. Permission administrators can also manage Knowledge, workspace access and agent operations. Workspace and operation grants use the ASSIGNED scope.")}</p>
     {feedback && <p className={`agent-permissions-feedback${feedback.error ? " is-error" : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
     {!data ? loadError ? <p role="alert">{loadError} <button type="button" className="small-button" onClick={() => void load()}>{text("重新读取", "Retry")}</button></p> : <p role="status">{text("正在读取权限…", "Loading permissions…")}</p> : <>
-      <DataTable headers={[text("能力", "Capability"), text("实际权限", "Effective access"), text("数据边界", "Data boundary")]} rows={(data.items || []).map((item: Row) => [names[item.resource_action] || item.resource_action, item.decision === "ALLOW" ? text("允许", "Allowed") : text("拒绝", "Denied"), item.resource_action.startsWith("memory.") ? text("自身记忆与当前负责人", "Own Memory and current owner") : text("按知识访问策略", "Current Knowledge policy")])} empty={text("暂无权限", "No permissions")} text={text} />
+      <DataTable headers={[text("能力", "Capability"), text("实际权限", "Effective access"), text("数据边界", "Data boundary")]} rows={(data.items || []).map((item: Row) => [names[item.resource_action] || item.resource_action, item.decision === "ALLOW" ? text("允许", "Allowed") : text("拒绝", "Denied"), data.action_scopes?.[item.resource_action] === "ASSIGNED" ? text("已分配范围", "Assigned scope") : item.resource_action.startsWith("memory.") ? text("自身记忆与当前负责人", "Own Memory and current owner") : text("按知识访问策略", "Current Knowledge policy")])} empty={text("暂无权限", "No permissions")} text={text} />
       {data.manageable_actions?.length > 0 && <form className="agent-permissions-form" onSubmit={save}>
         <label className="filter-field"><span>{text("能力", "Capability")}</span><select value={action} onChange={e => setAction(e.target.value)}>{data.manageable_actions.map((value: string) => <option key={value} value={value}>{names[value] || value}</option>)}</select></label>
         <label className="filter-field"><span>{text("操作", "Action")}</span><select value={effect} onChange={e => setEffect(e.target.value)}><option value="ALLOW">{text("允许", "Allow")}</option><option value="DENY">{text("拒绝", "Deny")}</option><option value="RESET">{text("恢复角色权限", "Use role permissions")}</option></select></label>
         <label className="filter-field"><span>{text("修改原因", "Reason")}</span><input value={reason} onChange={e => setReason(e.target.value)} required maxLength={2000} /></label>
         <button type="submit" className="primary-button" disabled={busy || !reason.trim()}>{text("保存权限", "Save permissions")}</button>
       </form>}
+      {data.can_manage_context_readers && <details><summary>{text("单条上下文读取授权", "Individual context read access")}</summary>
+        <form className="agent-permissions-form" onSubmit={async event => {
+          event.preventDefault();
+          if (busy) return;
+          setBusy(true);
+          setFeedback(null);
+          try {
+            const grant = readerEffect === "grant";
+            await api(`/api/workspaces/${encodeURIComponent(readerWorkspace.trim())}/contexts/${encodeURIComponent(readerContext.trim())}/readers/${encodeURIComponent(agentId)}`, {
+              method: "PUT", body: JSON.stringify({grant, reason: readerReason.trim()}),
+            });
+            setReaderReason("");
+            setFeedback({message: grant ? text("已授予该条上下文的读取权限", "Context read access granted") : text("已撤销该条上下文的显式授权", "Explicit context grant revoked"), error: false});
+          } catch (error) {
+            setFeedback({message: error instanceof Error ? error.message : String(error), error: true});
+          } finally { setBusy(false); }
+        }}>
+          <label className="filter-field">{text("工作区 ID", "Workspace ID")}<input required value={readerWorkspace} onChange={e => setReaderWorkspace(e.target.value)} /></label>
+          <label className="filter-field">{text("上下文 ID", "Context ID")}<input required value={readerContext} onChange={e => setReaderContext(e.target.value)} /></label>
+          <label className="filter-field">{text("操作", "Action")}<select value={readerEffect} onChange={e => setReaderEffect(e.target.value)}>
+            <option value="grant">{text("授予读取", "Grant read access")}</option><option value="revoke">{text("撤销授权", "Revoke grant")}</option>
+          </select></label>
+          <label className="filter-field">{text("修改原因", "Reason")}<input required maxLength={1500} value={readerReason} onChange={e => setReaderReason(e.target.value)} /></label>
+          <button className="primary-button" disabled={busy || !readerReason.trim()}>{text("保存上下文授权", "Save context access")}</button>
+        </form>
+      </details>}
       <details><summary>{text("当前直接授权记录", "Current direct grants")}</summary><DataTable headers={[text("能力", "Capability"), text("效果", "Effect"), text("范围", "Scope"), text("原因", "Reason")]} rows={(data.direct_overrides || []).map((item: Row) => [item.resource_action, item.effect, item.data_scope, item.reason])} empty={text("无直接授权记录", "No direct grants")} text={text} /></details>
     </>}
   </dialog>;

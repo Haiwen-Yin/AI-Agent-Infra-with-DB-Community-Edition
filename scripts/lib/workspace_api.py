@@ -296,7 +296,7 @@ def get_context_chain(
 
 def _context_read_table() -> str:
     from .connection import get_current_agent_id
-    if DATABASE_DIALECT in {"yashandb", "yashan"} and get_current_agent_id():
+    if DATABASE_DIALECT in {"yashandb", "yashan", "pg", "postgresql"} and get_current_agent_id():
         return "CX_AGENT_CONTEXT_READ"
     return "WORKSPACE_CONTEXT"
 

@@ -2297,6 +2297,8 @@ def require_action_cached(action: str):
 
 def _identity_http_error(exc: Exception, detail: str, *, identity_status: int = 400) -> HTTPException:
     """Map identity failures without leaking database or governance details."""
+    if isinstance(exc, db4a2a.DB4A2AError):
+        return HTTPException(status_code=400, detail=detail)
     if isinstance(exc, native_agent_api.NativeAgentConflict):
         return HTTPException(status_code=409, detail=str(exc))
     if isinstance(exc, native_agent_api.NativeAgentError):
@@ -3220,6 +3222,21 @@ def runtime_isolation_contract_transition(
         )
     except Exception as exc:
         raise _identity_http_error(exc, "Runtime isolation transition was denied") from exc
+
+
+class ContextReaderChange(BaseModel):
+    grant: bool
+    reason: str = Field(min_length=1, max_length=1500)
+
+
+@app.put("/api/workspaces/{workspace_id}/contexts/{context_id}/readers/{agent_id}")
+def change_workspace_context_reader(workspace_id: str, context_id: str, agent_id: str, body: ContextReaderChange,
+                                    session=Depends(require_action("users.permissions.manage"))):
+    try:
+        return db4a2a.change_context_reader(str(session["principal_id"]), workspace_id, context_id,
+                                            agent_id, body.grant, body.reason)
+    except Exception as exc:
+        raise _identity_http_error(exc, "Context reader change denied") from exc
 
 
 @app.post("/api/db4a2a/dispatches")

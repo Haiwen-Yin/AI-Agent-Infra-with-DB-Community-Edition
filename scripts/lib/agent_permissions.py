@@ -1,7 +1,10 @@
 """Bounded, auditable business permissions for governed Agents."""
 from . import connection, identity_api
 
-ACTIONS = ("memory.read", "memory.write", "knowledge.read", "knowledge.write")
+CONTENT_ACTIONS = ("memory.read", "memory.write", "knowledge.read", "knowledge.write")
+ACTION_SCOPES = {**dict.fromkeys(CONTENT_ACTIONS, "OWNED"),
+                 **dict.fromkeys(("workspaces.read", "workspaces.write", "agents.operate", "graphs.read"), "ASSIGNED")}
+ACTIONS = tuple(ACTION_SCOPES)
 PRIVATE_ACTIONS = frozenset({"memory.read", "memory.write"})
 
 
@@ -57,14 +60,17 @@ def inventory(actor, agent):
         "AND (VALID_UNTIL IS NULL OR VALID_UNTIL>CURRENT_TIMESTAMP) ORDER BY CREATED_AT DESC",
         {"agent": agent})
     return {"agent_id": agent, "permission_version": int(row.get("permission_version") or 0),
-            "manageable_actions": manageable(actor, agent), "data_scopes": ["OWNED"],
+            "manageable_actions": manageable(actor, agent), "data_scopes": ["OWNED", "ASSIGNED"],
+            "action_scopes": ACTION_SCOPES,
+            "can_manage_context_readers": identity_api.effective_access(actor, "users.permissions.manage")["decision"] == "ALLOW"
+            and identity_api.effective_access(actor, "workspaces.write")["decision"] == "ALLOW",
             "items": [{"resource_action": action, **identity_api.effective_access(agent, action)} for action in ACTIONS],
             "direct_overrides": direct}
 
 
 def change(actor, agent, action, effect, scope, reason, expected_version):
-    if action not in ACTIONS or effect not in {"ALLOW", "DENY", "RESET"} or scope != "OWNED" or not reason.strip():
-        raise ValueError("Choose a supported action, effect, OWNED scope and reason")
+    if action not in ACTION_SCOPES or effect not in {"ALLOW", "DENY", "RESET"} or scope != ACTION_SCOPES[action] or not reason.strip():
+        raise ValueError("Choose a supported action, its required scope, an effect and a reason")
 
     def commit(tx):
         row = _target(actor, agent, tx, lock=True)
@@ -99,6 +105,6 @@ def grant_enrollment_memory(tx, agent, owner):
 
 
 def require_business_scopes(agent, scopes):
-    for action in set(scopes) & set(ACTIONS):
+    for action in set(scopes) & set(CONTENT_ACTIONS):
         if identity_api.effective_access(agent, action)["decision"] != "ALLOW":
             raise PermissionError("Requested Agent business scope is not authorized")

@@ -8,7 +8,7 @@ This guide applies to both editions. Database entities retain identity,
 authorization, exact revisions, source lineage, attempts, leases and audit facts.
 An integration setting does not grant permissions. Install the complete additive
 migration chain for the exact package and verify deployment before starting new
-workers. For v5.0.6, all three backends end at migration 123. PostgreSQL
+workers. For v5.0.6, Oracle and PostgreSQL end at migration 124 and YashanDB at 123. PostgreSQL
 applies 120 before 119 and verifies 121's own-context controls; all three
 verify 122's department visibility and 123's task-lineage structures in
 [migration](migration.md).

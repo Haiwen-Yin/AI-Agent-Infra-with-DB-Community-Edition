@@ -186,7 +186,7 @@ def _check_context_reader(receiver: str, context_id: str) -> None:
     previous = connection.get_current_agent_id()
     try:
         connection.set_agent_context(receiver)
-        table = ("CX_AGENT_CONTEXT_READ" if connection.DATABASE_DIALECT in {"yashandb", "yashan"}
+        table = ("CX_AGENT_CONTEXT_READ" if connection.DATABASE_DIALECT in {"yashandb", "yashan", "pg", "postgresql"}
                  else "WORKSPACE_CONTEXT")
         visible = connection.execute_query_one(
             f"SELECT CONTEXT_ID FROM {table} WHERE CONTEXT_ID=:id", {"id": context_id})
@@ -194,6 +194,51 @@ def _check_context_reader(receiver: str, context_id: str) -> None:
             raise PermissionError("receiver cannot read the referenced database context")
     finally:
         connection.set_agent_context(previous)
+
+
+def change_context_reader(actor: str, workspace: str, context: str, reader: str,
+                          grant: bool, reason: str) -> dict[str, Any]:
+    """Change one explicit read grant for a shared context and record the decision."""
+    from . import connection, identity_api
+
+    if not reason.strip():
+        raise DB4A2AError("A change reason is required")
+    workspace = _required(workspace, "workspace")
+    context = _required(context, "context")
+    reader = _required(reader, "reader")
+
+    def change(tx):
+        identity_api._require(actor, "users.permissions.manage")
+        identity_api._require(actor, "workspaces.write")
+        principal = tx.query_one(
+            "SELECT PRINCIPAL_TYPE,STATUS FROM CX_PRINCIPALS WHERE PRINCIPAL_ID=:reader FOR UPDATE",
+            {"reader": reader})
+        if not principal or principal["principal_type"] != "AGENT" or (grant and principal["status"] != "ACTIVE"):
+            raise DB4A2AError("Reader is unavailable")
+        if not identity_api._agent_visible_to(actor, reader, transaction=tx):
+            raise PermissionError("Reader is outside the current scope")
+        row = tx.query_one(
+            "SELECT VISIBILITY,AGENT_ID FROM WORKSPACE_CONTEXT WHERE CONTEXT_ID=:context "
+            "AND WORKSPACE_ID=:workspace FOR UPDATE", {"context": context, "workspace": workspace})
+        owner = tx.query_one("SELECT OWNER_USER_ID FROM WORKSPACES WHERE WORKSPACE_ID=:workspace AND STATUS='ACTIVE'",
+                             {"workspace": workspace})
+        if not row or not owner or (owner["owner_user_id"] != actor and
+                                    identity_api.effective_access(actor, "platform.manage")["decision"] != "ALLOW"):
+            raise PermissionError("Context is outside the current scope")
+        if grant and (row["visibility"] != "SHARED" or row["agent_id"] == reader):
+            raise DB4A2AError("An explicit grant requires a shared context and a different reader")
+        params = {"context": context, "reader": reader}
+        predicate = " WHERE CONTEXT_ID=:context AND AGENT_ID=:reader"
+        exists = bool(tx.query_one("SELECT CONTEXT_ID FROM CX_CONTEXT_READ_GRANTS" + predicate, params))
+        if grant and not exists:
+            tx.execute("INSERT INTO CX_CONTEXT_READ_GRANTS(CONTEXT_ID,AGENT_ID) VALUES (:context,:reader)", params)
+        if exists and not grant:
+            tx.execute("DELETE FROM CX_CONTEXT_READ_GRANTS" + predicate, params)
+        identity_api._audit_tx(tx, actor, "CONTEXT_READ_GRANT" if grant else "CONTEXT_READ_REVOKE",
+                               "WORKSPACE_CONTEXT", context, "ALLOW", reader + " " + reason.strip())
+        return {"context_id": context, "agent_id": reader, "granted": grant, "changed": exists != grant}
+
+    return connection.execute_transaction_callback(change)
 
 
 def _lock_reader_policy(tx: Any, reader: str, context_id: str) -> None:
@@ -206,10 +251,9 @@ def _lock_reader_policy(tx: Any, reader: str, context_id: str) -> None:
     principal = {str(k).lower(): v for k, v in dict(principal or {}).items()}
     if principal.get("status") != "ACTIVE":
         raise PermissionError("DB4A2A participant is inactive or unknown")
-    if connection.DATABASE_DIALECT in {"yashandb", "yashan"}:
-        tx.query_one("SELECT CONTEXT_ID FROM CX_CONTEXT_READ_GRANTS "
-                     "WHERE CONTEXT_ID=:context AND AGENT_ID=:agent FOR UPDATE",
-                     {"context": context_id, "agent": reader})
+    tx.query_one("SELECT CONTEXT_ID FROM CX_CONTEXT_READ_GRANTS "
+                 "WHERE CONTEXT_ID=:context AND AGENT_ID=:agent FOR UPDATE",
+                 {"context": context_id, "agent": reader})
 
 
 def _check_context(tx: Any, envelope: Mapping[str, Any]) -> dict[str, Any]:

@@ -1743,10 +1743,22 @@ def _v506_predecessor_contract(cursor: Any, database: str, *, source_version: st
 
 DEPARTMENT_LEADER_SCOPE_SCRIPT = "122_v5_0_6_department_leader_scope.sql"
 CONTEXT_LINEAGE_SCRIPT = "123_v5_0_6_context_lineage.sql"
+CONTEXT_READ_GRANTS_SCRIPT = "124_v5_0_6_context_read_grants.sql"
 
 
 def _step_objects_complete(cursor: Any, database: str, script: Path, *, version: str | None = None) -> bool:
     version = MIGRATION_VERSION if version is None else version
+    if script.name == CONTEXT_READ_GRANTS_SCRIPT:
+        if not _schema_columns_complete(cursor, database, {"CX_CONTEXT_READ_GRANTS": frozenset({"CONTEXT_ID", "AGENT_ID"})}):
+            return False
+        if database == "pg":
+            cursor.execute("SELECT to_regclass('public.cx_agent_context_read') IS NOT NULL AND "
+                           "has_table_privilege('ai_agent_runtime','public.cx_agent_context_read','SELECT') AND "
+                           "NOT has_table_privilege('ai_agent_runtime','public.cx_context_read_grants','INSERT')")
+            return bool(cursor.fetchone()[0])
+        cursor.execute("SELECT COUNT(*) FROM USER_DATA_GRANTS WHERE GRANT_NAME='CX_CONTEXT_EXPLICIT_READ' "
+                       "AND OBJECT_NAME='WORKSPACE_CONTEXT' AND OBJECT_OWNER=USER")
+        return int(cursor.fetchone()[0]) > 0
     if script.name == CONTEXT_LINEAGE_SCRIPT:
         tables_present = _schema_columns_complete(cursor, database, {
             "CX_CONTEXT_MERGES": frozenset({
@@ -2599,7 +2611,8 @@ def release_script_names(version: str, database: str, config_path: Path, edition
     # not replay historical seeds or DDL under the new release's journal.
     if from_version is not None:
         if version == '5.0.6' and from_version in {'5.0.5', '5.0.6'}:
-            return [DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT]
+            return [DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT] + (
+                [CONTEXT_READ_GRANTS_SCRIPT] if database in {"pg", "oracle"} else [])
         if (from_version, version) == ('5.0.4', '5.0.5'):
             return ['121_v5_0_5_pg_context_self_read.sql'] if database == 'pg' else []
         if (from_version, version) == ('5.0.3', '5.0.4'):
@@ -2615,7 +2628,7 @@ def release_script_names(version: str, database: str, config_path: Path, edition
     if version == '5.0.6':
         return release_script_names('5.0.5', database, config_path, edition) + [
             DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT,
-        ]
+        ] + ([CONTEXT_READ_GRANTS_SCRIPT] if database in {"pg", "oracle"} else [])
     if version == '5.0.5':
         names = release_script_names('5.0.4', database, config_path, edition)
         return names + (['121_v5_0_5_pg_context_self_read.sql'] if database == 'pg' else [])
@@ -3257,7 +3270,7 @@ def _order_successor_recovery(database: str, config: dict[str, Any], scripts: li
     version = MIGRATION_VERSION if version is None else version
     if database=='pg' and version in {'5.0.4', '5.0.5', '5.0.6'}:
         if version in {'5.0.5', '5.0.6'} and all(
-            path.name in {'121_v5_0_5_pg_context_self_read.sql', DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT}
+            path.name in {'121_v5_0_5_pg_context_self_read.sql', DEPARTMENT_LEADER_SCOPE_SCRIPT, CONTEXT_LINEAGE_SCRIPT, CONTEXT_READ_GRANTS_SCRIPT}
             for path in scripts
         ):
             return scripts

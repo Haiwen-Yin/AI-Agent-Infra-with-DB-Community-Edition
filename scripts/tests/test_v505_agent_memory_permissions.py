@@ -118,6 +118,16 @@ def test_permissions_are_bounded_versioned_and_keep_history(private_db):
         permissions.change('admin', 'agent', '*', 'ALLOW', 'ALL', 'Unbounded', 3)
 
 
+@pytest.mark.parametrize("action", ["workspaces.read", "workspaces.write", "agents.operate", "graphs.read"])
+def test_assigned_actions_require_permission_admin(private_db, action):
+    with pytest.raises(ValueError):
+        permissions.change("admin", "agent", action, "ALLOW", "ALL", "wrong scope", 1)
+    with pytest.raises(PermissionError):
+        permissions.change("owner", "agent", action, "ALLOW", "ASSIGNED", "owner", 1)
+    permissions.change("admin", "agent", action, "ALLOW", "ASSIGNED", "assigned work", 1)
+    permissions.change("admin", "agent", action, "RESET", "ASSIGNED", "completed work", 2)
+
+
 def test_enrollment_grants_only_private_memory(private_db):
     db, _, _ = private_db
     permissions.connection.execute_transaction_callback(lambda tx: permissions.grant_enrollment_memory(tx, 'agent', 'owner'))

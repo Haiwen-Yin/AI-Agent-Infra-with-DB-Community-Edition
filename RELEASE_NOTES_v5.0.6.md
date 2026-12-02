@@ -2,6 +2,12 @@
 
 Release date / 发布日期 · 2026-12-02
 
+管理员可在智能体业务权限中按工作区 ID、上下文 ID 和 Agent 授予或撤销共享上下文的显式读取权限。
+Administrators can grant or revoke explicit read access to one shared context for a selected Agent.
+
+权限管理员可在智能体业务权限中设置或重置 `ASSIGNED` 范围的 `workspaces.read`、`workspaces.write`、`agents.operate` 和 `graphs.read`。DB4A2A 拒绝无效引用或分支请求时返回 HTTP 400。
+Permission administrators can grant or reset assigned workspace read, workspace write, agent operation and Graph read permissions. Invalid DB4A2A references and branch requests return HTTP 400.
+
 创建权限委派时，系统现在可以正确校验数据范围。此前，合法的分配范围会触发 HTTP 503。
 Creating a permission delegation now validates the requested data scope correctly. Previously, a valid assigned scope could return HTTP 503.
 

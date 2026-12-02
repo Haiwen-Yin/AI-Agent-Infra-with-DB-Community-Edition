@@ -9,7 +9,7 @@
 For v5.0.6, use the generated baseline and the explicit upgrade source
 v5.0.5. On PostgreSQL, Oracle and YashanDB, migration 122
 adds department leader visibility settings and 123 adds context merge and task
-provenance records. Upgrade verifies predecessor objects and applied SQL
+provenance records. Oracle and PostgreSQL append migration 124 for individual context read grants. Upgrade verifies predecessor objects and applied SQL
 digests before applying the missing migrations. To upgrade an existing
 v5.0.6 installation, use `--from-version 5.0.6`.
 [Property graph guide](property-graph-lineage.md)
