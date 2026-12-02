@@ -1,6 +1,9 @@
 # v5.0.6 release notes / 版本说明
 
-Release date / 发布日期 · 2026-12-01
+Release date / 发布日期 · 2026-12-02
+
+创建权限委派时，系统现在可以正确校验数据范围。此前，合法的分配范围会触发 HTTP 503。
+Creating a permission delegation now validates the requested data scope correctly. Previously, a valid assigned scope could return HTTP 503.
 
 ## YashanDB deployment requirement / 崖山数据库部署要求
 

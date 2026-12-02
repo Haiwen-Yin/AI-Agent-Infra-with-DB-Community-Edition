@@ -26,10 +26,7 @@ from . import connection, governed_contracts, cursor_pagination
 REGISTRATION_MODES = {"CLOSED", "APPROVAL", "INVITE_ONLY", "DIRECTORY", "OPEN"}
 USER_STATES = {"PENDING", "ACTIVE", "LOCKED", "DISABLED", "EXPIRED"}
 _authorization_cache_local = threading.local()
-SCOPES = {
-    "ALL", "SECURITY_DOMAIN", "ORG_SUBTREE", "DIRECT_REPORTS",
-    "RESPONSIBLE_GROUP", "OWNED", "ASSIGNED", "NONE",
-}
+SCOPES = governed_contracts.SCOPES
 ROLE_FALLBACKS = {
     "COMPLIANCE_CONTROLLER": {
         "permissions": {"compliance.read", "compliance.propose"},

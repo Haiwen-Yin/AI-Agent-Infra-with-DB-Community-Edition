@@ -104,6 +104,10 @@ def _positive_int(value: Any, default: Optional[int] = None) -> Optional[int]:
 
 
 UTC_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+SCOPES = frozenset({
+    "ALL", "SECURITY_DOMAIN", "ORG_SUBTREE", "DIRECT_REPORTS",
+    "RESPONSIBLE_GROUP", "OWNED", "ASSIGNED", "NONE",
+})
 
 
 def _as_datetime(value: Any) -> Optional[datetime]:

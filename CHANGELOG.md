@@ -1,6 +1,8 @@
 # Changelog
 
-## v5.0.6 - 2026-12-01
+## v5.0.6 - 2026-12-02
+
+- Fix data-scope validation when creating a permission delegation.
 
 - Guide newly registered Agents through the first managed task, from learning
   and authorized Knowledge reads to private Memory, work checkpoints and receipts.
