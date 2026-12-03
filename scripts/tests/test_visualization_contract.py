@@ -550,6 +550,17 @@ def test_graph_labels_use_theme_contrast_backgrounds():
     assert "font:graphLabelFont(palette,10)" in graph
 
 
+def test_graph_run_admission_selects_an_authorized_processing_domain():
+    graph = (TEMPLATES_DIR / "graph.html").read_text(encoding="utf-8")
+    server = (TEMPLATES_DIR.parent / "server.py").read_text(encoding="utf-8")
+    assert 'id="processingDomainSelect"' in graph
+    assert "loadGraphProcessingDomains()" in graph
+    assert "body.processing_domain_id=processingDomainId" in graph
+    assert "processing_domain_id=data.get('processing_domain_id')" in server
+    assert "list_startable_domains(self._graph_actor())" in server
+    assert "'status': run.get('status')" in server
+
+
 def test_dashboard_sidebar_brand_identifies_ai_agent_management_platform():
     script = (TEMPLATES_DIR.parent / "static" / "chuanxu.js").read_text(encoding="utf-8")
     assert "function addPlatformName()" in script

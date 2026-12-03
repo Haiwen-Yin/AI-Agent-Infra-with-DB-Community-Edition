@@ -77,6 +77,36 @@ def resolve_domain(actor, selected=None, *, transaction=None):
     return connection.execute_transaction_callback(perform)
 
 
+def list_startable_domains(actor):
+    """List active Domains where this actor can admit a Graph Run."""
+    def perform(tx):
+        domains = tx.query(
+            "SELECT d.SECURITY_DOMAIN_ID, d.DOMAIN_NAME, d.CLASSIFICATION "
+            "FROM CX_DOMAIN_MEMBERS m JOIN CX_SECURITY_DOMAINS d "
+            "ON d.SECURITY_DOMAIN_ID=m.SECURITY_DOMAIN_ID "
+            "WHERE m.PRINCIPAL_ID=:actor AND m.STATUS='ACTIVE' AND d.STATUS='ACTIVE' "
+            "AND (m.VALID_UNTIL IS NULL OR m.VALID_UNTIL>CURRENT_TIMESTAMP) "
+            "ORDER BY d.DOMAIN_NAME, d.SECURITY_DOMAIN_ID",
+            {"actor": actor},
+        )
+        result = []
+        for value in domains:
+            domain_id = value["security_domain_id"]
+            try:
+                work._authorize(tx, actor, domain_id, write=True)
+            except PermissionError:
+                continue
+            result.append({
+                "security_domain_id": domain_id,
+                "domain_name": value["domain_name"],
+                "classification": value["classification"],
+            })
+        return result
+
+    from . import connection
+    return connection.execute_transaction_callback(perform)
+
+
 def authorize_target(tx, actor, target, operation):
     """Recheck current original-domain authority and the frozen native tuple."""
     target = recovery.ExactTarget.model_validate(target)

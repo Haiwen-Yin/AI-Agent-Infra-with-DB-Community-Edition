@@ -43,10 +43,10 @@ from lib import platform_agent_pool
 from lib import native_runtime
 if getattr(edition_features, 'GRAPH_ENGINEERING_ENABLED', False):
     from lib import graph_definition_api, graph_compiler, graph_runtime, graph_worker, graph_event_api, graph_adapter, graph_compat, graph_executor
-    from lib import graph_assurance, graph_dynamic, a2a_gateway, graph_telemetry
+    from lib import graph_assurance, graph_dynamic, a2a_gateway, graph_telemetry, processing_graph
 else:
     graph_definition_api = graph_compiler = graph_runtime = graph_worker = graph_event_api = graph_adapter = graph_compat = graph_executor = None
-    graph_assurance = graph_dynamic = a2a_gateway = graph_telemetry = None
+    graph_assurance = graph_dynamic = a2a_gateway = graph_telemetry = processing_graph = None
 
 if edition_features.has_feature('orchestrator'):
     from lib import orchestrator
@@ -146,7 +146,7 @@ FEATURE_ROUTE_PREFIXES = {
     'graph_engineering': (
         '/api/graphs', '/api/graph-types', '/api/graph-versions', '/api/graph-runs',
         '/api/graph-triggers',
-        '/api/graph-worker', '/api/graph/workers', '/api/graph/events',
+        '/api/graph-worker', '/api/graph/workers', '/api/graph/events', '/api/graph/processing-domains',
         '/api/graph/capabilities', '/api/graph-artifacts',
         '/api/graph-executors',
         '/api/graph-dynamic', '/api/graph-assurance', '/api/a2a', '/api/telemetry',
@@ -1887,8 +1887,13 @@ class VisHandler(BaseHTTPRequestHandler):
                     data.get('graph_version_id', ''), data.get('plan_id', ''), actor,
                     initial_state=data.get('initial_state') or {}, budget=data.get('budget') or {},
                     idempotency_key=data.get('idempotency_key'),
+                    processing_domain_id=data.get('processing_domain_id'),
                 )
-                self._send_json({'run_id': run_id, 'status': 'RUNNING'}, 201)
+                run = graph_runtime.get_run(run_id)
+                if not run:
+                    self._send_error(404, 'Graph Run not found')
+                    return
+                self._send_json({'run_id': run_id, 'status': run.get('status')}, 201)
                 return
             parts = [part for part in path.split('/') if part]
             run_id = parts[2] if len(parts) > 2 else ''
@@ -2449,6 +2454,10 @@ class VisHandler(BaseHTTPRequestHandler):
                     status=qs.get('status', [None])[0], actor_id=qs.get('actor_id', [None])[0],
                     limit=int(qs.get('limit', ['100'])[0]),
                 )})
+            elif path == '/api/graph/processing-domains':
+                required = bool(processing_graph.enabled())
+                domains = processing_graph.list_startable_domains(self._graph_actor()) if required else []
+                self._send_json({'binding_required': required, 'domains': domains})
             elif path == '/api/graph-assurance/invariants':
                 if self._require_admin() is None:
                     return

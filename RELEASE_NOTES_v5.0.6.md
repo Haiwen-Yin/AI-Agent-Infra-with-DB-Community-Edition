@@ -2,6 +2,13 @@
 
 Release date / 发布日期 · 2026-12-02
 
+发送 Agent 可使用具有 `agents.operate` 范围的 Gateway Bearer 令牌发起 DB4A2A 派发。接收者须在可见范围内，双方须能读取指定上下文，实例安全域须与派发一致。审计记录令牌对应的发送 Agent。人工委派仍使用 Dashboard 会话和 CSRF 令牌。
+
+A sending Agent can dispatch with its own Gateway bearer scoped to `agents.operate`. The service checks recipient visibility, both participants’ access to the referenced context and the instance security domain. The audit identifies the sending Agent. Human dispatch uses a Dashboard session and CSRF token.
+
+登记处理预算还需给发送方授予 `ASSIGNED` 范围的 `workspaces.read`、`workspaces.write` 和 `tasks.read` 业务权限。
+For processing-budget registration, grant the sender assigned `workspaces.read`, `workspaces.write` and `tasks.read` business permissions.
+
 管理员可在智能体业务权限中按工作区 ID、上下文 ID 和 Agent 授予或撤销共享上下文的显式读取权限。
 Administrators can grant or revoke explicit read access to one shared context for a selected Agent.
 
@@ -59,6 +66,24 @@ Dashboard 和 Portal 使用共享布局与控件。中英文浏览器检查覆�
 占位符，有必填参数的命令会选中第一个必填项。用户确认发送后，命令按当前权限和审批
 规则执行。
 
+## Graph Run admission and Worker queue / Graph 运行域选择与 Worker 队列
+
+The Graph page now lists only active Security Domains where the signed-in
+principal has current membership and write authority. Select the Run's Domain
+when more than one is available. The server rechecks the membership and
+authority during admission. An active Graph Run may contain `READY` nodes
+waiting in the pull queue. A registered Graph Worker must claim and complete
+those nodes. Before the first Worker attempt, A2A reports `submitted`; it
+reports `working` after execution begins. Graph Run creation also returns the
+persisted status when an idempotency key resolves to an existing Run.
+
+Graph 页面现在只列出当前主体仍具成员身份并具有写入权限的有效安全域。存在多个
+可用安全域时，启动运行前须选择其一。服务端会在入队时重新校验成员身份和权限。
+活动 Graph Run 可以包含仍在拉取队列中等待的 `READY` 节点，须由已登记的 Graph
+Worker 领取并完成。首次领取前关联的 A2A 任务保持 `submitted`，开始执行后变为
+`working`，并在 Graph Run 进入终态前保持该执行状态。
+Graph Run 创建接口遇到幂等键命中已有运行时，也会返回数据库中的实际状态。
+
 ## Deployment choices / 部署选项
 
 Unified Community supports Oracle, PostgreSQL and YashanDB. The three
@@ -99,15 +124,22 @@ does not grant visibility.
 Managed task entrypoints retain exact message, context, Memory, Knowledge or
 synchronized Source references. Authorized reviewers can follow recorded Task,
 branch, DB4A2A dispatch, execution, approved SDD baseline, business object and
-connector-receipt relationships. The graph is a bounded read-only view that
-rechecks current authorization. Branch merges preview the common fork point,
+connector-receipt relationships. A reviewer with current access to a Task can
+inspect the sender, receiver, context reference, snapshot digest, expected
+version, branch policy, transport and status for its exact DB4A2A dispatch.
+Context contents and Agent details retain their independent access checks.
+Direct dispatch lookup remains participant-only. The graph is a bounded
+read-only view that rechecks current authorization. Branch merges preview the common fork point,
 record each accept/omit decision and reason, reject stale inputs, and commit the
 result checkpoint and merge evidence together. Repeating the same committed
 request returns its existing result.
 
 受管任务入口可保留精确的消息、上下文、记忆、知识或同步来源引用。获授权的
 复核人员可以沿已记录的任务、分支、DB4A2A 派发、执行、已批准 SDD 基线、业务对象
-和连接器回执查看关系。关系图是有界只读视图，每次展开均重新检查当前权限。分支
+和连接器回执查看关系。获准读取任务的审阅者可以核对精确 DB4A2A 派发的发送方、
+接收方、上下文引用、快照摘要、预期版本、分支策略、传输方式和状态。上下文正文和
+Agent 详情仍分别检查其独立访问权限；按派发 ID 直接查询仅限派发参与方。关系图是
+有界只读视图，每次展开均重新检查当前权限。分支
 合并按共同分叉点预览，逐项记录采纳或省略决定及原因，拒绝过期输入，并将结果检查点
 与合并证据一并提交。对已提交请求使用原幂等键重试会返回已有结果。
 

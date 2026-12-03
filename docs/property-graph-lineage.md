@@ -4,6 +4,8 @@
 
 In Dashboard, open a Task or a Context Branch and select a node in its relationship graph. The **Object lineage** view under Graphs also accepts a record ID. A task created from a Channel message, workspace context, Memory version, Knowledge revision or synced Source retains the exact source reference and digest. The graph follows the stored source and execution links, subject to the current reader's permissions. The timeline shows the times recorded by the owning services.
 
+A reviewer who can read a Task can follow its exact registered DB4A2A link to inspect bounded dispatch audit metadata, including sender, receiver, context reference, snapshot digest, expected version, branch policy, transport, and dispatch status. The projection contains references and audit metadata only. It does not expose context contents or replace the receiver Agent's independent access permissions. Direct lookup by dispatch ID remains limited to dispatch participants, and Task authority is rechecked during traversal.
+
 For a branch merge, select the target and review the changes against the recorded fork point. Choose which source context entries to accept and enter the reason. If either branch changes during review, refresh the preview before submitting. The committed target checkpoint references the accepted entries. The merge record resolves their content under current access rules.
 
 Branch-specific context writes and merge commits lock the same branch row. A write that wins the lock appears in the next preview; a write after the merge transition is rejected. Session checkpoints retain their session's branch ID so they follow the same rule. A `409` response requires a new preview before the reviewer can retry.

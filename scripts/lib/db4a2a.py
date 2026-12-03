@@ -300,7 +300,8 @@ def _check_context_sender(tx: Any, actor: str, context: Mapping[str, Any]) -> No
         raise PermissionError("DB4A2A sender does not own the referenced workspace")
 
 
-def persist_dispatch(actor: str, receiver_agent_id: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
+def persist_dispatch(actor: str, receiver_agent_id: str, envelope: Mapping[str, Any], *,
+                     gateway_domain: str | None = None) -> dict[str, Any]:
     """Persist a validated reference dispatch in the database control plane."""
     from . import connection, identity_api, task_continuity
 
@@ -360,7 +361,9 @@ def persist_dispatch(actor: str, receiver_agent_id: str, envelope: Mapping[str, 
     dispatch_id = _stable_dispatch_id(actor, receiver, normalized, request_digest)
     def work(tx: Any) -> None:
         domain = _domain(tx)
-        if normalized["transport"] == "DB_MEDIATED":
+        if gateway_domain is not None and gateway_domain != domain:
+            raise PermissionError("DB4A2A dispatch is outside the authenticated instance domain")
+        if normalized["transport"] == "DB_MEDIATED" or gateway_domain is not None:
             for participant in sorted({actor, receiver}):
                 _lock_reader_policy(tx, participant, normalized["context_ref"])
             context = _check_context(tx, normalized)
@@ -396,13 +399,18 @@ def persist_dispatch(actor: str, receiver_agent_id: str, envelope: Mapping[str, 
         # key.  Reuse the canonical root recorded for an earlier dispatch with
         # the same business key; otherwise reuse an exact Task Plan match or
         # create one owned by the receiving Agent.
+        task_params = {"task": normalized["task_id"]}
+        task_scope = ""
+        if gateway_domain is not None:
+            task_scope = " AND d.SENDER_PRINCIPAL_ID=:sender AND d.RECEIVER_AGENT_ID=:receiver AND c.SECURITY_DOMAIN_ID=:domain"
+            task_params.update(sender=actor, receiver=receiver, domain=domain)
         prior_rows = tx.query(
             "SELECT c.CANONICAL_TASK_ID FROM CX_DB4A2A_DISPATCHES d "
             "JOIN CX_TASK_CONTINUITY_LINKS c ON c.LINK_KIND='DB4A2A' AND c.LINK_ID=d.DISPATCH_ID "
-            "WHERE d.TASK_ID=:task ORDER BY d.CREATED_AT", {"task": normalized["task_id"]})
+            "WHERE d.TASK_ID=:task" + task_scope + " ORDER BY d.CREATED_AT", task_params)
         prior_task = {str(key).lower(): value for key, value in dict(prior_rows[0] if prior_rows else {}).items()}
         canonical_task = str(prior_task["canonical_task_id"]) if prior_task.get("canonical_task_id") else task_continuity.ensure_task_root(
-            tx, actor, normalized["task_id"], goal="DB4A2A: " + normalized["task_id"],
+            tx, actor, normalized["task_id"] if gateway_domain is None else None, goal="DB4A2A: " + normalized["task_id"],
             preferred_agent_id=receiver)
         link = task_continuity.link_protocol_task(
             tx, actor=actor, security_domain_id=domain, link_kind="DB4A2A", link_id=dispatch_id,
@@ -421,7 +429,8 @@ def persist_dispatch(actor: str, receiver_agent_id: str, envelope: Mapping[str, 
             from .processing_db4a2a import bind_dispatch
             bind_dispatch(tx, actor, link["continuity_id"], dispatch_id)
         identity_api._audit_tx(tx, actor, "DB4A2A_DISPATCH", "DB4A2A_DISPATCH", dispatch_id,
-                               "ALLOW", "reference-oriented Agent task dispatch")
+                               "ALLOW", "reference-oriented Agent task dispatch",
+                               actor_type="AGENT" if gateway_domain is not None else None)
 
     connection.execute_transaction_callback(work)
     return {"dispatch_id": dispatch_id, "status": "DISPATCHED", **normalized, "receiver_agent_id": receiver}

@@ -126,9 +126,10 @@ Agent 及具有读取和域权限的当前激活人类主负责人可读 Agent �
 | `/api/tasks` | 当前 Task Plan/Step 清单和支持的操作 |
 | `/api/workspaces`、`/api/branches`、`/api/loops` | 受治理的工作上下文和有界迭代 |
 | `/api/graphs`、`/api/graph-types`、`/api/graph-versions` | 图定义/类型/版本生命周期 |
-| `/api/graph-runs`、`/api/graph-worker`、`/api/graph/events` | 运行操作、带隔离令牌的 Worker 操作和持久化事件 |
+| `/api/graph-runs`、`/api/graph/processing-domains`、`/api/graph-worker`、`/api/graph/events` | 运行创建与操作、当前主体可启动运行的安全域、带隔离令牌的 Worker 操作和持久化事件 |
 | `/api/graph/all`、`/api/graph/stats`、`/api/graph/search` | 授权实体关系投影 |
-| `/api/db4a2a/dispatches`、`/api/db4a2a/dispatches/{dispatch_id}/branch` | 以引用传递上下文的派发和原子子 Branch |
+| `/api/lineage/{kind}/{object_id}` | 按当前权限查询有界任务溯源。沿任务的精确 DB4A2A 关联可查看派发审计元数据；上下文正文与 Agent 详情仍独立授权，按派发 ID 直接查询仍限参与方。 |
+| `/api/db4a2a/dispatches`、`/api/db4a2a/dispatches/{dispatch_id}/branch` | 以引用传递上下文的派发和原子子 Branch. POST 支持具有 `agents.operate` 范围的 Gateway Bearer 令牌，发送者取自令牌。服务核验接收者可见性、上下文读取权限和实例安全域。Dashboard 调用使用会话和 CSRF 令牌。 登记处理预算还需给发送方授予 `ASSIGNED` 范围的 `workspaces.read`、`workspaces.write` 和 `tasks.read` 业务权限。 |
 | `/api/work-contracts`、`/api/handoffs`、`/api/context/*`、`/api/artifact-candidates`、`/api/context-publications` | 工作契约、来源、交接、候选项、审查和发布 |
 | `/api/agent-extensions/*` | 受控探针、目录、推导、图诊断和已注册集成 |
 | `/api/native-agents/{agent_id}/execute`、`/api/native-executions/{execution_id}` | 授权原生入队和执行状态 |

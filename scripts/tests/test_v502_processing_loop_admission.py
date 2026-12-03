@@ -14,6 +14,33 @@ def test_existing_domain_resolution_creates_no_domain_or_membership(ledger):
     assert ledger.checks[-1][1] == {'write': True}
 
 
+def test_graph_domain_picker_lists_only_active_startable_memberships(ledger, monkeypatch):
+    checked_domains = []
+    authorized_domains = []
+    ledger.db.execute("ALTER TABLE CX_SECURITY_DOMAINS ADD COLUMN DOMAIN_NAME TEXT")
+    ledger.db.execute("ALTER TABLE CX_SECURITY_DOMAINS ADD COLUMN CLASSIFICATION TEXT")
+    ledger.db.execute("UPDATE CX_SECURITY_DOMAINS SET DOMAIN_NAME='Primary',CLASSIFICATION='INTERNAL'")
+    ledger.db.execute("INSERT INTO CX_SECURITY_DOMAINS(SECURITY_DOMAIN_ID,STATUS,DOMAIN_NAME,CLASSIFICATION) VALUES('second','ACTIVE','Secondary','INTERNAL')")
+    ledger.db.execute("INSERT INTO CX_DOMAIN_MEMBERS VALUES('human','second','ACTIVE',NULL)")
+    ledger.db.commit()
+
+    def authorize(_tx, _actor, domain, *, write):
+        assert write is True
+        checked_domains.append(domain)
+        if domain == 'second':
+            raise PermissionError('write access denied')
+        authorized_domains.append(domain)
+
+    monkeypatch.setattr(graph.work, '_authorize', authorize)
+    assert graph.list_startable_domains('human') == [{
+        'security_domain_id': 'domain',
+        'domain_name': 'Primary',
+        'classification': 'INTERNAL',
+    }]
+    assert checked_domains == ['domain', 'second']
+    assert authorized_domains == ['domain']
+
+
 @pytest.mark.parametrize('condition', ['missing', 'ambiguous', 'revoked_member', 'expired_member', 'revoked_domain', 'denied_action'])
 def test_loop_preflight_fails_before_native_row_or_hook(ledger, monkeypatch, condition):
     selected = 'domain'

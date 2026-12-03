@@ -169,9 +169,10 @@ Use the dedicated structured API and its exact idempotency key.
 | `/api/tasks` | Current Task Plan/Step inventory and supported operations |
 | `/api/workspaces`, `/api/branches`, `/api/loops` | Governed work context and bounded iteration |
 | `/api/graphs`, `/api/graph-types`, `/api/graph-versions` | Graph definition/type/version lifecycle |
-| `/api/graph-runs`, `/api/graph-worker`, `/api/graph/events` | Run operations, fenced worker actions and durable events |
+| `/api/graph-runs`, `/api/graph/processing-domains`, `/api/graph-worker`, `/api/graph/events` | Run admission and operations, caller-authorized run-domain choices, fenced worker actions and durable events |
 | `/api/graph/all`, `/api/graph/stats`, `/api/graph/search` | Authorized entity relationship projections |
-| `/api/db4a2a/dispatches`, `/api/db4a2a/dispatches/{dispatch_id}/branch` | Reference-oriented dispatch and atomic child Branch |
+| `/api/lineage/{kind}/{object_id}` | Bounded task lineage under current authority. Following an exact Task-to-DB4A2A link exposes dispatch audit metadata; context contents and Agent details retain independent permissions, and direct dispatch lookup remains participant-only. |
+| `/api/db4a2a/dispatches`, `/api/db4a2a/dispatches/{dispatch_id}/branch` | Reference-oriented dispatch and atomic child Branch. Dispatch creation accepts a Gateway Bearer with the `agents.operate` scope. The sender is the authenticated Agent. Recipient visibility, context access and the instance security domain are checked. Dashboard callers use their session and CSRF token. For processing-budget registration, grant the sender assigned `workspaces.read`, `workspaces.write` and `tasks.read` business permissions. |
 | `/api/work-contracts`, `/api/handoffs`, `/api/context/*`, `/api/artifact-candidates`, `/api/context-publications` | Work contracts, sources, handoffs, candidates, review and publication |
 | `/api/agent-extensions/*` | Controlled probes, directory, derivation, graph diagnostics and registered integrations |
 | `/api/native-agents/{agent_id}/execute`, `/api/native-executions/{execution_id}` | Authorized native enqueue and execution status |

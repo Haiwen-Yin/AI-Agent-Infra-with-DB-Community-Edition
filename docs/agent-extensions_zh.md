@@ -76,6 +76,9 @@ SLO 检查支持授权过滤、游标分页和状态筛选。清单预览检查�
 MCP 发现不批准执行；再次发现会关闭原批准，复核后重新批准。不确定发送先对账，
 不自动重发。A2A 保留原凭据与图授权；A2A 和 DB4A2A 通过确切的任务计划、步骤、
 执行关联、租约令牌及结果核对记录保持统一任务连续性，各自传输仍分别验收。
+A2A Graph Run 已入队但尚无 Worker 尝试时，任务状态为 `submitted`。Worker 首次领取节点后，
+状态变为 `working`，并持续到 Graph Run 进入终态，包括后续节点重新排队的阶段。必须由
+已登记的 Graph Worker 领取并完成就绪节点。A2A 适配器本身不运行 Worker。
 
 通过服务管理器运行 `scripts/agent_integration_worker.py`，投递登记遥测并对账
 不确定调用。使用 `scripts/prepare_framework_rootfs.py --rootfs

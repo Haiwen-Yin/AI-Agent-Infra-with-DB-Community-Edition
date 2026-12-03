@@ -118,7 +118,7 @@ def test_permissions_are_bounded_versioned_and_keep_history(private_db):
         permissions.change('admin', 'agent', '*', 'ALLOW', 'ALL', 'Unbounded', 3)
 
 
-@pytest.mark.parametrize("action", ["workspaces.read", "workspaces.write", "agents.operate", "graphs.read"])
+@pytest.mark.parametrize("action", ["workspaces.read", "workspaces.write", "agents.operate", "graphs.read", "tasks.read"])
 def test_assigned_actions_require_permission_admin(private_db, action):
     with pytest.raises(ValueError):
         permissions.change("admin", "agent", action, "ALLOW", "ALL", "wrong scope", 1)

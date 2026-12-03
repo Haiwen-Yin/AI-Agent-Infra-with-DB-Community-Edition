@@ -3,7 +3,7 @@ from . import connection, identity_api
 
 CONTENT_ACTIONS = ("memory.read", "memory.write", "knowledge.read", "knowledge.write")
 ACTION_SCOPES = {**dict.fromkeys(CONTENT_ACTIONS, "OWNED"),
-                 **dict.fromkeys(("workspaces.read", "workspaces.write", "agents.operate", "graphs.read"), "ASSIGNED")}
+                 **dict.fromkeys(("workspaces.read", "workspaces.write", "agents.operate", "graphs.read", "tasks.read"), "ASSIGNED")}
 ACTIONS = tuple(ACTION_SCOPES)
 PRIVATE_ACTIONS = frozenset({"memory.read", "memory.write"})
 

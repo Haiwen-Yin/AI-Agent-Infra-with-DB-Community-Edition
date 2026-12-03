@@ -15,6 +15,13 @@ STATE_MAP = {"PENDING": "TASK_STATE_SUBMITTED", "RUNNING": "TASK_STATE_WORKING",
 TERMINAL = frozenset({"TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"})
 
 
+def _task_state(run_status: str, has_attempt: bool) -> str:
+    status = str(run_status or "").upper()
+    if status == "RUNNING" and not has_attempt:
+        return "TASK_STATE_SUBMITTED"
+    return STATE_MAP.get(status, "TASK_STATE_UNSPECIFIED")
+
+
 def bind(actor, endpoint_id, graph_version_id, plan_id):
     protocols._human_admin(actor)
     def perform(tx):
@@ -132,7 +139,7 @@ def send(actor, endpoint_id, value):
 
 def _task(tx, actor, endpoint_id, task_id):
     record, bound = authority(tx, actor, endpoint_id)
-    value = row(tx.query_one("SELECT q.*,t.RUN_ID,r.STATUS AS RUN_STATUS,r.GRAPH_VERSION_ID,r.PLAN_DIGEST,r.UPDATED_AT,r.CURRENT_CHECKPOINT_ID,r.INPUT_STATE_JSON,c.CONTINUITY_ID,c.STATUS AS CONTINUITY_STATUS FROM CX_A2A_REQUESTS q JOIN CX_A2A_TASK_BINDINGS b0 ON b0.PROTOCOL_TASK_ID=q.PROTOCOL_TASK_ID JOIN GRAPH_PROTOCOL_TASKS t ON t.PROTOCOL_TASK_ID=q.PROTOCOL_TASK_ID JOIN GRAPH_RUNS r ON r.RUN_ID=t.RUN_ID LEFT JOIN CX_TASK_CONTINUITY_LINKS c ON c.LINK_KIND='A2A' AND c.LINK_ID=q.PROTOCOL_TASK_ID WHERE q.PROTOCOL_TASK_ID=:task AND q.ACTOR_ID=:actor", {"task": task_id, "actor": actor}))
+    value = row(tx.query_one("SELECT q.*,t.RUN_ID,r.STATUS AS RUN_STATUS,r.GRAPH_VERSION_ID,r.PLAN_DIGEST,r.UPDATED_AT,r.CURRENT_CHECKPOINT_ID,r.INPUT_STATE_JSON,c.CONTINUITY_ID,c.STATUS AS CONTINUITY_STATUS,CASE WHEN EXISTS (SELECT 1 FROM GRAPH_ATTEMPTS a WHERE a.RUN_ID=r.RUN_ID) THEN 1 ELSE 0 END AS HAS_ATTEMPT FROM CX_A2A_REQUESTS q JOIN CX_A2A_TASK_BINDINGS b0 ON b0.PROTOCOL_TASK_ID=q.PROTOCOL_TASK_ID JOIN GRAPH_PROTOCOL_TASKS t ON t.PROTOCOL_TASK_ID=q.PROTOCOL_TASK_ID JOIN GRAPH_RUNS r ON r.RUN_ID=t.RUN_ID LEFT JOIN CX_TASK_CONTINUITY_LINKS c ON c.LINK_KIND='A2A' AND c.LINK_ID=q.PROTOCOL_TASK_ID WHERE q.PROTOCOL_TASK_ID=:task AND q.ACTOR_ID=:actor", {"task": task_id, "actor": actor}))
     linked = row(tx.query_one("SELECT ENDPOINT_ID,REVISION_NO FROM CX_A2A_TASK_BINDINGS WHERE PROTOCOL_TASK_ID=:task", {"task": task_id}))
     if (not value or value["security_domain_id"] != record["security_domain_id"] or
             linked.get("endpoint_id") != endpoint_id or int(linked.get("revision_no") or 0) != int(record["current_revision"]) or
@@ -173,7 +180,8 @@ def get(actor, endpoint_id, task_id, *, context_id="", include_artifacts=True,
             raise ValueError("A2A task context mismatch")
         stamp = value["updated_at"]
         stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp
-        result = {"id": task_id, "contextId": value["context_id"], "status": {"state": STATE_MAP.get(value["run_status"], "TASK_STATE_UNSPECIFIED"), "timestamp": stamp.isoformat().replace("+00:00", "Z")}}
+        state = _task_state(value["run_status"], bool(value.get("has_attempt")))
+        result = {"id": task_id, "contextId": value["context_id"], "status": {"state": state, "timestamp": stamp.isoformat().replace("+00:00", "Z")}}
         if value.get("continuity_id"):
             result["continuityId"] = value["continuity_id"]
             target = {"RUNNING": "RUNNING", "WAITING": "WAITING", "SUCCEEDED": "SUCCEEDED", "FAILED": "FAILED", "CANCELLED": "CANCELLED"}.get(str(value.get("run_status") or "").upper())
@@ -226,13 +234,24 @@ def list_tasks(actor, endpoint_id, *, context_id="", status="", page_size=50,
             where += " AND q.CONTEXT_ID=:context"
             params["context"] = context_id
         if status:
-            matches = [key for key, value in STATE_MAP.items() if value == status]
+            if status == "TASK_STATE_SUBMITTED":
+                matches = [key for key, value in STATE_MAP.items() if value == status] + ["RUNNING_PENDING"]
+            elif status == "TASK_STATE_WORKING":
+                matches = ["RUNNING_WORKING"]
+            else:
+                matches = [key for key, value in STATE_MAP.items() if value == status]
             placeholders = []
             for index, match in enumerate(matches):
                 key = "state_" + str(index)
-                placeholders.append(":" + key)
-                params[key] = match
-            where += " AND r.STATUS IN (" + ",".join(placeholders) + ")"
+                if match == "RUNNING_PENDING":
+                    placeholders.append("(r.STATUS='RUNNING' AND NOT EXISTS (SELECT 1 FROM GRAPH_ATTEMPTS a WHERE a.RUN_ID=r.RUN_ID))")
+                elif match == "RUNNING_WORKING":
+                    placeholders.append("(r.STATUS='RUNNING' AND EXISTS (SELECT 1 FROM GRAPH_ATTEMPTS a WHERE a.RUN_ID=r.RUN_ID))")
+                else:
+                    placeholders.append("r.STATUS=:")
+                    placeholders[-1] += key
+                    params[key] = match
+            where += " AND (" + " OR ".join(placeholders) + ")"
         joins = " FROM CX_A2A_REQUESTS q JOIN CX_A2A_TASK_BINDINGS b ON b.PROTOCOL_TASK_ID=q.PROTOCOL_TASK_ID JOIN GRAPH_PROTOCOL_TASKS t ON t.PROTOCOL_TASK_ID=q.PROTOCOL_TASK_ID JOIN GRAPH_RUNS r ON r.RUN_ID=t.RUN_ID WHERE "
         total = int(row(tx.query_one("SELECT COUNT(*) AS CNT" + joins + where, params))["cnt"])
         if position:

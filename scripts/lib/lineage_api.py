@@ -51,14 +51,44 @@ def _read_task(tx, actor, identifier, *, lock=False):
 def _read_dispatch(tx, actor, identifier):
     identity_api._require(actor, "tasks.read")
     row = tx.query_one(
-        "SELECT DISPATCH_ID, CONTEXT_REF, CHILD_BRANCH_ID, SOURCE_BRANCH, RECEIVER_AGENT_ID, STATUS, "
-        "SNAPSHOT_DIGEST, TRANSPORT, CREATED_AT FROM CX_DB4A2A_DISPATCHES WHERE DISPATCH_ID=:id "
+        "SELECT DISPATCH_ID, SENDER_PRINCIPAL_ID, CONTEXT_REF, CHILD_BRANCH_ID, SOURCE_BRANCH, "
+        "RECEIVER_AGENT_ID, STATUS, SNAPSHOT_DIGEST, EXPECTED_VERSION, BRANCH_POLICY, TRANSPORT, CREATED_AT "
+        "FROM CX_DB4A2A_DISPATCHES WHERE DISPATCH_ID=:id "
         "AND (RECEIVER_AGENT_ID=:actor OR SENDER_PRINCIPAL_ID=:actor)",
         {"id": identifier, "actor": actor},
     )
     if not row:
         raise PermissionError("dispatch access denied")
     return row
+
+
+def _read_task_linked_dispatch(tx, actor, task_id, dispatch_id):
+    """Project dispatch metadata only when the caller can read its linked task."""
+    identity_api._require(actor, "tasks.read")
+    task = _read_task(tx, actor, task_id)
+    row = tx.query_one(
+        "SELECT d.DISPATCH_ID, d.SENDER_PRINCIPAL_ID, d.CONTEXT_REF, d.CHILD_BRANCH_ID, "
+        "d.SOURCE_BRANCH, d.RECEIVER_AGENT_ID, d.STATUS, d.SNAPSHOT_DIGEST, d.EXPECTED_VERSION, "
+        "d.BRANCH_POLICY, d.TRANSPORT, d.CREATED_AT FROM CX_DB4A2A_DISPATCHES d "
+        "JOIN CX_TASK_CONTINUITY_LINKS c ON c.LINK_KIND='DB4A2A' AND c.LINK_ID=d.DISPATCH_ID "
+        "AND c.CANONICAL_TASK_ID=:task WHERE d.DISPATCH_ID=:dispatch",
+        {"task": task["plan_id"], "dispatch": dispatch_id},
+    )
+    if not row:
+        raise PermissionError("dispatch is not linked to the authorized task")
+    return row
+
+
+def _dispatch_node(ref, row, *, access_basis):
+    return _node(
+        ref, status=row["status"], created_at=row["created_at"],
+        audit_projection=True, access_basis=access_basis,
+        sender_principal_id=row["sender_principal_id"],
+        receiver_agent_id=row["receiver_agent_id"], context_ref=row["context_ref"],
+        snapshot_digest=row["snapshot_digest"], expected_version=row["expected_version"],
+        branch_policy=row["branch_policy"], transport=row["transport"],
+        context_access="REFERENCE_ONLY",
+    )
 
 
 def bind_sdd_revision(tx, actor, plan_id, revision_id, content_digest, reason):
@@ -237,7 +267,7 @@ def _read(tx, actor, ref):
         return row, _node(ref, status="MERGED", created_at=row["created_at"])
     if ref.kind == "DB4A2A":
         row = _read_dispatch(tx, actor, identifier)
-        return row, _node(ref, status=row["status"], created_at=row["created_at"])
+        return row, _dispatch_node(ref, row, access_basis="PARTICIPANT")
     if ref.kind == "TASK_SOURCE":
         _read_task(tx, actor, identifier)
         row = tx.query_one(
@@ -682,7 +712,13 @@ def inspect(actor, kind, identifier, *, depth=2, limit=40):
                     continue
                 if other not in visible:
                     try:
-                        item = _read(tx, actor, other)
+                        if (current.kind == "TASK" and other.kind == "DB4A2A"
+                                and relation == "DISPATCHED_AS" and not incoming):
+                            dispatch_row = _read_task_linked_dispatch(
+                                tx, actor, current.identifier, other.identifier)
+                            item = (dispatch_row, _dispatch_node(other, dispatch_row, access_basis="TASK_LINK"))
+                        else:
+                            item = _read(tx, actor, other)
                     except (PermissionError, ContinuityError):
                         denied.add(other)
                         continue

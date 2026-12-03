@@ -3241,9 +3241,17 @@ def change_workspace_context_reader(workspace_id: str, context_id: str, agent_id
 
 @app.post("/api/db4a2a/dispatches")
 def db4a2a_dispatch(
-    body: DB4A2ADispatchBody,
-    session: Dict[str, Any] = Depends(require_action("agents.operate")),
+    body: DB4A2ADispatchBody, request: Request,
 ) -> Dict[str, Any]:
+    domain = None
+    if "authorization" in request.headers:
+        context = _gateway_context(request, "agents.operate", operation="agents.operate",
+                                   attach_agent_database_context=False)
+        actor = str(context["agent_id"])
+        domain = str(context["security_domain_id"])
+    else:
+        session = require_csrf(request, principal(request))
+        actor = str(require_action("agents.operate")(session)["principal_id"])
     try:
         reference = db4a2a.ContextReference(
             body.context_ref, body.snapshot_digest, body.expected_version,
@@ -3254,7 +3262,7 @@ def db4a2a_dispatch(
             branch_policy=body.branch_policy, transport=body.transport,
         )
         return db4a2a.persist_dispatch(
-            str(session["principal_id"]), body.receiver_agent_id, envelope,
+            actor, body.receiver_agent_id, envelope, gateway_domain=domain,
         )
     except Exception as exc:
         raise _identity_http_error(exc, "DB4A2A dispatch was denied") from exc

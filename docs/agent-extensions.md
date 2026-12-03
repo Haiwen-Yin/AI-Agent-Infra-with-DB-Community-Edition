@@ -96,6 +96,11 @@ automatically repeated. The A2A entry preserves original credentials and Graph
 authorization. A2A and DB4A2A keep their protocol/transport paths while sharing
 durable Task Plan and Step links, fenced execution attempts, cancellation and
 unknown-send reconciliation; see [continuity operations](continuity-operations.md).
+An A2A task remains `submitted` while its Graph Run is queued and no Worker
+attempt has started. After a Worker first claims a node, the task reports
+`working` until the Graph Run reaches a terminal result, including between
+subsequent queued nodes. A registered Graph Worker must claim and complete
+ready nodes. The A2A adapter does not run a worker itself.
 
 Start `scripts/agent_integration_worker.py` under the operator's service manager
 to deliver registered telemetry and reconcile uncertain calls. Prepare a new
