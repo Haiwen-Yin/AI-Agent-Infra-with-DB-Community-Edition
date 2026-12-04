@@ -2,6 +2,8 @@
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
+Enrolled Agents can query `GET /api/gateway/lineage/TASK/{object_id}?depth=2&limit=40` with their Gateway bearer. Request both `tasks.read` and `graphs.read`. The task must belong to the Agent and resolve to its instance domain. The response includes only independently readable evidence with a verifiable domain or task binding. Depth ranges from 1 to 3 and the node budget from 2 to 80.
+
 [简体中文](api-reference_zh.md)
 
 External runtimes MUST adopt the [managed-work protocol](managed-agent-work.md):

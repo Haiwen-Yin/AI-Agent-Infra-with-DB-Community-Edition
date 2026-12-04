@@ -178,6 +178,8 @@ def test_previous_verified_execution_restores_general_source(store):
 
 def test_message_page_reuses_permissions_but_next_read_observes_revocation(store, monkeypatch):
     result = enqueue()
+    # SQLite CURRENT_TIMESTAMP already uses UTC.
+    store.create_function("SYS_EXTRACT_UTC", 1, lambda value: value)
     store.execute("UPDATE CX_RUNTIME_EXECUTIONS SET STATUS='COMPLETED'")
     store.executescript('''
       ALTER TABLE CX_PRINCIPALS ADD COLUMN PERMISSION_VERSION INTEGER DEFAULT 1;
@@ -186,7 +188,7 @@ def test_message_page_reuses_permissions_but_next_read_observes_revocation(store
       CREATE TABLE CX_USER_PERMISSION_OVERRIDES(PRINCIPAL_ID TEXT,RESOURCE_ACTION TEXT,EFFECT TEXT,
         DATA_SCOPE TEXT,SECURITY_DOMAIN_ID TEXT,REASON TEXT,GRANTED_BY TEXT,VALID_UNTIL TEXT,CREATED_AT TEXT);
       CREATE TABLE CX_DELEGATIONS(DELEGATION_ID TEXT,GRANTOR_PRINCIPAL_ID TEXT,GRANTEE_PRINCIPAL_ID TEXT,
-        PERMISSIONS_JSON TEXT,DATA_SCOPE TEXT,STATUS TEXT,VALID_UNTIL TEXT,CREATED_AT TEXT);
+        PERMISSIONS_JSON TEXT,DATA_SCOPE TEXT,STATUS TEXT,VALID_UNTIL TEXT,VALID_UNTIL_UTC TEXT,CREATED_AT TEXT);
       INSERT INTO CX_USER_ROLES VALUES('human','END_USER','ACTIVE',NULL);
       INSERT INTO CX_ROLE_TEMPLATES VALUES('END_USER','["channels.read"]','["OWN"]');
     ''')

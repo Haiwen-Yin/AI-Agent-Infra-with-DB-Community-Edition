@@ -28,6 +28,14 @@ def _scope(alias):
             knowledge_api.knowledge_access_predicate(alias, ":agent")]
 
 
+def _edge_scope():
+    reader_scope = getattr(native, "edge_reader_scope", None)
+    if reader_scope is None:
+        return [*_scope("e"), *_scope("s")]
+    access = knowledge_api.knowledge_access_predicate("ep", "reader.principal_id")
+    return reader_scope(access)
+
+
 def candidates(actor, agent, terms, *, channel, entity_ids=None, anchors=(), limit=40,artifact_domain=None,candidate_scope=None):
     from . import embedding_api, knowledge_grounding, knowledge_candidates
     knowledge_grounding.require_reader(actor, agent)
@@ -46,7 +54,7 @@ def candidates(actor, agent, terms, *, channel, entity_ids=None, anchors=(), lim
     if entity_ids == [] or (channel == "graph" and not anchors):
         return []
     params = {"actor": actor, "agent": agent, "candidate_limit": limit}
-    predicates = _scope("e")
+    predicates = _edge_scope() if channel == "graph" else _scope("e")
     predicates.extend(knowledge_grounding.artifact_domain_predicate('e',params,artifact_domain))
     if entity_ids is not None:
         predicates.append("e.ENTITY_ID IN (" + ",".join(f":signal_id{i}" for i in range(len(entity_ids))) + ")")
@@ -74,7 +82,6 @@ def candidates(actor, agent, terms, *, channel, entity_ids=None, anchors=(), lim
         # currently readable by BOTH principals before any neighbor contributes.
         tables += " JOIN ENTITY_EDGES r ON " + native.edge_join("r.TARGET_ID", "e.ENTITY_ID")
         tables += " JOIN ENTITIES s ON " + native.edge_join("r.SOURCE_ID", "s.ENTITY_ID")
-        predicates.extend(_scope("s"))
         predicates.extend(knowledge_grounding.artifact_domain_predicate('s',params,artifact_domain))
         predicates.extend(["r.SOURCE_TYPE='KNOWLEDGE'", native.knowledge_edge_predicate(),
                            "r.STRENGTH>0", "r.CONFIDENCE>0", "s.ENTITY_ID<>e.ENTITY_ID",
@@ -116,7 +123,7 @@ def links(actor,agent,anchors,targets,*,transaction=None):
         return []
     params={'actor':actor,'agent':agent,'candidate_limit':40,
         **{f'link_source{i}':key for i,key in enumerate(anchors)},**{f'link_target{i}':key for i,key in enumerate(targets)}}
-    predicates=[*_scope('s'),*_scope('e'),"r.SOURCE_TYPE='KNOWLEDGE'",native.knowledge_edge_predicate(),
+    predicates=[*_edge_scope(),"r.SOURCE_TYPE='KNOWLEDGE'",native.knowledge_edge_predicate(),
         'r.STRENGTH>0','r.CONFIDENCE>0','s.ENTITY_ID<>e.ENTITY_ID',
         's.ENTITY_ID IN ('+','.join(f':link_source{i}' for i in range(len(anchors)))+')',
         'e.ENTITY_ID IN ('+','.join(f':link_target{i}' for i in range(len(targets)))+')',

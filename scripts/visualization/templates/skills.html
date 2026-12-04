@@ -6,6 +6,7 @@
 <title>Chuanxu v5.0.6 - Skills</title>
 <link rel="stylesheet" href="/static/pages/skills.css">
 <script src="/static/chuanxu-prepaint.js"></script>
+<script src="/static/dashboard-request.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
@@ -185,7 +186,7 @@ var fileInput=document.getElementById('skillZipFile');
   var fd=new FormData();
   fd.append('file',fileInput.files[0]);
   try{
-    var r=await fetch('/api/skill/create',{method:'POST',body:fd});
+    var r=await dashboardRequest('/api/skill/create',{method:'POST',body:fd});
     var d=await r.json();
     if(!r.ok){
       st.style.background='rgba(231,76,60,.15)';st.style.color='#c83c4a';
@@ -230,8 +231,9 @@ async function confirmCreate(){
     skill_description:document.getElementById('cfDesc').value
   };
   try{
-    var r=await fetch('/api/skill/'+data.skill_id+'/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    var r=await dashboardRequest('/api/skill/'+data.skill_id+'/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
     var d=await r.json();
+    if(!r.ok){alert(d.error||d.detail||r.statusText);return}
     closeModal();loadSkills();
   }catch(err){alert('Error: '+err.message)}
 }
@@ -252,7 +254,7 @@ async function submitUpload(e,skillId){
   e.preventDefault();
   var fd=new FormData(e.target);
   try{
-    var r=await fetch('/api/skill/'+skillId+'/upload',{method:'POST',body:fd});
+    var r=await dashboardRequest('/api/skill/'+skillId+'/upload',{method:'POST',body:fd});
     var d=await r.json();
     if(!r.ok){alert(d.error||'Upload failed');return false}
     closeModal();loadSkills();
@@ -268,17 +270,24 @@ async function requestAccess(skillId){
   var agentId=await window.ChuanxuUI.chooseAgent();if(!agentId)return;
   var sessionId=prompt('Session ID (optional):')||'';
   try{
-    var r=await fetch('/api/skill/'+skillId+'/request-access',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:agentId,session_id:sessionId})});
+    var r=await dashboardRequest('/api/skill/'+skillId+'/request-access',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({agent_id:agentId,session_id:sessionId})});
     var d=await r.json();if(!r.ok){alert(d.error||'Request failed');return}
-    var tr=await fetch('/api/skill/token/'+d.token_id+'/consume',{method:'POST'});
+    var tr=await dashboardRequest('/api/skill/token/'+d.token_id+'/consume',{method:'POST'});
     var td=await tr.json();if(!tr.ok){alert(td.error||'Consume failed');return}
     window.location.href=td.download_url;
   }catch(e){alert('Error: '+e.message)}
 }
 
-function confirmDelete(skillId,name){
+async function confirmDelete(skillId,name){
   if(!confirm('Delete skill "'+name+'"?'))return;
-  fetch('/api/skill/'+skillId+'/delete',{method:'POST'}).then(function(r){return r.json()}).then(function(d){loadSkills()}).catch(function(e){alert('Error: '+e.message)});
+  try{
+    var r=await dashboardRequest('/api/skill/'+skillId+'/delete',{method:'POST'});
+    if(!r.ok){
+      var d=await r.json();
+      alert(d.error||d.detail||r.statusText);return;
+    }
+    loadSkills();
+  }catch(e){alert('Error: '+e.message)}
 }
 
 (function(){var s=localStorage.getItem('lang');if(s)document.documentElement.setAttribute('data-lang',s)})();

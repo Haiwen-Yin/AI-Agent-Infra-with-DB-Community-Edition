@@ -7,6 +7,7 @@
 <script src="/static/vis-network.min.js"></script>
 <link rel="stylesheet" href="/static/pages/graph.css">
 <script src="/static/chuanxu-prepaint.js"></script>
+<script src="/static/dashboard-request.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
@@ -158,7 +159,7 @@ function toggleLang(){var h=document.documentElement;var c=h.getAttribute('data-
 function graphCurrentLang(){return document.documentElement.getAttribute('data-lang')==='en'?'en':'zh'}
 function graphLabel(zh,en){return graphCurrentLang()==='en'?en:zh}
 function graphEsc(value){return String(value===null||value===undefined?'':value).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
-function graphApi(path,options){return fetch(path,Object.assign({headers:{'Content-Type':'application/json'}},options||{})).then(function(response){return response.json().catch(function(){return {}}).then(function(data){if(!response.ok)throw new Error(data.error||data.message||('HTTP '+response.status));return data})})}
+function graphApi(path,options){return dashboardRequest(path,Object.assign({headers:{'Content-Type':'application/json'}},options||{})).then(function(response){return response.json().catch(function(){return {}}).then(function(data){if(!response.ok)throw new Error(data.error||data.message||('HTTP '+response.status));return data})})}
 function graphToast(message,error){var el=document.getElementById('graphToast');if(!el)return;el.textContent=message||'';el.classList.toggle('error',!!error);el.classList.add('show');window.clearTimeout(graphToast.timer);graphToast.timer=window.setTimeout(function(){el.classList.remove('show')},3200)}
 function updateGraphSelectLabels(){document.querySelectorAll('select option[data-label-zh]').forEach(function(option){option.textContent=option.getAttribute('data-label-'+graphCurrentLang())||option.textContent})}
 var riskLevelLabels={LOW:['低','Low'],MEDIUM:['中','Medium'],HIGH:['高','High']};

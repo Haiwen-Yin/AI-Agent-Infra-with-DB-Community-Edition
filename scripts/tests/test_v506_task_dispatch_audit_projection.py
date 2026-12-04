@@ -1,3 +1,5 @@
+import pytest
+
 from lib import lineage_api
 
 
@@ -13,8 +15,9 @@ class Transaction:
         return self.row
 
 
-def test_task_authority_projects_only_dispatch_linked_to_exact_task(monkeypatch):
-    task = {"plan_id": "task-17", "agent_id": "agent-2"}
+@pytest.mark.parametrize("plan_id", ["task-17", 17])
+def test_task_authority_projects_only_dispatch_linked_to_exact_task(monkeypatch, plan_id):
+    task = {"plan_id": plan_id, "agent_id": "agent-2"}
     dispatch = {
         "dispatch_id": "dispatch-9",
         "sender_principal_id": "agent-1",
@@ -32,18 +35,18 @@ def test_task_authority_projects_only_dispatch_linked_to_exact_task(monkeypatch)
     monkeypatch.setattr(lineage_api.identity_api, "_require", lambda actor, permission: required.append((actor, permission)))
     def read_task(tx, actor, identifier):
         required.append((actor, "task-authority-rechecked"))
-        assert identifier == "task-17"
+        assert identifier == str(plan_id)
         return task
 
     monkeypatch.setattr(lineage_api, "_read_task", read_task)
 
-    result = lineage_api._read_task_linked_dispatch(transaction, "reviewer", "task-17", "dispatch-9")
+    result = lineage_api._read_task_linked_dispatch(transaction, "reviewer", str(plan_id), "dispatch-9")
 
     assert result is dispatch
     assert required == [("reviewer", "tasks.read"), ("reviewer", "task-authority-rechecked")]
     assert "c.CANONICAL_TASK_ID=:task" in transaction.statement
     assert "c.LINK_KIND='DB4A2A'" in transaction.statement
-    assert transaction.params == {"task": "task-17", "dispatch": "dispatch-9"}
+    assert transaction.params == {"task": str(plan_id), "dispatch": "dispatch-9"}
 
 
 def test_task_authority_does_not_project_unlinked_dispatch(monkeypatch):

@@ -64,6 +64,8 @@
         <div id="collabsPagination" class="pagination"></div>
       </div>
     </div>
+    <button type="button" id="loadMoreAgents" hidden onclick="loadData(nextAgentCursor)"><span data-zh>加载更多注册智能体及活动</span><span data-en>Load more registered agents and activity</span></button>
+    <p id="activityError" role="alert" hidden><span data-zh>加载失败。</span><span data-en>Loading failed.</span><button type="button" onclick="loadData(nextAgentCursor)"><span data-zh>重试</span><span data-en>Retry</span></button></p>
     <div class="loading-overlay" id="loadingOverlay"><div class="spinner"></div></div>
   </div>
 </div>
@@ -75,7 +77,7 @@ var sessionsPage=1,allSessionItems=[];
 var collabsPage=1,allCollabItems=[];
 
 function toggleLang(){var h=document.documentElement;var c=h.getAttribute('data-lang');var n=c==='en'?'zh':'en';h.setAttribute('data-lang',n);localStorage.setItem('lang',n)}
-function escapeHtml(s){if(s==null)return '';var d=document.createElement('div');d.textContent=String(s);return d.innerHTML}
+function escapeHtml(s){if(s==null)return '';var d=document.createElement('div');d.textContent=String(s);return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;')}
 function valueLabel(value){return window.ChuanxuUI?window.ChuanxuUI.valueLabel(value):String(value==null?'':value)}
 function detailValue(key,value){return /(^|_)(status|type|runtime|environment|mode|scope|complexity|visibility|role|policy)$/.test(key)?valueLabel(value):String(value)}
 function truncId(id){if(!id)return '-';var s=String(id);return s.length>12?'<span title="'+escapeHtml(s)+'" class="truncate-id">'+escapeHtml(s.substring(0,12))+'&hellip;</span>':escapeHtml(s)}
@@ -192,17 +194,26 @@ window.addEventListener('chuanxu-language-change',function(){renderRegistry(allR
 
 function toggleDetail(idx){var el=document.getElementById('detail-'+idx);if(!el)return;if(el.style.display==='table-row'){el.style.display='none';return}closeDetail();el.style.display='table-row'}
 
-async function loadData(){
+var nextAgentCursor='';
+async function loadData(cursor=''){
+  var more=document.getElementById('loadMoreAgents');
+  var error=document.getElementById('activityError');
+  more.disabled=true;
+  error.hidden=true;
   try{
-    var res=await fetch('/api/agents');
+    var res=await fetch('/api/agents?activity=true&page_size=50&cursor='+encodeURIComponent(cursor));
     if(!res.ok)throw new Error('HTTP '+res.status);
     var data=await res.json();
-    renderRegistry(data.agents||[]);
-    renderSessions(data.sessions||[]);
-    renderCollaborations(data.collaborations||[]);
+    if(!Array.isArray(data.agents)||!Array.isArray(data.sessions)||!Array.isArray(data.collaborations))throw new Error('Invalid registry response');
+    renderRegistry((cursor?allRegistryItems:[]).concat(data.agents));
+    renderSessions((cursor?allSessionItems:[]).concat(data.sessions));
+    renderCollaborations((cursor?allCollabItems:[]).concat(data.collaborations));
+    nextAgentCursor=data.next_cursor||'';
+    more.hidden=!nextAgentCursor;
+  }catch(err){error.hidden=false}
+  finally{
+    more.disabled=false;
     document.getElementById('loadingOverlay').style.display='none';
-  }catch(err){
-    document.getElementById('loadingOverlay').innerHTML='<div style="text-align:center;color:var(--cx-brand-blue)"><div style="font-size:2rem;margin-bottom:12px"><svg class="cx-nav-icon" aria-hidden="true"><use href="/static/chuanxu-icons.svg#approval"></use></svg></div><div>'+escapeHtml(err.message)+'</div></div>';
   }
 }
 

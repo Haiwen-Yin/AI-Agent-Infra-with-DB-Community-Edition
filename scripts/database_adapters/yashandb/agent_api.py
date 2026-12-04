@@ -346,7 +346,7 @@ def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
     if not row or not row.get("workspace_id"):
         return None
     from .workspace_api import save_context
-    save_context(
+    return save_context(
         workspace_id=row["workspace_id"],
         agent_id=row["agent_id"],
         context_type="CHECKPOINT",
@@ -354,12 +354,6 @@ def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
         session_id=session_id,
         branch_id=row.get("branch_id"),
     )
-    ctx_row = execute_query_one("""
-        SELECT CONTEXT_ID FROM WORKSPACE_CONTEXT
-        WHERE SESSION_ID = :vsid AND CONTEXT_TYPE = 'CHECKPOINT'
-        ORDER BY CREATED_AT DESC FETCH FIRST 1 ROWS ONLY
-    """, {"vsid": session_id})
-    return ctx_row["context_id"] if ctx_row else None
 
 
 def get_session_chain(session_id: str, limit: int = 10) -> List[Dict[str, Any]]:

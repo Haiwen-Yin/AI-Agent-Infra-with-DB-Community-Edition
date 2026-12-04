@@ -216,7 +216,7 @@ def _path_capability(path: str) -> Optional[str]:
         (("/api/branches", "/api/branch"), "branches"),
         (("/api/collab",), "collaboration"),
         (("/api/loops",), "loops"),
-        (("/api/graphs", "/api/graph-", "/api/graph/"), "graph"),
+        (("/api/graphs", "/api/graph-", "/api/graph/", "/api/gateway/lineage/"), "graph"),
         (("/api/channels", "/api/gateway/channels", "/api/agent-gateway/channels", "/api/gateway/events"), "channels"),
         (("/api/barriers", "/api/gateway/barriers", "/api/agent-gateway/barriers"), "barriers"),
         (("/api/approvals",), "approvals"),
@@ -5661,8 +5661,10 @@ def user_permission_override(principal_id: str, body: PermissionOverrideBody, se
 
 
 @app.get("/api/agents")
-def agents(page_size: int = 20, cursor: str = "", session: Dict[str, Any] = Depends(require_action("agents.read"))) -> Dict[str, Any]:
+def agents(page_size: int = 20, cursor: str = "", session: Dict[str, Any] = Depends(require_action("agents.read")), activity: bool = False) -> Dict[str, Any]:
     try:
+        if activity:
+            return identity_api.registry_activity_page(str(session["principal_id"]), page_size=page_size, cursor=cursor)
         return identity_api.list_agents_cursor(str(session["principal_id"]), page_size=page_size, cursor=cursor)
     except (identity_api.IdentityError, cursor_pagination.CursorError) as exc:
         raise HTTPException(status_code=503, detail="Agent authorization scope is unavailable") from exc
@@ -6697,9 +6699,9 @@ def gateway_token(body: GatewayTokenBody) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail={"code":"AGENT_CREDENTIAL_INVALID", "message":"Agent credential is invalid", "recovery_action":"CHECK_REGISTERED_CREDENTIAL", "retryable":False})
     requested = body.scopes or ["channels.read", "channels.write"]
     allowed = {"channels.read", "channels.write", "barriers.arrive", "actions.propose", "events.read", "compliance.evidence", "compliance.remediation", "embedding.probe", "embedding.generate", "database.endpoint", "skills.read", "tools.read", "memory.propose", "memory.read", "memory.write", "knowledge.read", "knowledge.write", "workspaces.read", "workspaces.write", "agents.operate"}
-    if not set(requested) <= allowed:
-        raise HTTPException(status_code=403, detail={"code":"SCOPE_NOT_ALLOWED", "message":"Requested Agent scope is not allowed", "recovery_action":"FIX_REQUESTED_SCOPES", "retryable":False})
     from lib import agent_permissions
+    if not set(requested) <= allowed | agent_permissions.TASK_GRAPH_SCOPES:
+        raise HTTPException(status_code=403, detail={"code":"SCOPE_NOT_ALLOWED", "message":"Requested Agent scope is not allowed", "recovery_action":"FIX_REQUESTED_SCOPES", "retryable":False})
     try:
         agent_permissions.require_business_scopes(body.agent_id, requested)
     except PermissionError as exc:
@@ -6735,6 +6737,26 @@ def gateway_token(body: GatewayTokenBody) -> Dict[str, Any]:
         raise HTTPException(status_code=403, detail={"code":"TOKEN_ACCESS_DENIED", "message":"Agent token access denied", "recovery_action":"CHECK_CURRENT_AUTHORITY", "retryable":False}) from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Agent token service unavailable") from exc
+
+
+@app.get("/api/gateway/lineage/TASK/{object_id}")
+@_gateway_request_context
+def gateway_task_lineage(request: Request, object_id: str, depth: int = 2, limit: int = 40):
+    from lib import agent_permissions
+    context = _gateway_context(request, attach_agent_database_context=False)
+    if not agent_permissions.TASK_GRAPH_SCOPES.issubset(context["scopes"]):
+        raise HTTPException(status_code=403, detail="Task and Graph read scopes are required")
+    actor = str(context["agent_id"])
+    domain = context.get("security_domain_id")
+    if not domain:
+        raise HTTPException(status_code=403, detail="Agent instance domain is required")
+    try:
+        agent_permissions.require_business_scopes(actor, agent_permissions.TASK_GRAPH_SCOPES)
+        return lineage_api.inspect(actor, "TASK", object_id, depth=depth, limit=limit, agent_domain=domain)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Task graph access denied") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid task lineage request") from exc
 
 
 @app.get("/api/gateway/database-endpoint")
@@ -6776,13 +6798,13 @@ def gateway_instance(body: GatewayInstanceBody, request: Request) -> Dict[str, A
 @app.get("/api/gateway/events")
 @app.get("/api/agent-gateway/events")
 @_gateway_request_context
-def gateway_events(request: Request, channel_id: str = "", limit: int = 100) -> Dict[str, Any]:
+def gateway_events(request: Request, channel_id: str = "", limit: int = 100, before: str = "") -> Dict[str, Any]:
     context = _gateway_context(
         request, "channels.read", operation="channels.read",
         attach_agent_database_context=False,
     )
     try:
-        items = agent_gateway_api.list_channel_events(str(context["agent_id"]), channel_id, max(1, min(int(limit), 500)))
+        items = agent_gateway_api.list_channel_events(str(context["agent_id"]), channel_id, max(1, min(int(limit), 500)), before)
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Agent event service unavailable") from exc
     return {"items": items, "count": len(items), "agent_id": context["agent_id"], "instance_id": context["instance_id"]}
@@ -7183,12 +7205,16 @@ def gateway_knowledge_get(entity_id: str, request: Request) -> Dict[str, Any]:
         attach_agent_database_context=False,
     )
     try:
-        item = knowledge_api.get_knowledge(entity_id, principal_id=str(context["agent_id"]))
+        actor = str(context["agent_id"])
+        identity_api._require(actor, "knowledge.read")
+        item = knowledge_api.get_knowledge(entity_id, principal_id=actor)
         if not item:
             raise HTTPException(status_code=404, detail="Knowledge is unavailable")
         return {"knowledge": item}
     except HTTPException:
         raise
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Agent knowledge read was denied") from exc
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Agent knowledge service unavailable") from exc
 

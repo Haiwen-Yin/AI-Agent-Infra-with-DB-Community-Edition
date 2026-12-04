@@ -2,16 +2,16 @@ import { statusLabel } from "./statusLabels";
 import React, { useState } from "react";
 import { Save, Copy, Check, Send } from "lucide-react";
 import CatalogPicker from "./CatalogPicker";
+import PrincipalPicker from "./PrincipalPicker";
 import RecordDetails from "./RecordDetails";
 
 type Row = Record<string, any>;
-export default function ComplianceProfileDetail({ profile, editable, text, onSave, onCopy, onValidate, onWorkflow, agents = [] }: {
+export default function ComplianceProfileDetail({ profile, editable, text, onSave, onCopy, onValidate, onWorkflow }: {
   profile: Row; editable: boolean; text: (zh: string, en: string) => string;
   onSave: (content: Row, reason: string) => Promise<void>;
   onCopy: (key: string, name: string, content: Row, reason: string) => Promise<void>;
   onValidate?: (content: Row) => Promise<Row>;
   onWorkflow?: (reason: string, agentId?: string, environment?: string) => Promise<Row>;
-  agents?: Row[];
 }) {
   const [content, setContent] = useState(JSON.stringify(profile.content, null, 2));
   const [reason, setReason] = useState("");
@@ -97,7 +97,7 @@ export default function ComplianceProfileDetail({ profile, editable, text, onSav
       finally { setBusy(false); }
     }}>
       <h3>{profile.status === "DRAFT" ? text("发布审批", "Publication approval") : text("分配 / 回退审批", "Assignment / rollback approval")}</h3>
-      {profile.status === "PUBLISHED" && <><label>{text("目标 Agent", "Target Agent")}<select name="agent_id" required><option value="">{text("请选择", "Select")}</option>{agents.map((agent) => <option key={agent.agent_id} value={agent.agent_id}>{agent.display_name || agent.agent_id}</option>)}</select></label><label>{text("运行环境", "Environment")}<input name="environment" defaultValue="production" required maxLength={64} /></label></>}
+      {profile.status === "PUBLISHED" && <><div><span>{text("目标 Agent", "Target Agent")}</span><PrincipalPicker name="agent_id" kind="AGENT" text={text} required /></div><label>{text("运行环境", "Environment")}<input name="environment" defaultValue="production" required maxLength={64} /></label></>}
       <label>{text("审批原因", "Approval reason")}<input name="workflow_reason" required minLength={3} maxLength={2000} /></label>
       <button className="primary-button" disabled={busy}><Send size={14} />{text("提交审批", "Request approval")}</button>
       {workflow && <p role="status">{text("待审批", "Pending approval")} <code>{workflow.action_id}</code> <a href="/app/channels">{text("管理频道", "Management channel")}</a></p>}

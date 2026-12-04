@@ -19,9 +19,10 @@ def native_id(value):
 def branch_row(tx, branch_id, *, lock=False):
     pg = connection.DATABASE_DIALECT in {"pg", "postgresql"}
     status, fork = ("STATUS", "SOURCE_CONTEXT_ID") if pg else ("BRANCH_STATUS", "FORK_CONTEXT_ID")
+    session_column = "" if pg else "FORK_SESSION_ID, "
     return tx.query_one(
         "SELECT BRANCH_ID, WORKSPACE_ID, PARENT_BRANCH_ID, BRANCH_NAME, AGENT_ID, "
-        f"{status} AS STATUS, {fork} AS FORK_CONTEXT_ID FROM CONTEXT_BRANCHES WHERE BRANCH_ID=:id"
+        f"{session_column}{status} AS STATUS, {fork} AS FORK_CONTEXT_ID FROM CONTEXT_BRANCHES WHERE BRANCH_ID=:id"
         + (" FOR UPDATE" if lock else ""),
         {"id": native_id(branch_id)},
     )

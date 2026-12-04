@@ -194,7 +194,7 @@ def end_session(session_id: str) -> bool:
     return execute(sql, [session_id]) > 0
 
 
-def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
+def checkpoint_session(session_id: str, context_data: Any) -> Optional[int]:
     row = execute_query_one("""
         SELECT workspace_id, agent_id, branch_id
         FROM agent_session
@@ -203,7 +203,7 @@ def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
     if not row or not row.get("workspace_id"):
         return None
     from .workspace_api import save_context
-    save_context(
+    context_id = save_context(
         workspace_id=row["workspace_id"],
         agent_id=row["agent_id"],
         context_type="CHECKPOINT",
@@ -211,12 +211,7 @@ def checkpoint_session(session_id: str, context_data: Any) -> Optional[str]:
         session_id=session_id,
         branch_id=row.get("branch_id"),
     )
-    ctx_row = execute_query_one("""
-        SELECT context_id FROM workspace_context
-        WHERE session_id = %s AND context_type = 'CHECKPOINT'
-        ORDER BY created_at DESC LIMIT 1
-    """, [session_id])
-    return ctx_row["context_id"] if ctx_row else None
+    return int(context_id) if context_id is not None else None
 
 
 def get_session_chain(session_id: str, limit: int = 10) -> List[Dict[str, Any]]:
@@ -782,6 +777,17 @@ def _agent_role_name(agent_id: str, database_name: str) -> str:
     return f"aia_{digest}"
 
 
+def _installation_role(cur, agent_id, database, *, initialize=False):
+    key = "pg_agent_role_namespace"
+    if initialize:
+        cur.execute("INSERT INTO system_config (config_key, config_value, description) VALUES (%s,%s,%s) "
+                    "ON CONFLICT (config_key) DO NOTHING",
+                    (key, secrets.token_hex(16), "Namespace for native Agent roles after a database name is reused"))
+    cur.execute("SELECT config_value FROM system_config WHERE config_key=%s", (key,))
+    row = cur.fetchone()
+    return _agent_role_name(agent_id, database+"."+row[0]) if row else None
+
+
 def _provision_agent_login(agent_id: str) -> Dict[str, Any]:
     from .config import get_config
     from .connection_crypto import encrypt_section
@@ -799,10 +805,18 @@ def _provision_agent_login(agent_id: str) -> Dict[str, Any]:
         "agent_id": agent_id,
         "db_type": "pg",
     }
-    encrypted = encrypt_section(credential_data)
-
     with get_connection() as conn:
         with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (role_name,))
+            cur.execute("SELECT role_name FROM agent_db_identity WHERE agent_id=%s", (agent_id,))
+            mapping = cur.fetchone()
+            if mapping and mapping[0] != role_name:
+                if mapping[0] != _installation_role(cur, agent_id, db_cfg.dbname):
+                    # A restored database may carry the source database's mapping.
+                    # Provision a local role without altering the mapped source role.
+                    mapping = None
+                else:
+                    role_name = mapping[0]
             # PostgreSQL 16+ no longer lets CREATEROLE alone manage an
             # existing role.  Make each newly created Agent role grant its
             # creator ADMIN OPTION so later credential rotation remains
@@ -815,6 +829,16 @@ def _provision_agent_login(agent_id: str) -> Dict[str, Any]:
                 ))
             cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role_name,))
             existing_role = cur.fetchone()
+            if existing_role and not mapping:
+                # A retired database can leave a cluster-wide role behind. Only rotate a
+                # login already mapped in this installation, including for privileged Owners.
+                role_name = _installation_role(cur, agent_id, db_cfg.dbname, initialize=True)
+                cur.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role_name,))
+                if cur.fetchone():
+                    raise RuntimeError("An unmapped Agent role already exists in the installation namespace")
+                existing_role = None
+            credential_data["username"] = role_name
+            encrypted = encrypt_section(credential_data)
             if existing_role:
                 # Re-registration must work with a non-superuser Schema
                 # Owner.  PostgreSQL rejects an ALTER ROLE statement that
@@ -943,18 +967,8 @@ def _provision_agent_login(agent_id: str) -> Dict[str, Any]:
 
 
 def _get_agent_login_credentials(agent_id: str) -> Dict[str, Any]:
-    from .connection_crypto import decrypt_section
-
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                "SELECT config_value FROM system_config WHERE config_key = %s",
-                (f"pg_end_user.{agent_id}",),
-            )
-            row = cur.fetchone()
-    if not row:
-        raise RuntimeError(f"No PostgreSQL login credentials for agent {agent_id}")
-    return decrypt_section(row[0])
+    from .connection import _load_admin_mode_agent_credentials
+    return _load_admin_mode_agent_credentials(agent_id)
 
 
 def _ensure_agent_login(agent_id: str) -> None:
@@ -964,7 +978,11 @@ def _ensure_agent_login(agent_id: str) -> None:
         [f"pg_end_user.{agent_id}"],
     )
     if row and row.get("config_value"):
-        return
+        from .config import get_config
+        from .connection import credential_matches_database
+        from .connection_crypto import decrypt_section
+        if credential_matches_database(decrypt_section(row["config_value"]), get_config().database):
+            return
     _provision_agent_login(agent_id)
 
 
@@ -1005,6 +1023,10 @@ def native_identity_snapshot(agent_id: str, *, _connection=None) -> Dict[str, An
                 cur.execute("SELECT role_name FROM agent_db_identity WHERE agent_id=%s", (agent_id,))
                 mappings = cur.fetchall()
                 username = _agent_role_name(agent_id, database)
+                if len(mappings) == 1 and str(mappings[0][0]) != username:
+                    scoped = _installation_role(cur, agent_id, database)
+                    if scoped and scoped == str(mappings[0][0]):
+                        username = scoped
                 value["username"] = username
                 if len(mappings) != 1 or str(mappings[0][0]) != username:
                     value["mapping_state"] = "AMBIGUOUS" if mappings else "UNAVAILABLE"

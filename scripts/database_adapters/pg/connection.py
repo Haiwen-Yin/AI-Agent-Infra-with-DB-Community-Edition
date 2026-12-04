@@ -135,6 +135,14 @@ def _get_agent_mode_connection():
     return _connect_with_credentials(_load_agent_eu_creds())
 
 
+def credential_matches_database(creds, database):
+    dsn = str(creds.get("dsn") or "").split(":", 2)
+    host = creds.get("host") or (dsn[0] if len(dsn) == 3 else None)
+    port = creds.get("port") or (dsn[1] if len(dsn) == 3 else None)
+    name = creds.get("dbname") or (dsn[2] if len(dsn) == 3 else None)
+    return (host, str(port), name) == (database.host, str(database.port), database.dbname)
+
+
 def _load_admin_mode_agent_credentials(agent_id: str) -> dict:
     from .connection_crypto import decrypt_section
 
@@ -147,7 +155,10 @@ def _load_admin_mode_agent_credentials(agent_id: str) -> dict:
             row = cur.fetchone()
     if not row or not row[0]:
         raise RuntimeError(f"No PostgreSQL login credentials for agent {agent_id}")
-    return decrypt_section(row[0])
+    credentials = decrypt_section(row[0])
+    if not credential_matches_database(credentials, get_config().database):
+        raise RuntimeError("Agent login belongs to a different PostgreSQL database; reprovision the Agent")
+    return credentials
 
 
 @contextmanager

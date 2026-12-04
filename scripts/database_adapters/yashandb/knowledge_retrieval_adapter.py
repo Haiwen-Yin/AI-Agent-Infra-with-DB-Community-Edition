@@ -39,6 +39,17 @@ def knowledge_edge_predicate():
     return "1=1"
 
 
+def edge_reader_scope(access):
+    # Two distinct endpoints and two reader slots must produce four matches.
+    # UNION ALL retains both slots when the same identity occupies them.
+    return ["s.ENTITY_TYPE='KNOWLEDGE'", "e.ENTITY_TYPE='KNOWLEDGE'",
+            "(SELECT COUNT(*) FROM ENTITIES ep CROSS JOIN "
+            "(SELECT :actor AS principal_id FROM DUAL UNION ALL SELECT :agent FROM DUAL) reader "
+            "WHERE ep.ENTITY_ID IN (s.ENTITY_ID,e.ENTITY_ID) AND ep.ENTITY_TYPE='KNOWLEDGE' "
+            "AND ep.STATUS='ACTIVE' AND (ep.EXPIRES_AT IS NULL OR ep.EXPIRES_AT>CURRENT_TIMESTAMP) "
+            "AND " + access + ")=4"]
+
+
 def channel_sql(channel, tokens, metric):
     if channel == "vector":
         native_metric = {"COSINE": "COSINE", "EUCLIDEAN": "EUCLIDEAN", "DOT_PRODUCT": "DOT"}[metric]

@@ -199,7 +199,7 @@ data, independent Agent SQL denials and the prior Task/Step/continuity chain
 remain part of verification; a successful fresh installation does not prove an
 existing-database transition.
 
-For v5.0.6, Oracle and PostgreSQL (including AgentX) end at migration 124, and YashanDB ends at migration 123. v5.0.3 introduced the backend-selected 111–118 tail; v5.0.4
+For v5.0.6, the deployment chain ends at migration 127. v5.0.3 introduced the backend-selected 111–118 tail; v5.0.4
 added 119 and PostgreSQL's 120 prerequisite, executed before 119. PostgreSQL
 121 restores ACTIVE Agents' native reads of their own context without
 shared-context or write grants. Migration 122 adds configured department

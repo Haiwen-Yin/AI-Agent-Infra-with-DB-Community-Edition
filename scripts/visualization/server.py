@@ -762,7 +762,9 @@ def _knowledge_to_vis(principal_id=None, limit=500):
 
 def _memory_to_vis(principal_id=None, limit=500):
     limit = _parse_bounded_limit(limit)
-    items = memory_api.search_memories(limit=limit, principal_id=principal_id)
+    from lib.identity_api import cached_authorization
+    with cached_authorization():
+        items = memory_api.search_memories(limit=limit, principal_id=principal_id)
     version_ids = [str(i.get('version_id')) for i in items if i.get('version_id')]
     # Versioned families need not have a legacy ENTITIES row. Their family ID
     # is a display compatibility ID, never an entity_tags foreign key.
@@ -2102,7 +2104,8 @@ class VisHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Set-Cookie', _session_cookie(session_id, 'DASHBOARD'))
-        body = json.dumps({'success': True, 'session_id': session_id}).encode()
+        body = json.dumps({'success': True, 'session_id': session_id,
+                           'csrf_token': sessions[session_id].get('csrf_token', '')}).encode()
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -2401,7 +2404,13 @@ class VisHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json(detail)
             elif path == '/api/agents':
-                self._api_agents()
+                if qs.get('activity', [''])[0].lower() == 'true':
+                    actor = self._authenticated_principal()['actor_id']
+                    page = identity_api.registry_activity_page(actor, page_size=int(qs.get('page_size', ['20'])[0]),
+                                                               cursor=qs.get('cursor', [''])[0])
+                    self._send_json(page)
+                else:
+                    self._api_agents()
             elif path == '/api/graphs':
                 self._send_json({'graphs': graph_definition_api.list_graphs(
                     status=qs.get('status', [None])[0], owner_ref=qs.get('owner_ref', [None])[0],
@@ -3386,9 +3395,18 @@ class VisHandler(BaseHTTPRequestHandler):
             self._send_error(400, 'Invalid branch path')
             return
         branch_id = parts[3]
-        limit = qs.get('limit', [None])[0]
-        limit = int(limit) if limit else None
-        result = branch_api.get_branch_context_chain(branch_id, limit=limit)
+        value = qs.get('limit', [''])[0]
+        if value:
+            try:
+                limit = int(value)
+                if limit < 0:
+                    raise ValueError
+            except ValueError:
+                self._send_error(422, 'limit must be a non-negative integer')
+                return
+            result = branch_api.get_branch_context_chain(branch_id, limit=limit)
+        else:
+            result = branch_api.get_branch_context_chain(branch_id)
         self._send_json({'chain': [_clean_row(c) for c in result]})
 
     def _api_branch_stats(self, path):
@@ -3477,8 +3495,7 @@ class VisHandler(BaseHTTPRequestHandler):
             data = json.loads(body) if body else {}
         except Exception:
             data = {}
-        result = branch_api.abandon_branch(branch_id, reason=data.get('reason'))
-        self._send_json({'success': bool(result), 'branch_id': branch_id, 'branch_status': 'ABANDONED'})
+        self._branch_transition(branch_api.abandon_branch, branch_id, 'ABANDONED', reason=data.get('reason'))
 
     def _api_branch_pause(self, path):
         if self._require_auth() is None:
@@ -3488,8 +3505,7 @@ class VisHandler(BaseHTTPRequestHandler):
             self._send_error(400, 'Invalid branch path')
             return
         branch_id = parts[3]
-        result = branch_api.pause_branch(branch_id)
-        self._send_json({'success': bool(result), 'branch_id': branch_id, 'branch_status': 'PAUSED'})
+        self._branch_transition(branch_api.pause_branch, branch_id, 'PAUSED')
 
     def _api_branch_resume(self, path):
         if self._require_auth() is None:
@@ -3499,8 +3515,16 @@ class VisHandler(BaseHTTPRequestHandler):
             self._send_error(400, 'Invalid branch path')
             return
         branch_id = parts[3]
-        result = branch_api.resume_branch(branch_id)
-        self._send_json({'success': bool(result), 'branch_id': branch_id, 'branch_status': 'ACTIVE'})
+        self._branch_transition(branch_api.resume_branch, branch_id, 'ACTIVE')
+
+    def _branch_transition(self, change, branch_id, status, **options):
+        try:
+            changed = change(branch_id, **options)
+        except branch_api.BranchStateConflict as exc:
+            return self._send_error(409, str(exc))
+        if not changed:
+            return self._send_error(404, 'Branch not found')
+        self._send_json({'success': True, 'branch_id': branch_id, 'branch_status': status})
 
     def _api_branch_lesson(self, path):
         if self._require_auth() is None:
@@ -3516,18 +3540,18 @@ class VisHandler(BaseHTTPRequestHandler):
         except Exception:
             self._send_error(400, 'Invalid JSON')
             return
-        result = branch_api.mark_as_lesson(
-            branch_id=branch_id,
-            context_id=data.get('context_id'),
-            lesson_type=data.get('lesson_type'),
-            lesson_summary=data.get('lesson_summary'),
-            lesson_detail=data.get('lesson_detail'),
-            agent_id=data.get('agent_id'),
-        )
-        if isinstance(result, dict):
-            self._send_json(_clean_row(result))
-        else:
-            self._send_json({'success': True, 'branch_id': branch_id})
+        if not isinstance(data, dict):
+            return self._send_error(422, 'Expected an object')
+        try:
+            lesson_id = branch_api.mark_as_lesson(
+                branch_id, data.get('context_id'), data.get('lesson_type'),
+                data.get('lesson_summary'), data.get('lesson_detail'), data.get('agent_id'),
+            )
+        except LookupError:
+            return self._send_error(404, 'Branch not found')
+        except ValueError as exc:
+            return self._send_error(422, str(exc))
+        self._send_json({'success': True, 'branch_id': branch_id, 'lesson_id': lesson_id})
 
     def _api_branch_extract_lessons(self, path):
         if self._require_auth() is None:
@@ -3540,10 +3564,15 @@ class VisHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_body()
             data = json.loads(body) if body else {}
-        except Exception:
-            data = {}
-        result = branch_api.extract_lessons_from_branch(branch_id, auto_confirm=data.get('auto_confirm', False))
-        self._send_json({'lessons': [_clean_row(l) for l in result]})
+        except ValueError:
+            return self._send_error(400, 'Invalid JSON')
+        if not isinstance(data, dict) or not isinstance(data.get('auto_confirm', False), bool):
+            return self._send_error(422, 'Expected an object with optional boolean auto_confirm')
+        try:
+            result = branch_api.extract_lessons_from_branch(branch_id, auto_confirm=data.get('auto_confirm', False))
+        except LookupError:
+            return self._send_error(404, 'Branch not found')
+        self._send_json(_clean_row(result))
 
     def _api_branch_spec(self, path):
         if self._require_auth() is None:
@@ -5072,7 +5101,7 @@ class VisHandler(BaseHTTPRequestHandler):
                 html = f.read()
             timeout = _session_timeout()
             html = html.replace('5.0.6', VERSION)
-            html = html.replace('2026-12-02', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
+            html = html.replace('2026-12-04', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
             html = html.replace('{{DB_DISPLAY}}', _product_database_display())
             html = html.replace('{{EDITION_TIER}}', _product_tier())
             html = html.replace(

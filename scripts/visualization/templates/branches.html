@@ -6,6 +6,7 @@
 <title>Chuanxu v5.0.6 - Branches</title>
 <link rel="stylesheet" href="/static/pages/branches.css">
 <script src="/static/chuanxu-prepaint.js"></script>
+<script src="/static/dashboard-request.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
@@ -101,6 +102,14 @@ function toggleTreeView(){
   renderTable(filteredItems);
 }
 
+function transitionButtons(id,status){
+  if(status!=='ACTIVE' && status!=='PAUSED')return '';
+  var h='';
+  if(status==='PAUSED'){h+='<button class="btn-sm btn-info" onclick="event.stopPropagation();resumeBranch(\''+id+'\')"><span data-zh>恢复</span><span data-en>Resume</span></button>'}else{h+='<button class="btn-sm btn-warn" onclick="event.stopPropagation();pauseBranch(\''+id+'\')"><span data-zh>暂停</span><span data-en>Pause</span></button>'}
+  h+='<button class="btn-sm btn-danger" onclick="event.stopPropagation();showAbandonModal(\''+id+'\')"><span data-zh>废弃</span><span data-en>Abandon</span></button>';
+  return h;
+}
+
 function buildTree(branches){
   var h='<div class="tree-view">';
   var roots=branches.filter(function(b){return !b.parent_branch_id});
@@ -115,8 +124,7 @@ function buildTree(branches){
     h+='<div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">';
     h+='<button class="btn-sm btn-info" onclick="event.stopPropagation();showChainModal(\''+b.branch_id+'\')"><span data-zh>链</span><span data-en>Chain</span></button>';
     h+='<button class="btn-sm" onclick="event.stopPropagation();showStatsModal(\''+b.branch_id+'\')"><span data-zh>统计</span><span data-en>Stats</span></button>';
-    if(bs==='PAUSED'){h+='<button class="btn-sm btn-info" onclick="event.stopPropagation();resumeBranch(\''+b.branch_id+'\')"><span data-zh>恢复</span><span data-en>Resume</span></button>'}else{h+='<button class="btn-sm btn-warn" onclick="event.stopPropagation();pauseBranch(\''+b.branch_id+'\')"><span data-zh>暂停</span><span data-en>Pause</span></button>'}
-    h+='<button class="btn-sm btn-danger" onclick="event.stopPropagation();showAbandonModal(\''+b.branch_id+'\')"><span data-zh>废弃</span><span data-en>Abandon</span></button>';
+    h+=transitionButtons(b.branch_id,bs);
     h+='</div></div>';
     var kids=children.filter(function(c){return c.parent_branch_id===b.branch_id});
     for(var i=0;i<kids.length;i++)renderNode(kids[i],depth+1);
@@ -147,7 +155,6 @@ function renderTable(branches){
     var b=pageItems[i];
     var bs=b.branch_status||b.status||'UNKNOWN';
     var bt=b.branch_type||b.type||'UNKNOWN';
-    var pauseResumeBtn=bs==='PAUSED'?'<button class="btn-sm btn-info" onclick="event.stopPropagation();resumeBranch(\''+b.branch_id+'\')"><span data-zh>恢复</span><span data-en>Resume</span></button>':'<button class="btn-sm btn-warn" onclick="event.stopPropagation();pauseBranch(\''+b.branch_id+'\')"><span data-zh>暂停</span><span data-en>Pause</span></button>';
     h+='<tr class="branch-record-row" data-row-index="'+i+'" onclick="toggleDetail('+i+')" style="cursor:pointer">';
     h+='<td style="border-bottom:none;padding-bottom:2px"><div style="display:flex;align-items:center;gap:8px">'+escapeHtml(b.branch_name||'')+' <span style="font-size:.78rem;color:var(--cx-text-secondary);font-family:monospace">'+escapeHtml(String(b.branch_id||'').substring(0,16))+'</span></div></td>';
     h+='<td style="border-bottom:none;padding-bottom:2px">'+typeBadge(bt)+'</td>';
@@ -162,8 +169,7 @@ function renderTable(branches){
     h+='<span style="font-size:.78rem;color:var(--cx-text-secondary);margin-right:4px"><span data-zh>操作：</span><span data-en>Actions: </span></span>';
     h+='<button class="btn-sm btn-info" onclick="event.stopPropagation();showChainModal(\''+b.branch_id+'\')"><span data-zh>链</span><span data-en>Chain</span></button>';
     h+='<button class="btn-sm" onclick="event.stopPropagation();showStatsModal(\''+b.branch_id+'\')"><span data-zh>统计</span><span data-en>Stats</span></button>';
-    h+=pauseResumeBtn;
-    h+='<button class="btn-sm btn-danger" onclick="event.stopPropagation();showAbandonModal(\''+b.branch_id+'\')"><span data-zh>废弃</span><span data-en>Abandon</span></button>';
+    h+=transitionButtons(b.branch_id,bs);
     h+='<button class="btn-sm btn-purple" onclick="event.stopPropagation();showLessonModal(\''+b.branch_id+'\')"><span data-zh>教训</span><span data-en>Lesson</span></button>';
     h+='<button class="btn-sm" onclick="event.stopPropagation();showMergeModal(\''+b.branch_id+'\')"><span data-zh>合并</span><span data-en>Merge</span></button>';
     h+='</div></td></tr>';
@@ -218,8 +224,7 @@ window.addEventListener('chuanxu-language-change',function(){renderTable(filtere
   h+='<div class="detail-actions">';
   h+='<button class="btn-sm btn-info" onclick="showChainModal(\''+b.branch_id+'\')"><span data-zh>查看链</span><span data-en>View Chain</span></button>';
   h+='<button class="btn-sm" onclick="showStatsModal(\''+b.branch_id+'\')"><span data-zh>统计</span><span data-en>Stats</span></button>';
-  if(bs==='PAUSED'){h+='<button class="btn-sm btn-info" onclick="resumeBranch(\''+b.branch_id+'\')"><span data-zh>恢复</span><span data-en>Resume</span></button>'}else{h+='<button class="btn-sm btn-warn" onclick="pauseBranch(\''+b.branch_id+'\')"><span data-zh>暂停</span><span data-en>Pause</span></button>'}
-  h+='<button class="btn-sm btn-danger" onclick="showAbandonModal(\''+b.branch_id+'\')"><span data-zh>废弃</span><span data-en>Abandon</span></button>';
+  h+=transitionButtons(b.branch_id,bs);
   h+='<button class="btn-sm btn-purple" onclick="showLessonModal(\''+b.branch_id+'\')"><span data-zh>标记教训</span><span data-en>Mark as Lesson</span></button>';
   h+='<button class="btn-sm btn-info" onclick="showMergeModal(\''+b.branch_id+'\')"><span data-zh>合并</span><span data-en>Merge</span></button>';
   h+='</div>';
@@ -290,7 +295,7 @@ function showForkModal(){
 async function submitFork(){
   var data={workspace_id:document.getElementById('fkWorkspaceId').value,fork_context_id:document.getElementById('fkContextId').value,branch_name:document.getElementById('fkBranchName').value,branch_type:document.getElementById('fkBranchType').value,agent_id:document.getElementById('fkAgentId').value,source_agent_id:document.getElementById('fkSourceAgentId').value,purpose:document.getElementById('fkPurpose').value};
   if(!data.branch_name){alert('Branch name is required');return}
-  try{var r=await fetch('/api/branch/fork',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Fork failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/branch/fork',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Fork failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
 }
 
 function showMergeModal(sourceId){
@@ -308,7 +313,7 @@ function showMergeModal(sourceId){
 
 async function submitMerge(){
   var data={source_branch_id:document.getElementById('mgSourceId').value,target_branch_id:document.getElementById('mgTargetId').value,merge_type:document.getElementById('mgMergeType').value,conflict_resolutions:document.getElementById('mgConflicts').value};
-  try{var r=await fetch('/api/branch/merge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Merge failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/branch/merge',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Merge failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
 }
 
 async function showChainModal(branchId){
@@ -320,12 +325,14 @@ async function showChainModal(branchId){
   document.getElementById('modalContainer').innerHTML=h;
   try{
     var r=await fetch('/api/branch/'+branchId+'/chain');var d=await r.json();
-    var chain=d.chain||[];
+    if(!r.ok)throw new Error(d.error||d.detail||String(r.status));
+    var chain=d.chain;
+    if(!Array.isArray(chain))throw new Error('Invalid branch chain response');
     var ch='<div class="chain-timeline">';
     for(var i=0;i<chain.length;i++){
       ch+='<div class="chain-node">';
       ch+='<div class="node-id">'+escapeHtml(chain[i].context_id||chain[i].branch_id||'')+'</div>';
-      ch+='<div class="node-type">'+typeBadge(chain[i].branch_type)+' '+statusBadge(chain[i].status)+'</div>';
+      ch+='<div class="node-type">'+typeBadge(chain[i].context_type)+'</div>';
       ch+='</div>';
     }
     ch+='</div>';
@@ -342,6 +349,7 @@ async function showStatsModal(branchId){
   document.getElementById('modalContainer').innerHTML=h;
   try{
     var r=await fetch('/api/branch/'+branchId+'/stats');var d=await r.json();
+    if(!r.ok)throw new Error(d.error||d.detail||String(r.status));
     var s='<div class="stats-grid">';
     s+='<div class="stat-card"><div class="stat-value">'+escapeHtml(String(d.context_count||0))+'</div><div class="stat-label"><span data-zh>上下文数</span><span data-en>Contexts</span></div></div>';
     s+='<div class="stat-card"><div class="stat-value">'+escapeHtml(String(d.session_count||0))+'</div><div class="stat-label"><span data-zh>会话数</span><span data-en>Sessions</span></div></div>';
@@ -367,7 +375,7 @@ function showLessonModal(branchId){
 
 async function submitLesson(branchId){
   var data={context_id:document.getElementById('lsContextId').value,lesson_type:document.getElementById('lsLessonType').value,lesson_summary:document.getElementById('lsSummary').value,lesson_detail:document.getElementById('lsDetail').value,agent_id:document.getElementById('lsAgentId').value};
-  try{var r=await fetch('/api/branch/'+branchId+'/lesson',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/branch/'+branchId+'/lesson',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
 }
 
 function showAbandonModal(branchId){
@@ -383,15 +391,15 @@ function showAbandonModal(branchId){
 
 async function submitAbandon(branchId){
   var data={reason:document.getElementById('abReason').value};
-  try{var r=await fetch('/api/branch/'+branchId+'/abandon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Abandon failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/branch/'+branchId+'/abandon',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Abandon failed');return}closeModal();loadBranches();}catch(e){alert('Error: '+e.message)}
 }
 
 async function pauseBranch(branchId){
-  try{var r=await fetch('/api/branch/'+branchId+'/pause',{method:'POST'});var d=await r.json();if(!r.ok){alert(d.error||'Pause failed');return}loadBranches();}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/branch/'+branchId+'/pause',{method:'POST'});var d=await r.json();if(!r.ok){alert(d.error||'Pause failed');return}loadBranches();}catch(e){alert('Error: '+e.message)}
 }
 
 async function resumeBranch(branchId){
-  try{var r=await fetch('/api/branch/'+branchId+'/resume',{method:'POST'});var d=await r.json();if(!r.ok){alert(d.error||'Resume failed');return}loadBranches();}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/branch/'+branchId+'/resume',{method:'POST'});var d=await r.json();if(!r.ok){alert(d.error||'Resume failed');return}loadBranches();}catch(e){alert('Error: '+e.message)}
 }
 
 (function(){var s=localStorage.getItem('lang');if(s)document.documentElement.setAttribute('data-lang',s)})();

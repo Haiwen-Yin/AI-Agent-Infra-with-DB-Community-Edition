@@ -255,6 +255,14 @@ def test_bulk_projection_context_equals_exact_serial_reads_and_denies_either_rea
     # The first reader's successful original must not authorize the other.
     assert bulk(('agent','owner'))=={native:None}
     assert bulk(('owner',))=={native:serial}
+    db.execute("UPDATE CX_DOMAIN_MEMBERS SET STATUS='REVOKED' WHERE PRINCIPAL_ID='agent'")
+    db.commit()
+    monkeypatch.setattr(promotions, '_original_payload',
+                        lambda *_: pytest.fail("A reader without membership reached the candidate body"))
+    assert bulk(('owner','agent')) == {native: None}
+    db.execute("UPDATE CX_SECURITY_DOMAINS SET STATUS='INACTIVE' WHERE SECURITY_DOMAIN_ID='domain'")
+    db.commit()
+    assert bulk(('owner',)) == {native: None}
 
 
 def test_bulk_projection_rejects_retirement_during_source_body_loading(store,monkeypatch):

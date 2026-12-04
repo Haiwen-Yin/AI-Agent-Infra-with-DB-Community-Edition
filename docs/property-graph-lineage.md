@@ -2,6 +2,8 @@
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
+Enrolled Agents can query `GET /api/gateway/lineage/TASK/{object_id}?depth=2&limit=40` with their Gateway bearer. Request both `tasks.read` and `graphs.read`. The task must belong to the Agent and resolve to its instance domain. The response includes only independently readable evidence with a verifiable domain or task binding. Depth ranges from 1 to 3 and the node budget from 2 to 80.
+
 In Dashboard, open a Task or a Context Branch and select a node in its relationship graph. The **Object lineage** view under Graphs also accepts a record ID. A task created from a Channel message, workspace context, Memory version, Knowledge revision or synced Source retains the exact source reference and digest. The graph follows the stored source and execution links, subject to the current reader's permissions. The timeline shows the times recorded by the owning services.
 
 A reviewer who can read a Task can follow its exact registered DB4A2A link to inspect bounded dispatch audit metadata, including sender, receiver, context reference, snapshot digest, expected version, branch policy, transport, and dispatch status. The projection contains references and audit metadata only. It does not expose context contents or replace the receiver Agent's independent access permissions. Direct lookup by dispatch ID remains limited to dispatch participants, and Task authority is rechecked during traversal.

@@ -810,7 +810,8 @@ def _existing_completion_result_tx(tx, attempt: Dict[str, Any], request_digest: 
 def claim_ready(worker_id: str, runtime: str, capabilities: Optional[List[str]] = None,
                 lease_seconds: int = 120, agent_id: Optional[str] = None,
                 node_id: Optional[str] = None, node_key: Optional[str] = None,
-                scheduler_id: Optional[str] = None, scheduler_lease: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+                scheduler_id: Optional[str] = None, scheduler_lease: Optional[Dict[str, Any]] = None,
+                *, run_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     graph_assurance.checkpoint("before_claim")
     if scheduler_lease:
         if not scheduler_id or not graph_scheduler.verify_scheduler_lease(
@@ -835,6 +836,9 @@ def claim_ready(worker_id: str, runtime: str, capabilities: Optional[List[str]] 
             "r.STATUS = 'RUNNING'",
         ]
         ready_params: Dict[str, Any] = {}
+        if run_id is not None:
+            ready_conditions.append("rn.RUN_ID = :run_id")
+            ready_params["run_id"] = str(run_id)
         if node_key:
             ready_conditions.append("rn.NODE_KEY = :node_key")
             ready_params["node_key"] = str(node_key)

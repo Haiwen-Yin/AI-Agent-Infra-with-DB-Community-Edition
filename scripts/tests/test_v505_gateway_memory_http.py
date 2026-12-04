@@ -36,12 +36,27 @@ def test_business_scope_denial_precedes_instance_creation(web, monkeypatch):
 
 
 def test_knowledge_envelope_and_missing_read(web, monkeypatch):
+    calls = []
+    monkeypatch.setattr(web.identity_api, '_require', lambda actor, action: calls.append((actor, action)))
     monkeypatch.setattr(web.knowledge_api, 'get_knowledge', lambda *args, **kwargs: {'title':'Retained fact'})
     assert web.gateway_knowledge_get('123',None) == {'knowledge':{'title':'Retained fact'}}
     monkeypatch.setattr(web.knowledge_api, 'get_knowledge', lambda *args, **kwargs: None)
     with pytest.raises(HTTPException) as exc:
         web.gateway_knowledge_get('missing',None)
     assert exc.value.status_code == 404
+    assert calls == [('test-agent', 'knowledge.read')] * 2
+
+
+def test_revoked_knowledge_read_precedes_lookup(web, monkeypatch):
+    def deny(actor, action):
+        assert (actor, action) == ('test-agent', 'knowledge.read')
+        raise PermissionError(action)
+
+    monkeypatch.setattr(web.identity_api, '_require', deny)
+    monkeypatch.setattr(web.knowledge_api, 'get_knowledge', lambda *args, **kwargs: pytest.fail('unexpected lookup'))
+    with pytest.raises(HTTPException) as exc:
+        web.gateway_knowledge_get('123', None)
+    assert exc.value.status_code == 403
 
 
 def test_handled_service_failure_logs_only_safe_correlation(web, caplog):

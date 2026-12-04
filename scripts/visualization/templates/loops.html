@@ -6,6 +6,7 @@
 <title>Chuanxu v5.0.6 - Loops</title>
 <link rel="stylesheet" href="/static/pages/loops.css">
 <script src="/static/chuanxu-prepaint.js"></script>
+<script src="/static/dashboard-request.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
@@ -300,22 +301,22 @@ async function startRun(loopId){
   if(!loopId){alert('No loop selected');return}
   var domain=prompt('Security Domain ID (leave blank only when the Agent has one authorized domain):','');if(domain===null)return;
   var data={loop_id:loopId};if(domain.trim())data.processing_domain_id=domain.trim();
-  try{var r=await fetch('/api/loops/runs/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Start failed');return}selectLoop(loopId)}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/loops/runs/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Start failed');return}selectLoop(loopId)}catch(e){alert('Error: '+e.message)}
 }
 async function pauseRun(runId){
-  try{var r=await fetch('/api/loops/runs/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});var d=await r.json();if(!r.ok){alert(d.error||'Pause failed');return}if(selectedLoopId){await loadRuns(selectedLoopId)}}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/loops/runs/pause',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});var d=await r.json();if(!r.ok){alert(d.error||'Pause failed');return}if(selectedLoopId){await loadRuns(selectedLoopId)}}catch(e){alert('Error: '+e.message)}
 }
 async function resumeRun(runId){
-  try{var r=await fetch('/api/loops/runs/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});var d=await r.json();if(!r.ok){alert(d.error||'Resume failed');return}if(selectedLoopId){await loadRuns(selectedLoopId)}}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/loops/runs/resume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});var d=await r.json();if(!r.ok){alert(d.error||'Resume failed');return}if(selectedLoopId){await loadRuns(selectedLoopId)}}catch(e){alert('Error: '+e.message)}
 }
 async function stopRun(runId){
   if(!confirm('Stop this run?'))return;
-  try{var r=await fetch('/api/loops/runs/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});var d=await r.json();if(!r.ok){alert(d.error||'Stop failed');return}if(selectedLoopId){await loadRuns(selectedLoopId)}}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/loops/runs/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_id:runId})});var d=await r.json();if(!r.ok){alert(d.error||'Stop failed');return}if(selectedLoopId){await loadRuns(selectedLoopId)}}catch(e){alert('Error: '+e.message)}
 }
 
 async function deleteLoop(loopId){
   if(!confirm('Delete this loop? This cannot be undone.'))return;
-  try{var r=await fetch('/api/loops/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({loop_id:loopId})});var d=await r.json();if(!r.ok){alert(d.error||'Delete failed');return}selectedLoopId=null;document.getElementById('detailContent').style.display='none';document.getElementById('detailEmpty').style.display='block';loadLoops()}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/loops/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({loop_id:loopId})});var d=await r.json();if(!r.ok){alert(d.error||'Delete failed');return}selectedLoopId=null;document.getElementById('detailContent').style.display='none';document.getElementById('detailEmpty').style.display='block';loadLoops()}catch(e){alert('Error: '+e.message)}
 }
 
 async function loadModalDropdowns(){
@@ -335,7 +336,7 @@ async function createLoopFromSpec(){
   var sel=document.getElementById('clSpecId');if(!sel||!sel.value){alert('Select a spec first');return}
   var data={spec_id:sel.value};
   var cg=document.getElementById('clCollabGroup');if(cg&&cg.value)data.collab_group_id=cg.value;
-  try{var r=await fetch('/api/loops/from-spec',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Create from spec failed');return}closeModal();loadLoops();if(d.loop_id)selectLoop(d.loop_id)}catch(e){alert('Error: '+e.message)}
+  try{var r=await dashboardRequest('/api/loops/from-spec',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});var d=await r.json();if(!r.ok){alert(d.error||'Create from spec failed');return}closeModal();loadLoops();if(d.loop_id)selectLoop(d.loop_id)}catch(e){alert('Error: '+e.message)}
 }
 
 async function loadChildLoops(loopId){

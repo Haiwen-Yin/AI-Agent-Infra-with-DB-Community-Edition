@@ -1,6 +1,7 @@
 """Graph previews stay bounded and do not disclose adjacent hidden IDs."""
 import ast
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -38,6 +39,23 @@ def test_requested_window_reaches_authorized_search_and_is_not_a_total(name):
     assert result['window']['returned'] == 1
     assert result['window']['limit'] == 20
     assert result['window']['complete'] is False
+
+
+def test_memory_authorization_cache_covers_only_the_projection_read(monkeypatch):
+    scope, calls, _ = graph_scope()
+    events = []
+
+    class Cache:
+        def __enter__(self):
+            events.append('enter')
+
+        def __exit__(self, *_args):
+            events.append('exit')
+
+    monkeypatch.setitem(sys.modules, 'lib.identity_api', SimpleNamespace(cached_authorization=Cache))
+    scope['_memory_to_vis']('reader', limit=20)
+    assert events == ['enter', 'exit']
+    assert calls == [dict(limit=20, principal_id='reader')]
 
 
 @pytest.mark.parametrize('value', ['garbage', '0', '-1', '1001', []])

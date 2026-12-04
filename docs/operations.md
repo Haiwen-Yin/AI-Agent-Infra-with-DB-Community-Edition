@@ -116,7 +116,7 @@ Single-backend packages use their sole `scripts/deploy/baseline_v*.json`;
 unified packages use the selected manifest under `scripts/deploy/<database>/`.
 Historical template filenames do not define the deployment terminal.
 
-For v5.0.6, Oracle and PostgreSQL end at migration 124 and YashanDB at 123. Verify the full
+For v5.0.6, the deployment chain ends at migration 127. Verify the full
 backend-selected chain, including PostgreSQL 120 before 119, 121's own-context
 read/denial checks, 122's department visibility structures and 123's lineage
 objects. Upgrade from v5.0.5 or update an existing v5.0.6 installation using

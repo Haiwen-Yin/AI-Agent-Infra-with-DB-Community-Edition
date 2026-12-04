@@ -615,7 +615,7 @@ def _drain_control_nodes(run_id: str, actor_id: str, worker_id: str) -> None:
     for control_key in ("start", "end"):
         for _ in range(2):
             task = graph_runtime.claim_ready(
-                worker_id, "compatibility", [], 120, actor_id, None, node_key=control_key
+                worker_id, "compatibility", [], 120, actor_id, None, node_key=control_key, run_id=run_id
             )
             if not task:
                 break
@@ -673,7 +673,8 @@ def _complete_compat_node(kind: str, legacy_id: str, node_key: str, actor_id: st
     if not run or str(run.get("status") or "").upper() in {"SUCCEEDED", "FAILED", "CANCELLED", "REVIEW_REQUIRED"}:
         return False
     worker_id = _compat_worker_id(kind, legacy_id)
-    task = graph_runtime.claim_ready(worker_id, "compatibility", [], 120, actor_id, None, node_key=node_key)
+    task = graph_runtime.claim_ready(worker_id, "compatibility", [], 120, actor_id, None,
+                                     node_key=node_key, run_id=str(binding["graph_run_id"]))
     if not task:
         return False
     if failed:

@@ -15,7 +15,8 @@ import json
 import secrets
 import struct
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, Iterable, List, Optional
 
 from . import connection, governed_contracts, identity_api
@@ -437,6 +438,26 @@ def revoke_session_for_principal(actor_principal_id: str, target_principal_id: s
     return bool(changed)
 
 
+def _delegation_deadline(value):
+    """Resolve the validity instant, database clock and local display timestamp."""
+    if value is None or value == "":
+        return None, None, None
+    try:
+        parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise LifecycleError("delegation deadline is invalid") from exc
+    if _dialect() in {"pg", "postgresql"}:
+        sql = "SELECT current_setting('TimeZone') AS session_zone, CURRENT_TIMESTAMP AT TIME ZONE 'UTC' AS utc_now"
+    else:
+        sql = "SELECT SESSIONTIMEZONE AS session_zone, SYS_EXTRACT_UTC(CURRENT_TIMESTAMP) AS utc_now FROM DUAL"
+    clock = connection.execute_query_one(sql)
+    zone = clock["session_zone"]
+    tz = (datetime.fromisoformat("2000-01-01T00:00:00" + zone).tzinfo
+          if zone.startswith(("+", "-")) else ZoneInfo(zone))
+    local = parsed.replace(tzinfo=tz) if parsed.tzinfo is None else parsed.astimezone(tz)
+    return local, clock["utc_now"].replace(tzinfo=timezone.utc), local.replace(tzinfo=None)
+
+
 def create_delegation(actor_principal_id: str, grantee_id: str, permissions: List[str], data_scope: str, reason: str, valid_until: Any = None) -> Dict[str, Any]:
     _require(actor_principal_id, "users.delegations.manage")
     if actor_principal_id == grantee_id:
@@ -460,11 +481,19 @@ def create_delegation(actor_principal_id: str, grantee_id: str, permissions: Lis
                 pass
         fallback = identity_api.ROLE_FALLBACKS.get(str(role).upper(), {})
         grantor_permissions.update(fallback.get("permissions", set()))
-    decision = governed_contracts.delegation_decision(actor_principal_id, grantee_id, permissions, data_scope, grantor_permissions=grantor_permissions, reason=reason, valid_until=valid_until, target_scope="ORG_SUBTREE")
+    deadline, now, stored_deadline = _delegation_deadline(valid_until)
+    decision = governed_contracts.delegation_decision(actor_principal_id, grantee_id, permissions, data_scope, grantor_permissions=grantor_permissions, reason=reason, valid_until=deadline, now=now, target_scope="ORG_SUBTREE")
     if not decision.allowed:
         raise LifecycleError(decision.message)
     delegation_id = _id("DEL")
-    connection.execute("INSERT INTO CX_DELEGATIONS(DELEGATION_ID, GRANTOR_PRINCIPAL_ID, GRANTEE_PRINCIPAL_ID, PERMISSIONS_JSON, DATA_SCOPE, VALID_UNTIL, REASON, STATUS) VALUES (:delegation_id, :grantor, :grantee, :permissions, :data_scope, :valid_until, :reason, 'ACTIVE')", {"delegation_id": delegation_id, "grantor": actor_principal_id, "grantee": grantee_id, "permissions": _json(permissions), "data_scope": data_scope.upper(), "valid_until": identity_api._timestamp(valid_until) if valid_until else None, "reason": reason[:2000]})
+    connection.execute(
+        "INSERT INTO CX_DELEGATIONS(DELEGATION_ID,GRANTOR_PRINCIPAL_ID,GRANTEE_PRINCIPAL_ID,"
+        "PERMISSIONS_JSON,DATA_SCOPE,VALID_UNTIL,VALID_UNTIL_UTC,REASON,STATUS) "
+        "VALUES (:id,:grantor,:grantee,:permissions,:scope,:local_end,:utc_end,:reason,'ACTIVE')",
+        dict(id=delegation_id, grantor=actor_principal_id, grantee=grantee_id,
+             permissions=_json(permissions), scope=data_scope.upper(), local_end=stored_deadline,
+             utc_end=deadline.astimezone(timezone.utc).replace(tzinfo=None) if deadline else None,
+             reason=reason[:2000]))
     connection.execute("UPDATE CX_PRINCIPALS SET PERMISSION_VERSION = PERMISSION_VERSION + 1, UPDATED_AT = CURRENT_TIMESTAMP WHERE PRINCIPAL_ID = :principal_id", {"principal_id": grantee_id})
     _audit(actor_principal_id, "DELEGATION_CREATE", "DELEGATION", delegation_id, "ALLOW", reason)
     return {"delegation_id": delegation_id, "grantor_principal_id": actor_principal_id, "grantee_principal_id": grantee_id, "permissions": permissions, "data_scope": data_scope.upper(), "status": "ACTIVE"}

@@ -3,7 +3,7 @@
   "database": "oracle",
   "fresh_install": true,
   "deployment": "bootstrap-deployment-agent",
-  "required_terminal_migration": "124_v5_0_6_context_read_grants.sql",
+  "required_terminal_migration": "127_v5_0_6_legacy_session_checkpoints.sql",
   "historical_chain": "retained-for-audit",
   "withdrawn_upgrade_sources": [
     "4.4.8"

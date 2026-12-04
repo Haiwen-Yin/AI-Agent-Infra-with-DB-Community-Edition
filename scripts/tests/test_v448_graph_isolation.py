@@ -1,4 +1,39 @@
 from pathlib import Path
+import re
+
+
+def test_reachable_excludes_start_when_pg_returns_numeric_ids(monkeypatch):
+    from lib import graph_api
+
+    cycle = {"1": 2, "2": 1}
+    monkeypatch.setattr(graph_api, "_relational_neighbors",
+                        lambda current, *args, **kwargs: [{"neighbor_id": cycle[str(current)]}])
+    assert graph_api.get_reachable("1", max_hops=3) == [{"neighbor_id": 2}]
+
+
+def test_scoped_graph_reads_supply_only_referenced_binds(monkeypatch):
+    from lib import graph_api, identity_api
+
+    monkeypatch.setattr(identity_api, "effective_access", lambda *_: {"decision": "DENY"})
+    monkeypatch.setattr(identity_api, "_agent_visibility_clause", lambda actor: "p.PRINCIPAL_ID=:principal_id")
+    reads = []
+
+    def check(sql, params):
+        assert set(re.findall(r":([a-z_]+)", sql)) == set(params)
+        assert params["principal_id"] == "scoped-reader"
+        reads.append(sql)
+
+    def query(sql, params):
+        check(sql, params)
+        return []
+
+    monkeypatch.setattr(graph_api, "execute_query", query)
+    monkeypatch.setattr(graph_api, "execute_query_one", check)
+    assert graph_api.get_entity_context("123", principal_id="scoped-reader") is None
+    assert "entity.VISIBILITY" in reads[0]
+    assert graph_api.get_neighbors("123", principal_id="scoped-reader") == []
+    assert len(reads) == 3
+    assert all("origin.VISIBILITY" in sql for sql in reads[1:])
 
 
 def test_graph_neighbors_and_paths_inherit_caller_authorization():

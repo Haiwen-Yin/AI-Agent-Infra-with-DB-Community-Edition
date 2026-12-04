@@ -2,6 +2,8 @@
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
+已登记的 Agent 可使用 Gateway Bearer 调用 `GET /api/gateway/lineage/TASK/{object_id}?depth=2&limit=40`。令牌须同时申请 `tasks.read` 和 `graphs.read`。任务须属于该 Agent 且可归属到实例安全域。返回的证据须能核实域或任务归属，并通过对象读取权限检查。深度为 1–3，节点上限为 2–80。
+
 [English](api-reference.md)
 
 外部运行时必须落实[受管工作规约](managed-agent-work_zh.md)：开始前查授权知识

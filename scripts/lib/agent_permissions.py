@@ -2,6 +2,7 @@
 from . import connection, identity_api
 
 CONTENT_ACTIONS = ("memory.read", "memory.write", "knowledge.read", "knowledge.write")
+TASK_GRAPH_SCOPES = frozenset({"tasks.read", "graphs.read"})
 ACTION_SCOPES = {**dict.fromkeys(CONTENT_ACTIONS, "OWNED"),
                  **dict.fromkeys(("workspaces.read", "workspaces.write", "agents.operate", "graphs.read", "tasks.read"), "ASSIGNED")}
 ACTIONS = tuple(ACTION_SCOPES)
@@ -105,6 +106,6 @@ def grant_enrollment_memory(tx, agent, owner):
 
 
 def require_business_scopes(agent, scopes):
-    for action in set(scopes) & set(CONTENT_ACTIONS):
+    for action in set(scopes) & (set(CONTENT_ACTIONS) | TASK_GRAPH_SCOPES):
         if identity_api.effective_access(agent, action)["decision"] != "ALLOW":
             raise PermissionError("Requested Agent business scope is not authorized")

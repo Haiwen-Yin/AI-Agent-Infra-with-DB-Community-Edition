@@ -23,17 +23,36 @@ def original_source_contexts(actors,native_entity_ids,*,transaction=None):
     if len(keys)>500 or not 1<=len(actors)<=2 or any(not actor for actor in actors):
         raise ValueError('A bounded authenticated projection read is required')
     params={f'projection_id{i}':key for i,key in enumerate(keys)}
+    key_list = ','.join(':' + name for name in params)
+    memberships = []
+    for index, actor in enumerate(actors):
+        bind = f'projection_reader{index}'
+        params[bind] = actor
+        memberships.append(
+            'EXISTS (SELECT 1 FROM CX_DOMAIN_MEMBERS m JOIN CX_SECURITY_DOMAINS d '
+            "ON d.SECURITY_DOMAIN_ID=m.SECURITY_DOMAIN_ID AND d.STATUS='ACTIVE' "
+            'WHERE m.SECURITY_DOMAIN_ID=a.SECURITY_DOMAIN_ID '
+            f"AND m.PRINCIPAL_ID=:{bind} AND m.STATUS='ACTIVE' "
+            'AND (m.VALID_UNTIL IS NULL OR m.VALID_UNTIL>CURRENT_TIMESTAMP))')
     query=transaction.query if transaction is not None else connection.execute_query
-    rows=query('SELECT r.NATIVE_ENTITY_ID FROM CX_CONTINUITY_ARTIFACT_REVS r '
+    rows=query('SELECT r.NATIVE_ENTITY_ID,CASE WHEN ' + ' AND '.join(memberships) +
+        ' THEN 1 ELSE 0 END AS MEMBERS_PRESENT FROM CX_CONTINUITY_ARTIFACT_REVS r '
         "JOIN CX_CONTINUITY_ARTIFACTS a ON a.ARTIFACT_ID=r.ARTIFACT_ID WHERE a.FAMILY='KNOWLEDGE' "
-        'AND r.NATIVE_ENTITY_ID IN ('+','.join(':'+name for name in params)+')',params)
+        'AND r.NATIVE_ENTITY_ID IN ('+key_list+')',params)
     if not rows:return {}
     def read(tx):
         from .agent_source_sync import resolve_source_batch
         contexts={}
         groups={}
         for row in rows:
-            key=str(next(value for name,value in row.items() if name.lower()=='native_entity_id'))
+            row = {name.lower(): value for name, value in row.items()}
+            key = str(row['native_entity_id'])
+            # Preserve a denied derived ID so callers cannot treat it as a
+            # manual row with no lineage. Positive reads still recheck all
+            # domain, principal and original-source authority below.
+            if not int(row['members_present']):
+                contexts[key] = None
+                continue
             try:
                 projection=_original_projection(tx,key)
                 if projection is None:

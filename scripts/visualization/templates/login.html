@@ -92,6 +92,7 @@ async function handleLogin(e) {
     });
     const data = await res.json();
     if (res.ok && data.success) {
+      if (data.csrf_token) localStorage.setItem('cxDashboardCsrf', data.csrf_token);
       if (data.token) {
         document.cookie = 'session=' + encodeURIComponent(data.token) + '; path=/; SameSite=Strict';
       }

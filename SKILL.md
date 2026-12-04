@@ -108,7 +108,7 @@ the application does not create it or repair grants. A missing or incompatible
 view blocks preflight; PostgreSQL does not use it. Follow
 [native identity prerequisites](docs/native-identity.md) before proceeding.
 
-For v5.0.6, verify Oracle and PostgreSQL through migration 124 and YashanDB through 123.
+For v5.0.6, verify the complete migration chain through 127.
 On PostgreSQL, apply 120 before 119 and verify 121's own-context reads, 122's
 department visibility rules and 123's context/task lineage objects. Oracle and
 YashanDB use 119 followed by 122 and 123. Oracle then applies 124. See [migration](docs/migration.md)

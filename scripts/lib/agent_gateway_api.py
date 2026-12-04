@@ -546,7 +546,9 @@ def list_channel_events(principal_id: str, channel_id: str = "", limit: int = 10
         query += " AND msg.CHANNEL_ID = :channel_id"
         params["channel_id"] = channel_id
     if before:
-        query += " AND msg.MESSAGE_ID < :before"
+        query += (" AND EXISTS (SELECT 1 FROM CX_CHANNEL_MESSAGES anchor WHERE anchor.MESSAGE_ID=:before "
+                  "AND (msg.CREATED_AT < anchor.CREATED_AT OR "
+                  "(msg.CREATED_AT = anchor.CREATED_AT AND msg.MESSAGE_ID < anchor.MESSAGE_ID)))")
         params["before"] = before
     query += " ORDER BY msg.CREATED_AT DESC, msg.MESSAGE_ID DESC " + suffix
     from . import business_channel_runtime

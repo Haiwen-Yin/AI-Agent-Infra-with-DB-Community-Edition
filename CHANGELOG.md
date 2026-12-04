@@ -1,6 +1,10 @@
 # Changelog
 
-## v5.0.6 - 2026-12-02
+## v5.0.6 - 2026-12-04
+
+- Reuse identity permission decisions within each Memory graph read while rechecking current Memory, source and security-domain authority.
+- Scope knowledge-relationship reads to both endpoints and both readers on YashanDB. See the release notes for the shared-pool configuration used in upgrade validation.
+- Correct branch history defaults, repeated resume, saved experience and provenance. Restore legacy Dashboard form submission, pageable Agent activity and Enterprise profile assignment. Fix PostgreSQL task dispatch projection and traversal of cyclic entity relationships.
 
 权限管理员可在智能体业务权限中设置或重置 `ASSIGNED` 范围的 `workspaces.read`、`workspaces.write`、`agents.operate` 和 `graphs.read`。DB4A2A 拒绝无效引用或分支请求时返回 HTTP 400。
 Permission administrators can grant or reset assigned workspace read, workspace write, agent operation and Graph read permissions. Invalid DB4A2A references and branch requests return HTTP 400.

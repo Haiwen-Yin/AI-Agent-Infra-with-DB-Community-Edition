@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from . import (
-    context_merge, effective_capabilities, governed_model_turns, identity_api,
+    connection, context_merge, effective_capabilities, governed_model_turns, identity_api,
     model_usage_api, processing_recovery, task_origins,
 )
 
@@ -19,7 +19,7 @@ class Evidence:
 
 
 EVIDENCE = {
-    "STEP": Evidence("TASK_STEPS", "STEP_ID", "PLAN_ID,DESCRIPTION,STATUS,CREATED_AT", "description", native_key=True),
+    "STEP": Evidence("TASK_STEPS", "STEP_ID", "PLAN_ID,DESCRIPTION,STATUS", "description", native_key=True),
     "TOOL_CALL": Evidence("TASK_TOOL_CALLS", "CALL_ID", "PLAN_ID,STEP_ID,TOOL_NAME,STATUS,DURATION_MS,CREATED_AT",
                           "tool_name", native_key=True),
     "CONTINUITY": Evidence("CX_TASK_CONTINUITY_LINKS", "CONTINUITY_ID",
@@ -64,8 +64,11 @@ EVIDENCE = {
 def _get(tx, kind, identifier):
     schema = EVIDENCE[kind]
     key = context_merge.native_id(identifier) if schema.native_key else identifier
+    fields = schema.fields
+    if kind == "STEP" and connection.DATABASE_DIALECT in {"postgresql", "pg"}:
+        fields += ",CREATED_AT"
     row = tx.query_one(
-        f"SELECT {schema.key}, {schema.fields} FROM {schema.table} WHERE {schema.key}=:id",
+        f"SELECT {schema.key}, {fields} FROM {schema.table} WHERE {schema.key}=:id",
         {"id": key},
     )
     if not row:
@@ -158,14 +161,23 @@ def read(tx, actor, kind, identifier, *, read_task):
     }
 
 
+def relation_pages(tx, sql, params, page_size):
+    """Scan ordered candidates lazily so unreadable rows do not consume a node slot."""
+    offset = 0
+    while True:
+        rows = tx.query(sql + " OFFSET :off ROWS FETCH NEXT :lim ROWS ONLY",
+                        {**params, "off": offset, "lim": page_size})
+        yield from rows
+        if len(rows) < page_size:
+            return
+        offset += page_size
+
+
 def related_rows(tx, kind, field, value, limit):
     schema = EVIDENCE[kind]
-    return [
-        row[schema.key.lower()] for row in tx.query(
-            f"SELECT {schema.key} FROM {schema.table} WHERE {field}=:id "
-            f"ORDER BY {schema.key} FETCH FIRST :lim ROWS ONLY", {"id": value, "lim": limit},
-        )
-    ]
+    sql = f"SELECT {schema.key} FROM {schema.table} WHERE {field}=:id ORDER BY {schema.key}"
+    for row in relation_pages(tx, sql, {"id": value}, limit):
+        yield row[schema.key.lower()]
 
 
 def relations(tx, kind, key, row, limit):
@@ -216,9 +228,9 @@ def relations(tx, kind, key, row, limit):
         yield "AGENT", row["agent_id"], "CALLED_MODEL", True
         yield "MODEL_PROFILE", row["profile_id"], "USED_PROFILE", False
     elif kind == "MODEL_PROFILE":
-        agents = tx.query(
+        agents = relation_pages(tx,
             "SELECT AGENT_ID FROM CX_NATIVE_AGENTS WHERE LLM_PROFILE_ID=:id "
-            "ORDER BY AGENT_ID FETCH FIRST :lim ROWS ONLY", {"id": key, "lim": limit},
+            "ORDER BY AGENT_ID", {"id": key}, limit,
         )
         for agent in agents:
             yield "AGENT", agent["agent_id"], "CONFIGURED_PROFILE", True
@@ -237,9 +249,9 @@ def relations(tx, kind, key, row, limit):
             yield "CONTINUITY", stage["continuity_id"], "HAS_EXECUTION_LINK", False
             yield "MODEL_REQUEST", stage["model_request_id"], "CALLED_MODEL", False
     elif kind == "ACTION_CARD":
-        calls = tx.query(
-            "SELECT TURN_ID FROM CX_MODEL_TOOL_CALLS WHERE ACTION_ID=:id ORDER BY TURN_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "lim": limit},
+        calls = relation_pages(tx,
+            "SELECT TURN_ID FROM CX_MODEL_TOOL_CALLS WHERE ACTION_ID=:id ORDER BY TURN_ID",
+            {"id": key}, limit,
         )
         for call in calls:
             yield "MODEL_TOOL_TURN", call["turn_id"], "REQUIRES_DECISION", True

@@ -1,9 +1,11 @@
 import ast
 from pathlib import Path
+from typing import Any, Optional
 
 import pytest
 
-from shared.lib import workspace_api
+from lib import workspace_api
+from lib.package_layout import adapter_file, databases
 
 
 class Transaction:
@@ -107,13 +109,27 @@ def test_unbranched_context_keeps_existing_insert_entry_point(monkeypatch):
     assert calls[0][2] == "CONTEXT_ID"
 
 
-@pytest.mark.parametrize("adapter", ["pg", "oracle", "yashandb"])
-def test_session_checkpoint_keeps_its_branch_reference(adapter):
-    path = Path(__file__).resolve().parents[2] / "adapters" / adapter / "agent_api.py"
+@pytest.mark.parametrize("adapter", databases(Path(__file__).resolve().parents[2]))
+def test_session_checkpoint_returns_its_own_write(adapter, monkeypatch):
+    path = adapter_file(Path(__file__).resolve().parents[2], adapter, "agent_api.py")
     tree = ast.parse(path.read_text(encoding="utf-8"))
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
                     and node.name == "checkpoint_session")
-    source = ast.get_source_segment(path.read_text(encoding="utf-8"), function)
+    def query(sql, _params):
+        if "FROM AGENT_SESSION" in sql.upper():
+            assert "BRANCH_ID" in sql.upper()
+            return dict(workspace_id="W", agent_id="A", branch_id="B")
+        # A second writer has already committed a newer checkpoint.
+        return {"context_id": 99 if adapter == "pg" else "CTX_other"}
 
-    assert "BRANCH_ID" in source.upper()
-    assert "branch_id=row.get(\"branch_id\")" in source
+    def save(**kwargs):
+        assert kwargs == dict(workspace_id="W", agent_id="A", branch_id="B", session_id="S",
+                              context_type="CHECKPOINT", context_data={"stage": 1})
+        return "37" if adapter == "pg" else "CTX_own"
+
+    monkeypatch.setattr(workspace_api, "save_context", save)
+    scope = dict(__package__=workspace_api.__package__, Any=Any, Optional=Optional, execute_query_one=query)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), scope)
+    assert scope["checkpoint_session"]("S", {"stage": 1}) == (37 if adapter == "pg" else "CTX_own")
+    scope["execute_query_one"] = lambda *_: None
+    assert scope["checkpoint_session"]("missing", {}) is None

@@ -2021,6 +2021,13 @@ def _permission_match(permissions: Iterable[str], action: str) -> bool:
     return False
 
 
+def _delegation_validity_sql() -> str:
+    utc_now = ("(CURRENT_TIMESTAMP AT TIME ZONE 'UTC')" if _dialect() in {"pg", "postgresql"}
+               else "SYS_EXTRACT_UTC(CURRENT_TIMESTAMP)")
+    return (f"(VALID_UNTIL_UTC > {utc_now} OR (VALID_UNTIL_UTC IS NULL "
+            "AND (VALID_UNTIL IS NULL OR VALID_UNTIL > CURRENT_TIMESTAMP)))")
+
+
 def effective_access(
     principal_id: str,
     action: str,
@@ -2109,7 +2116,7 @@ def effective_access(
         delegations = _required_query(
             "SELECT DELEGATION_ID, GRANTOR_PRINCIPAL_ID, PERMISSIONS_JSON, DATA_SCOPE "
             "FROM CX_DELEGATIONS WHERE GRANTEE_PRINCIPAL_ID = :principal_id "
-            "AND STATUS = 'ACTIVE' AND (VALID_UNTIL IS NULL OR VALID_UNTIL > CURRENT_TIMESTAMP) "
+            f"AND STATUS = 'ACTIVE' AND {_delegation_validity_sql()} "
             "ORDER BY CREATED_AT DESC",
             {"principal_id": principal_id},
         )
@@ -2216,7 +2223,7 @@ def effective_access_many(principal_id: str, actions: Iterable[str]) -> Dict[str
     delegations = _rows(_required_query(
         "SELECT DELEGATION_ID, GRANTOR_PRINCIPAL_ID, PERMISSIONS_JSON, DATA_SCOPE "
         "FROM CX_DELEGATIONS WHERE GRANTEE_PRINCIPAL_ID = :principal_id AND STATUS = 'ACTIVE' "
-        "AND (VALID_UNTIL IS NULL OR VALID_UNTIL > CURRENT_TIMESTAMP) ORDER BY CREATED_AT DESC",
+        f"AND {_delegation_validity_sql()} ORDER BY CREATED_AT DESC",
         {"principal_id": principal_id},
     ))
 
@@ -2587,6 +2594,85 @@ def list_agents_cursor(principal_id: str, *, page_size: int = 20, cursor: str = 
     except Exception:
         pass
     return result
+
+
+def registry_activity_page(actor: str, *, page_size: int, cursor: str) -> Dict[str, Any]:
+    """Read the legacy registry and its activity under the requesting Dashboard identity."""
+    from . import context_merge, graph_api
+
+    _require(actor, "agents.read")
+    resource, sort = "agent_registry_activity", "agent_id:asc"
+    page = cursor_pagination.resolve(actor, resource, {}, sort, page_size, cursor)
+    page.update(principal_id=actor, resource_key=resource, sort_key=sort)
+    all_agents = effective_access(actor, "agents.read.all")["decision"] == "ALLOW"
+    visibility = "" if all_agents else _agent_visibility_clause(actor)
+
+    def visible(column):
+        if all_agents:
+            return "1=1"
+        return (f"EXISTS (SELECT 1 FROM CX_PRINCIPALS p WHERE p.PRINCIPAL_ID={column} "
+                f"AND p.PRINCIPAL_TYPE='AGENT' AND ({visibility}))")
+
+    def read(tx):
+        params = {"limit": page["page_size"] + 1}
+        where = visible("r.AGENT_ID")
+        if ":principal_id" in where:
+            params["principal_id"] = actor
+        after = page["position"].get("agent_id")
+        if after:
+            where += " AND r.AGENT_ID>:after"
+            params["after"] = after
+        rows = tx.query(
+            "SELECT r.AGENT_ID,r.AGENT_NAME,r.AGENT_TYPE,r.DESCRIPTION,r.STATUS,"
+            "r.LAST_SEEN_AT,r.CREATED_AT,r.UPDATED_AT FROM AGENT_REGISTRY r WHERE " + where +
+            " ORDER BY r.AGENT_ID FETCH FIRST :limit ROWS ONLY", params)
+        agents = rows[:page["page_size"]]
+        result = {"sessions": [], "collaborations": []}
+        if not agents:
+            return rows, result
+        ids = {f"a{i}": row["agent_id"] for i, row in enumerate(agents)}
+        members = ",".join(":" + key for key in ids)
+        if effective_access(actor, "workspaces.read")["decision"] == "ALLOW":
+            pg = connection.DATABASE_DIALECT in {"postgresql", "pg"}
+            active, started = ("TRUE", "CREATED_AT") if pg else ("'Y'", "START_TIME")
+            sessions = tx.query(
+                f"SELECT SESSION_ID,AGENT_ID,WORKSPACE_ID,BRANCH_ID,{started} AS START_TIME "
+                f"FROM AGENT_SESSION WHERE IS_ACTIVE={active} AND AGENT_ID IN ({members}) "
+                f"ORDER BY {started} DESC, SESSION_ID", ids)
+            manages_platform = effective_access(actor, "platform.manage")["decision"] == "ALLOW"
+            for session in sessions:
+                if not manages_platform:
+                    try:
+                        if session["workspace_id"] is None:
+                            continue
+                        context_merge.authorize_workspace(tx, actor, session["workspace_id"], operation="workspaces.read")
+                        context_merge.authorize_agent(tx, actor, session["agent_id"])
+                        if session["branch_id"] is not None:
+                            context_merge.authorize_branch(tx, actor, context_merge.branch_row(tx, session["branch_id"]))
+                    except PermissionError:
+                        continue
+                result["sessions"].append({key: session[key] for key in ("session_id", "agent_id", "workspace_id", "start_time")}
+                                          | {"is_active": True})
+        if effective_access(actor, "collab.read")["decision"] == "ALLOW":
+            target_scope = visible("c.TARGET_AGENT_ID")
+            entity = "NULL"
+            if effective_access(actor, "graphs.read")["decision"] == "ALLOW":
+                entity_scope = graph_api._target_visibility_clause(actor, "e") or "1=1"
+                entity = ("CASE WHEN EXISTS (SELECT 1 FROM ENTITIES e WHERE e.ENTITY_ID=c.ENTITY_ID "
+                          f"AND ({entity_scope})) THEN c.ENTITY_ID END")
+            query = (f"SELECT c.SOURCE_AGENT_ID,c.TARGET_AGENT_ID,c.COL_TYPE,{entity} AS ENTITY_ID,c.CREATED_AT "
+                     f"FROM AGENT_COLLABORATION c WHERE c.SOURCE_AGENT_ID IN ({members}) AND {target_scope} "
+                     "ORDER BY c.CREATED_AT DESC")
+            params = dict(ids)
+            if ":principal_id" in query:
+                params["principal_id"] = actor
+            result["collaborations"] = tx.query(query, params)
+        return rows, result
+
+    rows, activity = connection.execute_transaction_callback(read)
+    result = cursor_pagination.page(rows, page, lambda row: {"agent_id": str(row["agent_id"])})
+    result["agents"] = result.pop("items")
+    return {**result, **activity}
 
 
 def _agent_visible_to(actor_principal_id: str, agent_id: str, *, transaction=None) -> bool:

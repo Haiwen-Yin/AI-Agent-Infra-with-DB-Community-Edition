@@ -166,6 +166,8 @@ def test_baseline_declares_packaged_version_and_terminal():
         if version in {"5.0.4", "5.0.5"}:
             terminal = ("120_v5_0_4_pg_source_kind_repair.sql" if database == "pg"
                         else "119_v5_0_4_incident_sources.sql")
+        if version == "5.0.6":
+            terminal = "127_v5_0_6_legacy_session_checkpoints.sql"
         baseline = deployment_orchestrator.release_baseline(database, root)
         assert baseline["version"] == version
         assert baseline["deployment"] == "bootstrap-deployment-agent"

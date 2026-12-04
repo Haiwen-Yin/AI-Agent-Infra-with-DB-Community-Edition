@@ -160,20 +160,24 @@ def search_memories(
             owner_agent_id=owned_by_agent, limit=limit, offset=offset,
         )
         if principal_id:
+            from .identity_api import cached_authorization
             from .continuity_promotions import require_memory_original_sources
-            authorized = []
-            for value in values:
-                try:
-                    memory_lifecycle._require_memory_access(principal_id, value, purpose="RUNTIME_CONTEXT")
-                    connection.execute_transaction_callback(
-                        lambda tx, item=value: require_memory_original_sources(
-                            tx, principal_id, str(item["family_id"]), str(item["version_id"]), item
-                        )
-                    )
-                except (PermissionError, memory_lifecycle.MemoryLifecycleError, ContinuityConflict):
-                    continue
-                authorized.append(value)
-            return authorized
+
+            def filter_window(tx):
+                authorized = []
+                with cached_authorization():
+                    for value in values:
+                        try:
+                            memory_lifecycle._require_memory_access(principal_id, value, purpose="RUNTIME_CONTEXT")
+                            require_memory_original_sources(
+                                tx, principal_id, str(value["family_id"]), str(value["version_id"]), value
+                            )
+                        except (PermissionError, memory_lifecycle.MemoryLifecycleError, ContinuityConflict):
+                            continue
+                        authorized.append(value)
+                return authorized
+
+            return connection.execute_transaction_callback(filter_window) if values else []
         return values
     except Exception:
         if principal_id:

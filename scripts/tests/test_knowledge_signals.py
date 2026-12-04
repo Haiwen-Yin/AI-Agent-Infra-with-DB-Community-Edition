@@ -42,6 +42,10 @@ def store(monkeypatch):
     db.row_factory = sqlite3.Row
     db.create_function("TO_CHAR", 2, lambda value, _fmt: value)
     db.executescript("""
+      CREATE TABLE DUAL (dummy INT);
+      INSERT INTO DUAL VALUES (1);
+      CREATE TABLE CX_DOMAIN_MEMBERS(SECURITY_DOMAIN_ID TEXT,PRINCIPAL_ID TEXT,STATUS TEXT,VALID_UNTIL TEXT);
+      CREATE TABLE CX_SECURITY_DOMAINS(SECURITY_DOMAIN_ID TEXT,STATUS TEXT);
       CREATE TABLE ENTITIES (ENTITY_ID TEXT,ENTITY_TYPE TEXT,STATUS TEXT,EXPIRES_AT TEXT,
         TITLE TEXT,SUMMARY TEXT,CONTENT TEXT,UPDATED_AT TEXT,VISIBILITY TEXT,CATEGORY TEXT,
         ALLOW_HUMAN INT,ALLOW_AGENT INT,CREATED_AT TEXT);
@@ -71,8 +75,10 @@ def store(monkeypatch):
         intake_value=lambda column,field:"json_extract("+column+", '$."+field+"')",
         intake_instant=lambda value:'julianday('+value+')'))
     monkeypatch.setattr(grounding, "require_reader", lambda *_a: None)
-    monkeypatch.setattr(grounding.knowledge_api, "knowledge_access_predicate",
-        lambda alias, principal: alias + (".ALLOW_HUMAN=1" if principal == ":actor" else ".ALLOW_AGENT=1"))
+    def access(alias, principal):
+        return (f"(({principal}='human' AND {alias}.ALLOW_HUMAN=1) OR "
+                f"({principal}='agent' AND {alias}.ALLOW_AGENT=1))")
+    monkeypatch.setattr(grounding.knowledge_api, "knowledge_access_predicate", access)
     monkeypatch.setattr(grounding.connection, "DATABASE_DIALECT", "pg")
     monkeypatch.setattr(grounding.connection, "execute_query",
         lambda sql, params: [dict(row) for row in db.execute(sql, params)])
@@ -213,16 +219,24 @@ def edge(db, source, target, target_type="KNOWLEDGE"):
     db.execute("INSERT INTO ENTITY_EDGES(SOURCE_ID,SOURCE_TYPE,TARGET_ID,TARGET_TYPE,STRENGTH,CONFIDENCE) VALUES (?, 'KNOWLEDGE', ?, ?, 1, 1)", (source, target, target_type))
 
 
-def test_graph_rechecks_both_endpoints_and_revocation_on_each_use(store):
+@pytest.mark.parametrize("dialect", ["pg", "yashandb"])
+def test_graph_rechecks_both_endpoints_and_revocation_on_each_use(store, monkeypatch, dialect):
     db, add = store
+    monkeypatch.setattr(signals.connection, "DATABASE_DIALECT", dialect)
+    if dialect == "yashandb":
+        monkeypatch.setattr(signals.native, "edge_reader_scope", adapter(dialect).edge_reader_scope, raising=False)
     add("seed"); add("neighbor"); add("private", agent=0); add("expired", expiry="2000-01-01")
     for key in ("neighbor", "private", "expired"):
         edge(db, "seed", key)
     request = lambda **kw: signals.candidates("human", "agent", ["billing"], channel="graph", anchors=["seed"], **kw)
     assert ids(request()) == ["neighbor"]
+    assert ids(signals.candidates("human", "human", ["billing"], channel="graph",
+                                  anchors=["seed"])) == ["neighbor", "private"]
+    assert [link["target_entity_id"] for link in signals.links("human", "agent", ["seed"], ["neighbor", "private", "expired"])] == ["neighbor"]
     assert request(entity_ids=["seed"]) == []
     db.execute("UPDATE ENTITIES SET ALLOW_HUMAN=0 WHERE ENTITY_ID='seed'")
     assert request() == []
+    assert signals.links("human", "agent", ["seed"], ["neighbor"]) == []
     db.execute("UPDATE ENTITIES SET ALLOW_HUMAN=1 WHERE ENTITY_ID='seed'")
     db.execute("UPDATE ENTITIES SET ALLOW_AGENT=0 WHERE ENTITY_ID='neighbor'")
     assert request() == []

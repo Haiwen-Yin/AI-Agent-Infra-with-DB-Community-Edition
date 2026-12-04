@@ -6189,8 +6189,8 @@ function CompliancePage({
   };
   const openProfile = async (id: string) => {
     try {
-      const [profile, agents] = await Promise.all([api<Row>(`/api/compliance/profiles/${encodeURIComponent(id)}`), api<Row>("/api/agents?limit=100")]);
-      setSelected({ ...profile, kind: "profile", visible_agents: agents.items || agents.agents || [] });
+      const profile = await api<Row>(`/api/compliance/profiles/${encodeURIComponent(id)}`);
+      setSelected({ ...profile, kind: "profile" });
     }
     catch (error) { onNotice(error instanceof Error ? error.message : text("模板详情加载失败", "Template detail failed to load")); }
   };
@@ -6354,7 +6354,7 @@ function CompliancePage({
       {selected?.kind === "finding" && canAction(capabilities, "agents.manage") && <FindingReview key={`${selected.finding_id}:${selected.status}`} finding={selected} text={text}
         onReview={async (body) => { const result = await api<Row>(`/api/compliance/findings/${encodeURIComponent(selected.finding_id)}/review`, { method: "POST", body: JSON.stringify(body) }); setSelected({ ...selected, status: result.status }); await load(); }}
         onRemediate={async (body) => { await api(`/api/compliance/findings/${encodeURIComponent(selected.finding_id)}/remediations`, { method: "POST", body: JSON.stringify(body) }); setSelected(null); selectTab("remediation"); }} />}
-      {selected?.kind === "profile" && <ComplianceProfileDetail key={`${selected.profile_version_id}:${selected.content_digest}`} profile={selected} editable={canAction(capabilities, "agents.manage")} text={text} onSave={saveProfile} onCopy={copyProfile} agents={selected.visible_agents} onWorkflow={(reason, agentId, environment) => selected.status === "DRAFT"
+      {selected?.kind === "profile" && <ComplianceProfileDetail key={`${selected.profile_version_id}:${selected.content_digest}`} profile={selected} editable={canAction(capabilities, "agents.manage")} text={text} onSave={saveProfile} onCopy={copyProfile} onWorkflow={(reason, agentId, environment) => selected.status === "DRAFT"
         ? api<Row>(`/api/compliance/profiles/${encodeURIComponent(selected.profile_version_id)}/publication-requests`, { method: "POST", body: JSON.stringify({ expected_digest: selected.content_digest, reason }) })
         : api<Row>(`/api/agents/${encodeURIComponent(agentId || "")}/compliance-profile-requests`, { method: "POST", body: JSON.stringify({ profile_version_id: selected.profile_version_id, environment, reason }) })}
         onValidate={(content) => api<Row>(`/api/compliance/profiles/${encodeURIComponent(selected.profile_version_id)}/validate`, { method: "POST", body: JSON.stringify({ content, expected_digest: selected.content_digest }) })} />}

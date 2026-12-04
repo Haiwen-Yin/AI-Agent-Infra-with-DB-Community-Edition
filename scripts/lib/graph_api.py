@@ -47,6 +47,11 @@ def _entity_id_expr(alias: str) -> str:
 def _relational_neighbors(entity_id, direction, edge_type, min_strength, limit,
                           principal_id=None):
     results: List[Dict[str, Any]] = []
+    origin_scope = _target_visibility_clause(principal_id, "origin")
+    origin_condition = (
+        f"EXISTS (SELECT 1 FROM ENTITIES origin WHERE {_entity_id_expr('origin')} = {_edge_id_bind('eid')} "
+        f"AND {origin_scope})" if origin_scope else ""
+    )
     if direction in ("outgoing", "both"):
         edge_source = f"{_edge_id_expr('edge', 'SOURCE_ID')} = {_edge_id_bind('eid')}"
         target_join = f"{_entity_id_expr('target')} = {_edge_id_expr('edge', 'TARGET_ID')}"
@@ -58,6 +63,10 @@ def _relational_neighbors(entity_id, direction, edge_type, min_strength, limit,
         visibility = _target_visibility_clause(principal_id)
         if visibility:
             conditions.append(visibility)
+        if origin_condition:
+            conditions.append(origin_condition)
+        if ":principal_id" in visibility or ":principal_id" in origin_condition:
+            params["principal_id"] = principal_id
         rows = execute_query(f"""
             SELECT target.ENTITY_ID AS NEIGHBOR_ID, target.ENTITY_TYPE AS NEIGHBOR_TYPE,
                    target.TITLE AS NEIGHBOR_TITLE, edge.EDGE_ID, edge.EDGE_TYPE,
@@ -82,6 +91,10 @@ def _relational_neighbors(entity_id, direction, edge_type, min_strength, limit,
         visibility = _target_visibility_clause(principal_id, "source")
         if visibility:
             conditions.append(visibility)
+        if origin_condition:
+            conditions.append(origin_condition)
+        if ":principal_id" in visibility or ":principal_id" in origin_condition:
+            params["principal_id"] = principal_id
         rows = execute_query(f"""
             SELECT source.ENTITY_ID AS NEIGHBOR_ID, source.ENTITY_TYPE AS NEIGHBOR_TYPE,
                    source.TITLE AS NEIGHBOR_TITLE, edge.EDGE_ID, edge.EDGE_TYPE,
@@ -213,7 +226,7 @@ def get_reachable(
     principal_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     frontier = [entity_id]
-    visited = {entity_id}
+    visited = {str(entity_id)}
     result: List[Dict[str, Any]] = []
     for _ in range(max(1, min(int(max_hops), 6))):
         next_frontier = []
@@ -221,9 +234,9 @@ def get_reachable(
             for item in _relational_neighbors(current, "outgoing", edge_type, 0.0, limit,
                                               principal_id=principal_id):
                 neighbor_id = item.get("neighbor_id")
-                if neighbor_id in visited:
+                if str(neighbor_id) in visited:
                     continue
-                visited.add(neighbor_id)
+                visited.add(str(neighbor_id))
                 next_frontier.append(neighbor_id)
                 result.append(item)
                 if len(result) >= limit:
@@ -368,13 +381,17 @@ def get_entity_context(
     depth: int = 1,
     principal_id: Optional[str] = None,
 ) -> Dict[str, Any]:
+    visibility = _target_visibility_clause(principal_id, "entity")
+    params = {"eid": entity_id}
+    if ":principal_id" in visibility:
+        params["principal_id"] = principal_id
     entity = execute_query_one("""
         SELECT ENTITY_ID, ENTITY_TYPE, TITLE, CATEGORY, STATUS,
                IMPORTANCE, VISIBILITY, OWNED_BY_AGENT,
                TO_CHAR(CREATED_AT, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT
-        FROM ENTITIES
-        WHERE ENTITY_ID = :eid
-    """, {"eid": entity_id})
+        FROM ENTITIES entity
+        WHERE entity.ENTITY_ID = :eid
+    """ + (" AND " + visibility if visibility else ""), params)
 
     if entity is None:
         return None

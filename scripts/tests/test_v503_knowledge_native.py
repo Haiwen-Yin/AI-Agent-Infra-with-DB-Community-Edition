@@ -296,8 +296,21 @@ def test_published_learning_is_discoverable_without_bulk_content_and_exactly_rea
         dict(package_key='product-guide:'+target['source_product'],snapshots='product-guide:'+target['source_product']+':%'))
     text=lambda value:value.read() if hasattr(value,'read') else value
     original={row['knowledge_id']:(text(row['content_json']),row['content_digest']) for row in history}
-    result=product_knowledge.publish(actor,target['database'])
     separate=product_knowledge.delivery()['delivery']=='separate'
+    if separate:
+        prior=product_knowledge.learning_catalog(actor,target['database'],role='AGENT',goal='capabilities')
+        if prior['items']:
+            # A Community installation may already have imported its pinned companion.
+            assert product_knowledge.install_default(actor,target['database'])['status']=='PRESERVED_EXISTING'
+            assert product_knowledge.learning_catalog(actor,target['database'],role='AGENT',goal='capabilities')==prior
+            assert len(prior['items'])==1 and 'content' not in prior['items'][0]
+            item=prior['items'][0]
+            content=product_knowledge.read_learning(actor,target['database'],item['entity_id'],item['content_digest'])
+            assert 'context_runtime_enqueue' in content['content'] and not content['automatic_execution']
+            with pytest.raises(PermissionError):
+                product_knowledge.read_learning(actor,target['database'],item['entity_id'],'0'*64)
+            return
+    result=product_knowledge.publish(actor,target['database'])
     assert result['status']=='PUBLISHED' and len(result['knowledge_ids'])==(4 if separate else 13)
     assert re.fullmatch('[a-f0-9]{64}',result['snapshot_revision'])
     for key,values in original.items():
@@ -954,6 +967,11 @@ def test_native_semantic_reference_preparation_retains_scope_and_revocation(nati
             knowledge_api.set_access_policy(native,'PRINCIPAL_PRIVATE',actor,principal_id=actor,reason=reason)
 
 
+def observed_signal_plan(marker):
+    """An isolated validation runner can observe this exact executed cursor."""
+    return None
+
+
 def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(native_target,monkeypatch,record_property):
     target,actor=native_target
     domain='V503_SIGNAL_'+uuid.uuid4().hex.upper()
@@ -999,17 +1017,22 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                 index_wait_ms=round((time.monotonic()-started)*1000,3)
             statements=[]
             cache_statements={}
+            observed_plans={}
             original=connection.execute_query
             def observe(sql,params=None):
                 executed=sql
                 if target['database']=='yashandb' and 'AS CHANNEL_SCORE' in sql:
                     marker='CX503_SIGNAL_'+uuid.uuid4().hex
-                    executed=sql.replace('SELECT ','SELECT /* '+marker+' */ ',1)
+                    keyword, _, rest = sql.partition(' ')
+                    assert keyword in {'SELECT','WITH'}
+                    executed=keyword+' /* '+marker+' */ '+rest
                     cache_statements[sql]=(marker,executed)
                 started=time.monotonic()
                 rows=original(executed,params)
                 if 'AS CHANNEL_SCORE' in sql:
                     statements.append((sql,dict(params or {}),round((time.monotonic()-started)*1000,3),len(rows)))
+                    if sql in cache_statements and len(statements)<=4:
+                        observed_plans[sql]=observed_signal_plan(cache_statements[sql][0])
                 return rows
             def no_embedding(*_args,**_kwargs):
                 pytest.fail('This native signal check must not call a model or Embedding provider')
@@ -1090,8 +1113,13 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                     # (signal 11, cbo_hybridexec.c:127). Read the actual cached
                     # executed cursor instead; never compile a literal replay.
                     marker,executed=cache_statements[sql]
+                    if observed_plans.get(sql):
+                        plans.append(dict(query_sha256=hashlib.sha256(sql.encode()).hexdigest(),
+                            elapsed_ms=elapsed,result_count=count,plan_kind='YASHANDB_EXECUTED_CURSOR_CACHE',
+                            plan=observed_plans[sql]))
+                        continue
                     cached=original('SELECT SQL_ID,CHILD_NUMBER,PLAN_HASH_VALUE,EXECUTIONS,SQL_FULLTEXT FROM V$SQL '
-                        'WHERE SQL_TEXT LIKE :prefix',dict(prefix='SELECT /* '+marker+' */%'))
+                        'WHERE SQL_TEXT LIKE :prefix',dict(prefix=executed.split(' */ ',1)[0]+' */%'))
                     cached=[row for row in cached if row['sql_fulltext']==executed and int(row['executions'])>0]
                     assert cached,'The exact executed native cursor must be present'
                     # Native cache may retain several plans for the same SQL.

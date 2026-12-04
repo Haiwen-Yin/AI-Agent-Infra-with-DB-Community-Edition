@@ -72,7 +72,7 @@ def _read_task_linked_dispatch(tx, actor, task_id, dispatch_id):
         "d.BRANCH_POLICY, d.TRANSPORT, d.CREATED_AT FROM CX_DB4A2A_DISPATCHES d "
         "JOIN CX_TASK_CONTINUITY_LINKS c ON c.LINK_KIND='DB4A2A' AND c.LINK_ID=d.DISPATCH_ID "
         "AND c.CANONICAL_TASK_ID=:task WHERE d.DISPATCH_ID=:dispatch",
-        {"task": task["plan_id"], "dispatch": dispatch_id},
+        {"task": str(task["plan_id"]), "dispatch": dispatch_id},
     )
     if not row:
         raise PermissionError("dispatch is not linked to the authorized task")
@@ -289,10 +289,10 @@ def _read(tx, actor, ref):
     if ref.kind in REVISION_KINDS.values():
         return _read_revision(tx, actor, ref)
     if ref.kind == "BUSINESS_OBJECT":
-        candidates = tx.query(
+        candidates = lineage_execution.relation_pages(tx,
             "SELECT PLAN_ID,SECURITY_DOMAIN_ID,NAMESPACE,EXTERNAL_KEY,SOURCE_REVISION_ID,SOURCE_DIGEST,CREATED_AT "
-            "FROM CX_TASK_BUSINESS_LINKS WHERE OBJECT_ID=:id ORDER BY CREATED_AT,PLAN_ID FETCH FIRST 81 ROWS ONLY",
-            {"id": identifier},
+            "FROM CX_TASK_BUSINESS_LINKS WHERE OBJECT_ID=:id ORDER BY CREATED_AT,PLAN_ID",
+            {"id": identifier}, 81,
         )
         visible = []
         for candidate in candidates:
@@ -418,7 +418,7 @@ def _relations(tx, actor, ref, row, items):
             yield Ref(kind, str(identifier)), name, incoming, digest
 
     def related(sql, identifier):
-        return tx.query(sql + " FETCH FIRST :lim ROWS ONLY", {"id": identifier, "lim": items})
+        return lineage_execution.relation_pages(tx, sql, {"id": identifier}, items)
 
     def source(family, entity, revision, digest, relation):
         kind = REVISION_KINDS.get(family)
@@ -439,10 +439,10 @@ def _relations(tx, actor, ref, row, items):
             yield from link("BUSINESS_OBJECT", business["object_id"], "CONCERNS_OBJECT")
         for workspace in related("SELECT WORKSPACE_ID FROM WORKSPACE_TASKS WHERE PLAN_ID=:id ORDER BY WORKSPACE_ID", row["plan_id"]):
             yield from link("WORKSPACE", workspace["workspace_id"], "CONTAINS", incoming=True)
-        dispatches = tx.query(
+        dispatches = lineage_execution.relation_pages(tx,
             "SELECT LINK_ID FROM CX_TASK_CONTINUITY_LINKS WHERE CANONICAL_TASK_ID=:id AND LINK_KIND='DB4A2A' "
-            "ORDER BY CREATED_AT,LINK_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "lim": items},
+            "ORDER BY CREATED_AT,LINK_ID",
+            {"id": key}, items,
         )
         for dispatch in dispatches:
             yield from link("DB4A2A", dispatch["link_id"], "DISPATCHED_AS")
@@ -459,17 +459,17 @@ def _relations(tx, actor, ref, row, items):
         )
         if binding:
             yield from link("GRAPH_RUN", binding["graph_run_id"], "EXECUTION_RECORD")
-        engineering = tx.query(
+        engineering = lineage_execution.relation_pages(tx,
             "SELECT REVISION_ID,REVISION_DIGEST FROM CX_TASK_SDD_LINKS WHERE PLAN_ID=:id "
-            "ORDER BY REVISION_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": row["plan_id"], "lim": items},
+            "ORDER BY REVISION_ID",
+            {"id": row["plan_id"]}, items,
         )
         for entry in engineering:
             yield from link("SDD_REVISION", entry["revision_id"], "ENGINEERING_BASELINE", digest=entry["revision_digest"])
-        works = tx.query(
+        works = lineage_execution.relation_pages(tx,
             "SELECT WORK_CONTRACT_ID FROM CX_WORK_EXECUTION_LINKS WHERE ENTITY_ID=:id AND LINK_KIND='TASK' "
-            "ORDER BY WORK_CONTRACT_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "lim": items},
+            "ORDER BY WORK_CONTRACT_ID",
+            {"id": key}, items,
         )
         for work in works:
             yield from link("WORK_CONTRACT", work["work_contract_id"], "BINDS_EXECUTION", incoming=True)
@@ -481,7 +481,7 @@ def _relations(tx, actor, ref, row, items):
             for entry in related(sql, row["workspace_id"]):
                 yield from link(kind, entry[column.lower()], "CONTAINS")
     if ref.kind == "BUSINESS_OBJECT":
-        for record in row["links"][:items]:
+        for record in row["links"]:
             yield from link("TASK", record["plan_id"], "CONCERNS_OBJECT", incoming=True)
             yield from link("SOURCE_REVISION", record["source_revision_id"], "BUSINESS_SOURCE", digest=record["source_digest"])
         for receipt in related("SELECT SOURCE_REVISION_ID FROM CX_BUSINESS_RECEIPTS WHERE OBJECT_ID=:id ORDER BY SOURCE_REVISION_ID", key):
@@ -497,18 +497,29 @@ def _relations(tx, actor, ref, row, items):
         yield from link("WORKSPACE", row["workspace_id"], "CONTAINS", incoming=True)
         yield from link("AGENT", row["agent_id"], "ASSIGNED_TO")
         yield from link("CONTEXT", row["fork_context_id"], "FORKED_AT")
+        yield from link("SESSION", row.get("fork_session_id"), "FORKED_IN_SESSION")
+        if connection.DATABASE_DIALECT in {"pg", "postgresql"}:
+            for point in related("SELECT CONTEXT_ID FROM WORKSPACE_CONTEXT WHERE BRANCH_ID=:id "
+                                 "AND CONTEXT_TYPE='BRANCH_POINT' AND SESSION_ID IS NOT NULL ORDER BY CONTEXT_ID",
+                                 row["branch_id"]):
+                yield from link("CONTEXT", point["context_id"], "ON_BRANCH", incoming=True)
+        # This reverse of SESSION -> ON_BRANCH also works for earlier handoffs
+        # whose branch lacks a recorded fork session. The session owns its own
+        # predecessor edge and each endpoint goes through normal authorization.
+        for session in related("SELECT DISTINCT SESSION_ID FROM AGENT_SESSION WHERE BRANCH_ID=:id ORDER BY SESSION_ID", row["branch_id"]):
+            yield from link("SESSION", session["session_id"], "ON_BRANCH", incoming=True)
         yield from link("BRANCH", row["parent_branch_id"], "PARENT_BRANCH")
-        branches = tx.query(
+        branches = lineage_execution.relation_pages(tx,
             "SELECT BRANCH_ID FROM CONTEXT_BRANCHES WHERE PARENT_BRANCH_ID=:id "
-            "ORDER BY BRANCH_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": row["branch_id"], "lim": items},
+            "ORDER BY BRANCH_ID",
+            {"id": row["branch_id"]}, items,
         )
         for branch in branches:
             yield from link("BRANCH", branch["branch_id"], "PARENT_BRANCH", incoming=True)
-        merges = tx.query(
+        merges = lineage_execution.relation_pages(tx,
             "SELECT MERGE_ID,SOURCE_BRANCH_ID FROM CX_CONTEXT_MERGES "
-            "WHERE SOURCE_BRANCH_ID=:id OR TARGET_BRANCH_ID=:id ORDER BY CREATED_AT,MERGE_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": row["branch_id"], "lim": items},
+            "WHERE SOURCE_BRANCH_ID=:id OR TARGET_BRANCH_ID=:id ORDER BY CREATED_AT,MERGE_ID",
+            {"id": row["branch_id"]}, items,
         )
         for merge in merges:
             relation = "MERGED_SOURCE" if merge["source_branch_id"] == row["branch_id"] else "MERGED_TARGET"
@@ -517,10 +528,10 @@ def _relations(tx, actor, ref, row, items):
         yield from link("CONTEXT", row["parent_context_id"], "PARENT_CONTEXT")
         yield from link("BRANCH", row["branch_id"], "ON_BRANCH")
         yield from link("SESSION", row["session_id"], "CONTAINS", incoming=True)
-        origins = tx.query(
+        origins = lineage_execution.relation_pages(tx,
             "SELECT PLAN_ID FROM CX_TASK_ORIGINS WHERE SOURCE_KIND='CONTEXT' AND SOURCE_ID=:id "
-            "ORDER BY PLAN_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "lim": items},
+            "ORDER BY PLAN_ID",
+            {"id": key}, items,
         )
         for origin in origins:
             yield from link("TASK_SOURCE", origin["plan_id"], "LOCATES_CONTEXT", incoming=True)
@@ -540,18 +551,18 @@ def _relations(tx, actor, ref, row, items):
             yield from link("MODEL_PROFILE", configured["llm_profile_id"], "CONFIGURED_PROFILE")
         for asset in related("SELECT BINDING_ID FROM CX_AGENT_ASSET_BINDINGS WHERE AGENT_ID=:id AND STATUS='ACTIVE' ORDER BY BINDING_ID", key):
             yield from link("AGENT_ASSET", asset["binding_id"], "CONFIGURED_ASSET")
-        plans = tx.query(
+        plans = lineage_execution.relation_pages(tx,
             "SELECT PLAN_ID FROM TASK_PLANS WHERE AGENT_ID=:id" + getattr(connection, "TASK_PLAN_PARTITION_FILTER", "")
-            + " ORDER BY PLAN_ID FETCH FIRST :lim ROWS ONLY", {"id": key, "lim": items},
+            + " ORDER BY PLAN_ID", {"id": key}, items,
         )
         for plan in plans:
             yield from link("TASK", plan["plan_id"], "ASSIGNED_TO", incoming=True)
         for request in lineage_execution.related_rows(tx, "MODEL_REQUEST", "AGENT_ID", key, items):
             yield from link("MODEL_REQUEST", request, "CALLED_MODEL")
-        relationships = tx.query(
+        relationships = lineage_execution.relation_pages(tx,
             "SELECT PRINCIPAL_ID,RELATIONSHIP_ROLE FROM CX_AGENT_RELATIONSHIPS WHERE AGENT_ID=:id "
-            "AND STATUS='ACTIVE' AND ENDED_AT IS NULL ORDER BY RELATIONSHIP_ROLE,PRINCIPAL_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "lim": items},
+            "AND STATUS='ACTIVE' AND ENDED_AT IS NULL ORDER BY RELATIONSHIP_ROLE,PRINCIPAL_ID",
+            {"id": key}, items,
         )
         for owner in relationships:
             yield from link("PERSON", owner["principal_id"], owner["relationship_role"], incoming=True)
@@ -560,18 +571,18 @@ def _relations(tx, actor, ref, row, items):
         item = row["source"]
         yield from source(item["family"], item["entity_id"], item["revision_id"], item["content_digest"], "REFERENCED_SOURCE")
     if ref.kind == "PERSON":
-        memberships = tx.query(
+        memberships = lineage_execution.relation_pages(tx,
             "SELECT ORGANIZATION_ID FROM CX_ORGANIZATION_MEMBERS WHERE PRINCIPAL_ID=:id AND STATUS='ACTIVE' "
             "AND (VALID_UNTIL IS NULL OR VALID_UNTIL>CURRENT_TIMESTAMP) "
-            "ORDER BY ORGANIZATION_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "lim": items},
+            "ORDER BY ORGANIZATION_ID",
+            {"id": key}, items,
         )
         for membership in memberships:
             yield from link("ORGANIZATION", membership["organization_id"], "MEMBER_OF")
-        owned = tx.query(
+        owned = lineage_execution.relation_pages(tx,
             "SELECT AGENT_ID, RELATIONSHIP_ROLE FROM CX_AGENT_RELATIONSHIPS WHERE PRINCIPAL_ID=:id "
-            "AND STATUS='ACTIVE' AND ENDED_AT IS NULL ORDER BY RELATIONSHIP_ROLE,AGENT_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "lim": items},
+            "AND STATUS='ACTIVE' AND ENDED_AT IS NULL ORDER BY RELATIONSHIP_ROLE,AGENT_ID",
+            {"id": key}, items,
         )
         for relationship in owned:
             yield from link("AGENT", relationship["agent_id"], relationship["relationship_role"])
@@ -586,43 +597,43 @@ def _relations(tx, actor, ref, row, items):
         else:
             yield from source(row["source_kind"], row["source_id"], row["revision_id"], row["source_digest"], "RESOLVES_SOURCE")
     if ref.kind in REVISION_KINDS.values():
-        for original in row["original_sources"][:items]:
+        for original in row["original_sources"]:
             yield from source(original["family"], original["entity_id"], original["revision_id"],
                               original["content_digest"], "DERIVED_FROM")
         parameters = {"family": row["family"], "entity": row["entity_id"], "rev": row["revision_id"],
-                      "digest": row["content_digest"], "lim": items}
-        prior = tx.query(
+                      "digest": row["content_digest"]}
+        prior = lineage_execution.relation_pages(tx,
             "SELECT PLAN_ID FROM CX_TASK_ORIGINS WHERE SOURCE_KIND=:family AND SOURCE_ID=:entity "
-            "AND REVISION_ID=:rev AND SOURCE_DIGEST=:digest ORDER BY PLAN_ID FETCH FIRST :lim ROWS ONLY",
-            parameters,
+            "AND REVISION_ID=:rev AND SOURCE_DIGEST=:digest ORDER BY PLAN_ID",
+            parameters, items,
         )
         for origin in prior:
             yield from link("TASK_SOURCE", origin["plan_id"], "RESOLVES_SOURCE", incoming=True)
-        usages = tx.query(
+        usages = lineage_execution.relation_pages(tx,
             "SELECT ASSEMBLY_ID,ITEM_NO FROM CX_CONTEXT_ASSEMBLY_ITEMS WHERE FAMILY=:family "
             "AND ENTITY_ID=:entity AND REVISION_ID=:rev AND CONTENT_DIGEST=:digest "
-            "ORDER BY ASSEMBLY_ID,ITEM_NO FETCH FIRST :lim ROWS ONLY",
-            parameters,
+            "ORDER BY ASSEMBLY_ID,ITEM_NO",
+            parameters, items,
         )
         for item in usages:
             yield from link("ASSEMBLY_SOURCE", f"{item['assembly_id']}:{item['item_no']}", "REFERENCED_SOURCE", incoming=True)
-        outputs = tx.query(
+        outputs = lineage_execution.relation_pages(tx,
             "SELECT r.NATIVE_ENTITY_ID FROM CX_CANDIDATE_SOURCES s JOIN CX_CONTINUITY_ARTIFACT_REVS r "
             "ON r.CANDIDATE_ID=s.CANDIDATE_ID AND r.CANDIDATE_REVISION_NO=s.REVISION_NO "
             "JOIN CX_CONTINUITY_ARTIFACTS a ON a.ARTIFACT_ID=r.ARTIFACT_ID "
             "WHERE a.FAMILY='KNOWLEDGE' AND s.FAMILY=:family AND s.ENTITY_ID=:entity "
             "AND s.SOURCE_REVISION_ID=:rev AND s.CONTENT_DIGEST=:digest "
-            "ORDER BY r.NATIVE_ENTITY_ID FETCH FIRST :lim ROWS ONLY", parameters,
+            "ORDER BY r.NATIVE_ENTITY_ID", parameters, items,
         )
         for item in outputs:
             yield from link("KNOWLEDGE_REVISION", item["native_entity_id"], "DERIVED_FROM",
                             incoming=True, digest=row["content_digest"])
         if ref.kind == "SOURCE_REVISION":
             yield from link("BUSINESS_RECEIPT", key, "RECORDED_IN", incoming=True, digest=row["content_digest"])
-            businesses = tx.query(
+            businesses = lineage_execution.relation_pages(tx,
                 "SELECT OBJECT_ID,PLAN_ID FROM CX_TASK_BUSINESS_LINKS WHERE SOURCE_REVISION_ID=:id AND SOURCE_DIGEST=:digest "
-                "ORDER BY OBJECT_ID,PLAN_ID FETCH FIRST :lim ROWS ONLY",
-                {"id": key, "digest": row["content_digest"], "lim": items},
+                "ORDER BY OBJECT_ID,PLAN_ID",
+                {"id": key, "digest": row["content_digest"]}, items,
             )
             for business in businesses:
                 try:
@@ -634,7 +645,7 @@ def _relations(tx, actor, ref, row, items):
         for item in row["execution_links"]:
             kind = "GRAPH_RUN" if item["link_kind"] == "GRAPH" else item["link_kind"]
             yield from link(kind, item["entity_id"], "BINDS_EXECUTION")
-        for item in row["content"]["sources"][:items]:
+        for item in row["content"]["sources"]:
             yield from source(item["family"], item["entity_id"], item["revision_id"], item["content_digest"], "REFERENCED_SOURCE")
     if ref.kind == "CONTINUITY":
         context = tx.query_one(
@@ -643,9 +654,9 @@ def _relations(tx, actor, ref, row, items):
         if context:
             yield from link("CONTEXT_ASSEMBLY", context["assembly_id"], "PREPARED_INPUT")
     if ref.kind == "CONTEXT_ASSEMBLY":
-        items_used = tx.query(
+        items_used = lineage_execution.relation_pages(tx,
             "SELECT ITEM_NO FROM CX_CONTEXT_ASSEMBLY_ITEMS WHERE ASSEMBLY_ID=:id "
-            "ORDER BY ITEM_NO FETCH FIRST :lim ROWS ONLY", {"id": key, "lim": items},
+            "ORDER BY ITEM_NO", {"id": key}, items,
         )
         for item in items_used:
             yield from link("ASSEMBLY_SOURCE", f"{key}:{item['item_no']}", "ASSEMBLED_SOURCE")
@@ -653,10 +664,10 @@ def _relations(tx, actor, ref, row, items):
         yield from link("CONTEXT_ASSEMBLY", row["assembly_id"], "ASSEMBLED_SOURCE", incoming=True)
         yield from source(row["family"], row["entity_id"], row["revision_id"], row["content_digest"], "REFERENCED_SOURCE")
     if ref.kind == "SDD_REVISION":
-        software_tasks = tx.query(
+        software_tasks = lineage_execution.relation_pages(tx,
             "SELECT PLAN_ID FROM CX_TASK_SDD_LINKS WHERE REVISION_ID=:id AND REVISION_DIGEST=:digest "
-            "ORDER BY PLAN_ID FETCH FIRST :lim ROWS ONLY",
-            {"id": key, "digest": row["content_digest"], "lim": items},
+            "ORDER BY PLAN_ID",
+            {"id": key, "digest": row["content_digest"]}, items,
         )
         for item in software_tasks:
             yield from link("TASK", item["plan_id"], "ENGINEERING_BASELINE", incoming=True)
@@ -673,7 +684,7 @@ def _relations(tx, actor, ref, row, items):
         yield from link("CONTEXT", row["result_context_id"], "RESULT_CONTEXT")
         raw = row["evidence_json"]
         evidence = json.loads(raw.read() if hasattr(raw, "read") else raw)
-        for context in evidence["accepted"][:items]:
+        for context in evidence["accepted"]:
             yield from link("CONTEXT", context["context_id"], "ACCEPTED_CONTEXT", digest=context["digest"])
     if ref.kind in lineage_execution.EVIDENCE:
         for kind, identifier, relation, incoming in lineage_execution.relations(tx, ref.kind, key, row, items):
@@ -687,7 +698,40 @@ ROOT_KINDS = frozenset({
 }) | frozenset(REVISION_KINDS.values()) | lineage_execution.EVIDENCE.keys()
 
 
-def inspect(actor, kind, identifier, *, depth=2, limit=40):
+def _agent_task_in_domain(tx, actor, domain, task):
+    if task["agent_id"] != actor or not task_origins._domain_member(tx, actor, domain):
+        return False
+    domains = tx.query(
+        "SELECT SECURITY_DOMAIN_ID FROM CX_TASK_ORIGINS WHERE PLAN_ID=:id "
+        "UNION SELECT SECURITY_DOMAIN_ID FROM CX_TASK_CONTINUITY_LINKS WHERE CANONICAL_TASK_ID=:key",
+        {"id": task["plan_id"], "key": str(task["plan_id"])},
+    )
+    if not domains:
+        # Older tasks have no explicit domain. Only resolve an unambiguous owner.
+        domains = tx.query(
+            "SELECT m.SECURITY_DOMAIN_ID FROM CX_DOMAIN_MEMBERS m JOIN CX_SECURITY_DOMAINS d "
+            "ON d.SECURITY_DOMAIN_ID=m.SECURITY_DOMAIN_ID WHERE m.PRINCIPAL_ID=:actor "
+            "AND m.STATUS='ACTIVE' AND d.STATUS='ACTIVE' "
+            "AND (m.VALID_UNTIL IS NULL OR m.VALID_UNTIL>CURRENT_TIMESTAMP)", {"actor": actor})
+    return {item["security_domain_id"] for item in domains} == {domain}
+
+
+def _agent_evidence_in_domain(ref, row, domain, root):
+    if ref.kind == "TASK":
+        return ref == root
+    if ref.kind in {"STEP", "TOOL_CALL"}:
+        return str(row["plan_id"]) == root.identifier
+    if ref.kind == "BUSINESS_OBJECT":
+        return all(link["security_domain_id"] == domain and str(link["plan_id"]) == root.identifier
+                   for link in row["links"])
+    if ref.kind == "BUSINESS_RECEIPT" and str(row["plan_id"]) != root.identifier:
+        return False
+    if ref.kind == "CONTINUITY" and str(row["canonical_task_id"]) != root.identifier:
+        return False
+    return row.get("security_domain_id") == domain
+
+
+def inspect(actor, kind, identifier, *, depth=2, limit=40, agent_domain=None):
     kind = kind.upper()
     if kind not in ROOT_KINDS or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", identifier):
         raise ValueError("invalid lineage object")
@@ -697,6 +741,10 @@ def inspect(actor, kind, identifier, *, depth=2, limit=40):
 
     def work(tx):
         row, node = _read(tx, actor, root)
+        if agent_domain is not None and (
+            kind != "TASK" or not _agent_task_in_domain(tx, actor, agent_domain, row)
+        ):
+            raise PermissionError("task outside Agent domain")
         visible = {root: (row, node)}
         frontier = deque([(root, 0)])
         denied = set()
@@ -710,6 +758,11 @@ def inspect(actor, kind, identifier, *, depth=2, limit=40):
             for other, relation, incoming, digest in _relations(tx, actor, current, row, limit + 1):
                 if other in denied:
                     continue
+                if agent_domain is not None and other.kind not in {
+                    "TASK", "STEP", "TOOL_CALL", "TASK_SOURCE", "CONTINUITY", "BUSINESS_OBJECT",
+                    "BUSINESS_RECEIPT", "MESSAGE", *REVISION_KINDS.values(),
+                }:
+                    continue
                 if other not in visible:
                     try:
                         if (current.kind == "TASK" and other.kind == "DB4A2A"
@@ -719,6 +772,10 @@ def inspect(actor, kind, identifier, *, depth=2, limit=40):
                             item = (dispatch_row, _dispatch_node(other, dispatch_row, access_basis="TASK_LINK"))
                         else:
                             item = _read(tx, actor, other)
+                        if agent_domain is not None and not _agent_evidence_in_domain(
+                            other, item[0], agent_domain, root
+                        ):
+                            raise PermissionError("evidence outside Agent domain")
                     except (PermissionError, ContinuityError):
                         denied.add(other)
                         continue

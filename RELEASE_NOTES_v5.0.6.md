@@ -1,6 +1,86 @@
 # v5.0.6 release notes / 版本说明
 
-Release date / 发布日期 · 2026-12-02
+Release date / 发布日期 · 2026-12-04
+
+已有安装请在启动新版服务前使用 `--from-version 5.0.6` 完成同版本升级。迁移 126 为新委派保存 UTC 截止时刻，可区分夏令时回拨时重复的本地时间。历史委派沿用原先记录的本地时间。迁移 127 根据原会话、工作区和 Agent 的匹配关系，将缺少分支引用的旧检查点重新关联到活动分支。 工作区 SDK 交接可传入 `expected_session_id`（空工作区传 `None`）。响应丢失后可用原条件重试，前序会话已变更时请调用 `recover_workspace` 核对。Gateway 频道事件可用本页末条消息 ID 作为 `before` 继续读取。
+
+Run the same-version upgrade with `--from-version 5.0.6` before starting the updated service. Migration 126 preserves the UTC instant of new delegation deadlines across repeated local hours. Existing deadlines retain their recorded local time. Migration 127 reconnects legacy checkpoints to their active branch when their session, workspace and Agent establish ownership. SDK callers can pass `expected_session_id` (use `None` for an empty workspace) and reconcile stale retries with `recover_workspace`. To continue paging Gateway channel events, pass the last message ID as `before`.
+
+工作区 SDK 在同一事务中完成交接。中断会回滚本次交接，并发交接按工作区顺序执行。创建委派时会拒绝已经到期的截止时间；含时区的时间按对应时刻生效，无时区的时间按数据库会话当地时间解释。
+
+Workspace SDK handoffs commit in one transaction. An interrupted handoff rolls back, and concurrent handoffs on one workspace execute in sequence. Delegation creation rejects elapsed deadlines. Timestamps with an offset identify an absolute instant; timestamps without an offset use the database session's local time.
+
+从检查点创建并行分支或交接分支时，分支树与属性图会指向该检查点所属的父分支。已有 v5.0.6 安装请执行同版本升级，迁移 125 会依据同一工作区的分叉检查点校正历史记录。
+
+Parallel and handoff branches now inherit their parent from the fork checkpoint. For existing v5.0.6 installations, run the same-version upgrade to apply migration 125 and reconcile historical parents from checkpoints in the same workspace.
+
+SDK 工作区交接从前序会话及其分支选择最近的可读上下文，避免引用并行分支中尚未合并的建议。上下文历史按数据库原始时间戳排序。
+
+Workspace SDK handoffs now select the latest readable context of the predecessor session and its branch. Workspace history uses the full database timestamp.
+
+同一会话并发保存检查点时，每次 SDK 调用都返回自己写入的记录 ID，供后续交接按 ID 回读正文。
+
+Concurrent SDK checkpoint calls in one session now return the ID of their own write so a handoff can retrieve the corresponding content.
+
+工作区与任务溯源按当前用户可读的节点填充查询窗口。排在前面的不可读记录不会遮住后续可读任务。
+
+Workspace and task lineage now fill the node window with records the reader can access. Earlier inaccessible records no longer hide later readable tasks.
+
+知识图读取有派生来源的条目时，会批量筛除已停用安全域或缺少当前读者成员资格的条目。其余条目仍逐一校验原始来源、修订和授权。
+
+The Knowledge graph filters out derived entries in inactive domains or domains where a current reader lacks membership in one batch. The remaining entries retain their original-source, revision and authorization checks.
+
+记忆图读取在单次请求内复用身份权限判定，仍逐条核验当前记忆、来源链及安全域授权。
+
+Memory graph reads reuse identity permission decisions within one request while continuing to validate each current Memory, its source chain and security-domain access.
+
+在崖山数据库上沿知识关系查找邻居时，查询同时核对当前用户和 Agent 对起点、邻居的读取权限。升级验收库在 512 MiB 共享池下通过了包含撤权和任务组装的原生回归；共享池容量需结合实际用户数、对象数与负载确定。
+
+On YashanDB, Knowledge relationship queries check the current user’s and Agent’s access to both endpoints. The upgrade validation database passed the native regression suite, including revocation and task assembly, with a 512 MiB shared pool. Size the pool for the deployment’s users, objects and workload.
+
+从 PostgreSQL 实体图检索关联实体时，循环关系会按同一实体编号去重，结果中排除查询起点。
+
+Related-entity searches on PostgreSQL deduplicate entities in cycles and exclude the starting entity from the results.
+
+企业版分配已发布的合规控制模板时，管理员可以按名称或 ID 搜索可见的 Agent，也可以翻页选择目标，再提交分配审批。
+
+When assigning a published compliance profile in Enterprise, administrators can search visible Agents by name or ID, or load more candidates before requesting approval.
+
+在 PostgreSQL 上，审阅者从任务属性图展开已关联的 DB4A2A 派发时，可以核对发送方、接收方和快照摘要。读取上下文正文仍需相应授权。
+
+On PostgreSQL, task reviewers can follow a linked DB4A2A dispatch in the task graph to verify the sender, receiver and snapshot digest. Reading the context body requires its own authorization.
+
+传统智能体管理页可分页加载注册表，查看有权访问的活跃会话和协作记录。请求失败时，页面保留已有记录并提供重试入口。
+
+The legacy Agent Dashboard pages through the registry and shows authorized active sessions and collaborations. If a request fails, the page retains the loaded records and offers a retry.
+
+按授权范围查询实体图时，服务将当前读者身份绑定到可见性条件，并在读取实体详情或遍历关系时检查起点与相邻实体。
+
+Scoped entity graph reads bind the current reader to the visibility filter and check the starting entity and its neighbors when opening details or traversing a relationship.
+
+兼容管理页面使用当前 Dashboard 会话的 CSRF 凭据提交表单。恢复暂停的分支会创建一个会话，重复恢复保留该会话；已关闭的分支拒绝恢复，对不存在的分支执行状态操作返回 404。
+
+Legacy management forms submit the current Dashboard session’s CSRF token. Resuming a paused branch creates one session and repeating the request keeps that session. Closed branches reject resume requests, and state changes on missing branches return 404.
+
+分支上下文链默认返回最早的 50 条记录，按入库时间和上下文 ID 稳定排序。分支统计显示实际会话数。标记经验时会返回已保存的知识 ID；提取经验可先预览错误记录和最近一条摘要，确认后可沿来源关系回查上下文。
+
+Branch history opens on the earliest 50 contexts, ordered by their stored timestamps and IDs. Branch statistics include the recorded session count. Saving a lesson returns its Knowledge ID. Extraction previews error contexts and the latest summary, then links confirmed lessons to their source contexts.
+
+工作区交接会保存分叉时的来源会话。受托审阅者可以从分支查看有权读取的交接会话，并沿其前序关系追溯交接来源。历史记录也可沿已保存的会话关系查询。
+
+Workspace handoffs retain the session at the fork. An authorized reviewer can start at a branch, open its handoff session and follow its recorded predecessor, including for earlier handoffs.
+
+Task 与 Loop 推进 Graph 节点时会指定绑定的运行 ID。同名节点同时就绪时，各次运行独立推进。恢复 PostgreSQL 数据副本后，服务校验 Agent 登录凭据的目标数据库，并可在重新注册时为当前库配置登录。
+
+Task and Loop transitions claim nodes from their bound Graph Run, including when multiple runs have ready nodes with the same name. After a PostgreSQL database is restored, the service checks the destination of stored Agent credentials and can provision a local login on registration.
+
+管理员撤销 Agent 的 `knowledge.read` 后，已签发的 Gateway 令牌再次读取知识时返回 HTTP 403。Oracle 工作区交接现可在新分支写入交接上下文。PostgreSQL 在同名数据库重新部署后注册 Agent 时，会为与旧登录角色重名的新身份创建独立角色。
+
+Revoking an Agent’s `knowledge.read` permission takes effect on the next Gateway knowledge read, including reads with an existing token. Oracle workspace handoff now persists the handoff context on the new branch. PostgreSQL provisions a separate login when a new Agent in a redeployed database would otherwise reuse an unmapped role from a previous installation.
+
+Agent 可用自己的 Gateway Bearer 读取本人任务的属性图。申请令牌和读取时均须具有 `tasks.read` 与 `graphs.read`。接口按实例安全域和对象读取权限返回可核实的来源、步骤、工具调用与业务回执。
+
+Agents can read their own task lineage using a Gateway bearer with both `tasks.read` and `graphs.read`. Issuance and reads check current permissions. Returned evidence is restricted to the instance domain and the Agent's object access.
 
 发送 Agent 可使用具有 `agents.operate` 范围的 Gateway Bearer 令牌发起 DB4A2A 派发。接收者须在可见范围内，双方须能读取指定上下文，实例安全域须与派发一致。审计记录令牌对应的发送 Agent。人工委派仍使用 Dashboard 会话和 CSRF 令牌。
 
@@ -19,6 +99,10 @@ Permission administrators can grant or reset assigned workspace read, workspace 
 Creating a permission delegation now validates the requested data scope correctly. Previously, a valid assigned scope could return HTTP 503.
 
 ## YashanDB deployment requirement / 崖山数据库部署要求
+
+在崖山数据库上，混合知识检索沿关系查找相邻知识时，只返回用户和 Agent 当前都能读取的起点与邻居。修复了双主体权限检查可能导致关系检索报 SQL 内存池错误的问题。
+
+On YashanDB, hybrid Knowledge retrieval follows a relationship only when both the user and the Agent can read both endpoints. This release fixes a SQL memory pool error that could interrupt this permission check.
 
 从川序 v5.0.6 开始，崖山企业版和选择崖山底座的统一社区版均要求 **YashanDB 23.5.8 及以上版本**。现有数据库低于该版本时，请先升级数据库，再安装或升级川序。本次适配验证使用 YashanDB AI Edition 23.5.8.100。部署预检查验应用账号的 `CREATE PROPERTY GRAPH` 权限；授权知识全文检索支持按标题和正文的原生相关性评分排序。
 

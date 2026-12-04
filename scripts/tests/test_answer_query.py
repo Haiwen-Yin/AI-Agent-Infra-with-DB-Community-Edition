@@ -243,6 +243,10 @@ def test_fulltext_uses_shared_lexical_terms_and_keeps_both_authority_predicates(
     from lib import knowledge_candidates
     monkeypatch.setattr(knowledge,'require_reader',Mock())
     monkeypatch.setattr(knowledge.connection,'DATABASE_DIALECT',dialect)
+    if dialect == 'yashandb':
+        # Keep this SQL-shape test offline even inside a native installation.
+        monkeypatch.setattr(knowledge.connection, 'database_version_observation',
+                            lambda: 'YashanDB AI Edition Release 23.5.8.100', raising=False)
     monkeypatch.setattr(embedding_api, 'knowledge_retrieval_adapter', sql_adapter(dialect))
     monkeypatch.setattr(knowledge_candidates, 'native', sql_adapter(dialect))
     query=Mock(return_value=[]);monkeypatch.setattr(embedding_api,'execute_query',query)

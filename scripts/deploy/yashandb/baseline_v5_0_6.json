@@ -3,7 +3,7 @@
   "database": "yashandb",
   "fresh_install": true,
   "deployment": "bootstrap-deployment-agent",
-  "required_terminal_migration": "123_v5_0_6_context_lineage.sql",
+  "required_terminal_migration": "127_v5_0_6_legacy_session_checkpoints.sql",
   "historical_chain": "retained-for-audit",
   "withdrawn_upgrade_sources": [
     "4.4.8"
