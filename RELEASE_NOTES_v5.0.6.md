@@ -2,6 +2,8 @@
 
 Release date / 发布日期 · 2026-12-04
 
+## Defect fixes and reliability / 缺陷修复与稳定性改进
+
 已有安装请在启动新版服务前使用 `--from-version 5.0.6` 完成同版本升级。迁移 126 为新委派保存 UTC 截止时刻，可区分夏令时回拨时重复的本地时间。历史委派沿用原先记录的本地时间。迁移 127 根据原会话、工作区和 Agent 的匹配关系，将缺少分支引用的旧检查点重新关联到活动分支。 工作区 SDK 交接可传入 `expected_session_id`（空工作区传 `None`）。响应丢失后可用原条件重试，前序会话已变更时请调用 `recover_workspace` 核对。Gateway 频道事件可用本页末条消息 ID 作为 `before` 继续读取。
 
 Run the same-version upgrade with `--from-version 5.0.6` before starting the updated service. Migration 126 preserves the UTC instant of new delegation deadlines across repeated local hours. Existing deadlines retain their recorded local time. Migration 127 reconnects legacy checkpoints to their active branch when their session, workspace and Agent establish ownership. SDK callers can pass `expected_session_id` (use `None` for an empty workspace) and reconcile stale retries with `recover_workspace`. To continue paging Gateway channel events, pass the last message ID as `before`.
@@ -98,11 +100,13 @@ Permission administrators can grant or reset assigned workspace read, workspace 
 创建权限委派时，系统现在可以正确校验数据范围。此前，合法的分配范围会触发 HTTP 503。
 Creating a permission delegation now validates the requested data scope correctly. Previously, a valid assigned scope could return HTTP 503.
 
-## YashanDB deployment requirement / 崖山数据库部署要求
-
 在崖山数据库上，混合知识检索沿关系查找相邻知识时，只返回用户和 Agent 当前都能读取的起点与邻居。修复了双主体权限检查可能导致关系检索报 SQL 内存池错误的问题。
 
 On YashanDB, hybrid Knowledge retrieval follows a relationship only when both the user and the Agent can read both endpoints. This release fixes a SQL memory pool error that could interrupt this permission check.
+
+## Core product upgrades and adapter requirements / 核心升级与适配要求
+
+## YashanDB deployment requirement / 崖山数据库部署要求
 
 从川序 v5.0.6 开始，崖山企业版和选择崖山底座的统一社区版均要求 **YashanDB 23.5.8 及以上版本**。现有数据库低于该版本时，请先升级数据库，再安装或升级川序。本次适配验证使用 YashanDB AI Edition 23.5.8.100。部署预检查验应用账号的 `CREATE PROPERTY GRAPH` 权限；授权知识全文检索支持按标题和正文的原生相关性评分排序。
 

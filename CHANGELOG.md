@@ -2,33 +2,51 @@
 
 ## v5.0.6 - 2026-12-04
 
-- Reuse identity permission decisions within each Memory graph read while rechecking current Memory, source and security-domain authority.
-- Scope knowledge-relationship reads to both endpoints and both readers on YashanDB. See the release notes for the shared-pool configuration used in upgrade validation.
-- Correct branch history defaults, repeated resume, saved experience and provenance. Restore legacy Dashboard form submission, pageable Agent activity and Enterprise profile assignment. Fix PostgreSQL task dispatch projection and traversal of cyclic entity relationships.
-
-权限管理员可在智能体业务权限中设置或重置 `ASSIGNED` 范围的 `workspaces.read`、`workspaces.write`、`agents.operate` 和 `graphs.read`。DB4A2A 拒绝无效引用或分支请求时返回 HTTP 400。
-Permission administrators can grant or reset assigned workspace read, workspace write, agent operation and Graph read permissions. Invalid DB4A2A references and branch requests return HTTP 400.
-
-- Fix data-scope validation when creating a permission delegation.
+### 核心升级内容 / Core upgrades
 
 - Guide newly registered Agents through the first managed task, from learning
   and authorized Knowledge reads to private Memory, work checkpoints and receipts.
-- Show the selected database separately from the version in Community Dashboard
-  and Portal, including sign-in, in both languages.
-- Align the application shells with shared controls and review layouts, deep
-  links and interactions across the seven existing targets.
 - Give Enterprise department leaders scoped read-only access to people and
   Agents, including explicitly granted lower-level departments.
 - Record exact task inputs and authorized relationships across tasks, branches,
   DB4A2A dispatch, execution, approved SDD baselines and business receipts.
 - Preview branch merges from the common fork, record each decision, and commit
   the resulting checkpoint and merge evidence together.
-- Keep management Channel rejection reasons visible and insert editable command
-  drafts without optional placeholders for direct reads.
 - Verify the v5.0.5 predecessor's schema and ledger. Apply migrations 122 and
   123 and verify the final schema across all seven deployment targets.
 - Refresh the official site, independent demo, AgentX introduction and bilingual
   product and customer materials.
+
+### 缺陷修复与稳定性改进 / Defect fixes and reliability
+
+- Correct workspace handoff and branch provenance, checkpoint readback, branch
+  history ordering, repeated resume, saved-experience references and legacy
+  management form submission. Restore pagination and retry feedback for Agent
+  activity, and searchable Enterprise profile assignment.
+- Keep task and workspace lineage windows filled with records the current reader
+  can access. Bind Graph node transitions to their Graph Run and preserve A2A
+  status while ready work waits for a Worker.
+- Recheck both readers and both endpoints for YashanDB Knowledge relationships.
+  Reuse identity permission decisions within each Memory graph read while
+  continuing to validate current Memory, source and Security Domain authority.
+- Correct permission-delegation data-scope validation. Reject invalid DB4A2A
+  references or branch requests with HTTP 400, enforce assigned permission
+  boundaries and preserve sender identity in dispatch audit.
+- Fix PostgreSQL cyclic entity traversal and task-dispatch projections, scoped
+  graph visibility, stale-token Knowledge revocation, and database-restore
+  handling for Agent login identities.
+- Preserve existing Channel rejection feedback and make command completion
+  insert editable drafts, omitting optional placeholders for direct reads.
+- On YashanDB, repair the SQL memory-pool failure in dual-principal Knowledge
+  relationship checks. The verified adapter baseline for v5.0.6 is 23.5.8 or
+  later.
+
+### 界面与底座标识 / Interface and backend identity
+
+- Show the selected database separately from the product version in the
+  Unified Community Dashboard, Portal and sign-in page in both languages.
+- Align application shells with shared controls and review layouts, deep links
+  and interactions across the seven existing targets.
 
 ## v5.0.5 - 2026-11-11
 
