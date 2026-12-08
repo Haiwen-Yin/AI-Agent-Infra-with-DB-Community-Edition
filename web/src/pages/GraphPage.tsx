@@ -41,9 +41,12 @@ function RelationshipGraph({ nodes, edges, text, onSelect }: { nodes: Row[]; edg
   const [error, setError] = useState("");
   useEffect(() => {
     let cancelled = false;
+    let fitTimer: number | undefined;
     void loadVisNetwork().then(() => {
       if (cancelled || !container.current || !window.vis) return;
-      network.current?.destroy();
+      const previous = network.current;
+      network.current = null;
+      previous?.destroy();
       const dark = document.documentElement.dataset.theme === "dark";
       const known = new Set(nodes.map((node) => String(node.id)));
       const graphNodes = nodes.map((node) => ({
@@ -70,10 +73,18 @@ function RelationshipGraph({ nodes, edges, text, onSelect }: { nodes: Row[]; edg
         const selected = nodes.find((node) => String(node.id) === String(params.nodes?.[0] || ""));
         if (selected) onSelect(selected);
       });
-      window.setTimeout(() => instance.fit({ animation: false }), 0);
+      fitTimer = window.setTimeout(() => {
+        if (network.current === instance) instance.fit({ animation: false });
+      }, 0);
       setError("");
     }).catch((reason) => setError(reason instanceof Error ? reason.message : String(reason)));
-    return () => { cancelled = true; network.current?.destroy(); network.current = null; };
+    return () => {
+      cancelled = true;
+      if (fitTimer !== undefined) window.clearTimeout(fitTimer);
+      const current = network.current;
+      network.current = null;
+      current?.destroy();
+    };
   }, [nodes, edges]);
   if (error) return <div className="empty-state">{error}</div>;
   if (!nodes.length) return <div className="empty-state">{text("暂无实体关系", "No relationships")}</div>;

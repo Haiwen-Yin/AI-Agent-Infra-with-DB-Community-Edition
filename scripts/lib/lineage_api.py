@@ -169,7 +169,7 @@ def attach_business_receipt(tx, actor, plan_id, object_id, attempt_id, revision_
     return business_receipts.attach(tx, actor, task, object_id, attempt_id, revision_id, digest)
 
 
-def _read_merge(tx, actor, identifier):
+def _read_merge(tx, actor, identifier, *, task_graph_domain=None, task_workspace_ids=None):
     row = tx.query_one(
         "SELECT SOURCE_BRANCH_ID,TARGET_BRANCH_ID,FORK_CONTEXT_ID,RESULT_CONTEXT_ID,EVIDENCE_JSON,CREATED_AT "
         "FROM CX_CONTEXT_MERGES WHERE MERGE_ID=:id", {"id": identifier},
@@ -177,7 +177,13 @@ def _read_merge(tx, actor, identifier):
     if not row:
         raise PermissionError("merge access denied")
     for key in ("source_branch_id", "target_branch_id"):
-        context_merge.authorize_branch(tx, actor, context_merge.branch_row(tx, row[key]))
+        branch = context_merge.branch_row(tx, row[key])
+        if task_graph_domain is None:
+            context_merge.authorize_branch(tx, actor, branch)
+        else:
+            _authorize_task_workspace(tx, actor, branch["workspace_id"], task_graph_domain,
+                                      task_workspace_ids)
+            context_merge.authorize_agent(tx, actor, branch["agent_id"])
     return row
 
 
@@ -224,21 +230,56 @@ def _revision_reference(tx, family, entity, revision):
     return revision
 
 
-def _read(tx, actor, ref):
+def _authorize_task_workspace(tx, actor, workspace_id, domain, workspace_ids):
+    if workspace_ids is None or str(workspace_id) not in workspace_ids:
+        raise PermissionError("workspace is outside the Agent task")
+    identity_api._require(actor, "workspaces.read")
+    workspace = tx.query_one(
+        "SELECT WORKSPACE_ID, WORKSPACE_NAME, OWNER_USER_ID, CURRENT_AGENT_ID, STATUS "
+        "FROM WORKSPACES WHERE WORKSPACE_ID=:id",
+        {"id": context_merge.native_id(workspace_id)},
+    )
+    if (not workspace or workspace["status"] != "ACTIVE"
+            or not task_origins._domain_member(tx, actor, domain)
+            or not workspace.get("current_agent_id")
+            or not task_origins._domain_member(tx, workspace["current_agent_id"], domain)):
+        raise PermissionError("workspace outside Agent security domain")
+    return workspace
+
+
+def _read(tx, actor, ref, *, task_graph_domain=None, task_workspace_ids=None):
     identifier = ref.identifier
     if ref.kind == "TASK":
         row = _read_task(tx, actor, identifier)
         return row, _node(ref, label=row["goal"], status=row["status"], created_at=row["created_at"])
     if ref.kind == "BRANCH":
         row = context_merge.branch_row(tx, identifier)
-        context_merge.authorize_branch(tx, actor, row)
+        if task_graph_domain is None:
+            context_merge.authorize_branch(tx, actor, row)
+        else:
+            _authorize_task_workspace(tx, actor, row["workspace_id"], task_graph_domain,
+                                      task_workspace_ids)
+            context_merge.authorize_agent(tx, actor, row["agent_id"])
         return row, _node(ref, label=row["branch_name"], status=row["status"])
     if ref.kind == "WORKSPACE":
-        row = context_merge.authorize_workspace(tx, actor, identifier, operation="workspaces.read")
+        if task_graph_domain is None:
+            row = context_merge.authorize_workspace(tx, actor, identifier, operation="workspaces.read")
+        else:
+            row = _authorize_task_workspace(tx, actor, identifier, task_graph_domain,
+                                            task_workspace_ids)
         return row, _node(ref, label=row["workspace_name"], status=row["status"])
     if ref.kind == "CONTEXT":
         row = context_merge.context_row(tx, identifier)
-        context_merge.authorize_context(tx, actor, row)
+        if task_graph_domain is None:
+            context_merge.authorize_context(tx, actor, row)
+        else:
+            _authorize_task_workspace(tx, actor, row["workspace_id"], task_graph_domain,
+                                      task_workspace_ids)
+            context_merge.authorize_agent(tx, actor, row["agent_id"])
+            if row["agent_id"] == actor:
+                db4a2a._check_context_reader(actor, str(row["context_id"]))
+            if str(row["visibility"]).upper() == "PRIVATE" and actor != row["agent_id"]:
+                raise PermissionError("private context unavailable to this task Agent")
         return row, _node(ref, context_type=row["context_type"], created_at=row["created_at"],
                           source_kind="CONTEXT", source_id=identifier, revision_id=identifier,
                           digest=db4a2a.context_snapshot(row["context_data"]))
@@ -251,10 +292,20 @@ def _read(tx, actor, ref):
         )
         if not row or not row["workspace_id"] or not row["agent_id"]:
             raise PermissionError("workspace session unavailable")
-        context_merge.authorize_workspace(tx, actor, row["workspace_id"], operation="workspaces.read")
+        if task_graph_domain is None:
+            context_merge.authorize_workspace(tx, actor, row["workspace_id"], operation="workspaces.read")
+        else:
+            _authorize_task_workspace(tx, actor, row["workspace_id"], task_graph_domain,
+                                      task_workspace_ids)
         context_merge.authorize_agent(tx, actor, row["agent_id"])
         if row["branch_id"] is not None:
-            context_merge.authorize_branch(tx, actor, context_merge.branch_row(tx, row["branch_id"]))
+            branch = context_merge.branch_row(tx, row["branch_id"])
+            if task_graph_domain is None:
+                context_merge.authorize_branch(tx, actor, branch)
+            else:
+                _authorize_task_workspace(tx, actor, branch["workspace_id"], task_graph_domain,
+                                          task_workspace_ids)
+                context_merge.authorize_agent(tx, actor, branch["agent_id"])
         status = "ACTIVE" if row["is_active"] in {True, "Y"} else "INACTIVE"
         return row, _node(ref, status=status, created_at=row["created_at"])
     if ref.kind == "MESSAGE":
@@ -263,7 +314,8 @@ def _read(tx, actor, ref):
                           security_domain_id=row["security_domain_id"],
                           created_at=row["created_at"], digest=row["content_digest"])
     if ref.kind == "MERGE":
-        row = _read_merge(tx, actor, identifier)
+        row = _read_merge(tx, actor, identifier, task_graph_domain=task_graph_domain,
+                          task_workspace_ids=task_workspace_ids)
         return row, _node(ref, status="MERGED", created_at=row["created_at"])
     if ref.kind == "DB4A2A":
         row = _read_dispatch(tx, actor, identifier)
@@ -716,7 +768,25 @@ def _agent_task_in_domain(tx, actor, domain, task):
     return {item["security_domain_id"] for item in domains} == {domain}
 
 
-def _agent_evidence_in_domain(ref, row, domain, root):
+def _agent_workspace_ids(tx, task):
+    workspace_ids = {
+        str(item["workspace_id"])
+        for item in tx.query(
+            "SELECT WORKSPACE_ID FROM WORKSPACE_TASKS WHERE PLAN_ID=:id",
+            {"id": task["plan_id"]},
+        )
+    }
+    if task.get("branch_id"):
+        branch = tx.query_one(
+            "SELECT WORKSPACE_ID FROM CONTEXT_BRANCHES WHERE BRANCH_ID=:id",
+            {"id": context_merge.native_id(task["branch_id"])},
+        )
+        if branch:
+            workspace_ids.add(str(branch["workspace_id"]))
+    return workspace_ids
+
+
+def _agent_evidence_in_domain(tx, actor, ref, row, domain, root, task):
     if ref.kind == "TASK":
         return ref == root
     if ref.kind in {"STEP", "TOOL_CALL"}:
@@ -728,6 +798,23 @@ def _agent_evidence_in_domain(ref, row, domain, root):
         return False
     if ref.kind == "CONTINUITY" and str(row["canonical_task_id"]) != root.identifier:
         return False
+    if ref.kind in {"WORKSPACE", "BRANCH", "SESSION", "CONTEXT", "MERGE"}:
+        workspace_ids = _agent_workspace_ids(tx, task)
+        if not workspace_ids:
+            return False
+        if ref.kind == "WORKSPACE":
+            return str(row["workspace_id"]) in workspace_ids
+        if ref.kind in {"BRANCH", "SESSION", "CONTEXT"}:
+            if str(row["workspace_id"]) not in workspace_ids:
+                return False
+            agent_id = row.get("agent_id")
+            return bool(agent_id and task_origins._domain_member(tx, agent_id, domain))
+        for branch_id in (row["source_branch_id"], row["target_branch_id"]):
+            branch = context_merge.branch_row(tx, branch_id)
+            if (not branch or str(branch["workspace_id"]) not in workspace_ids
+                    or not task_origins._domain_member(tx, branch["agent_id"], domain)):
+                return False
+        return True
     return row.get("security_domain_id") == domain
 
 
@@ -746,6 +833,7 @@ def inspect(actor, kind, identifier, *, depth=2, limit=40, agent_domain=None):
         ):
             raise PermissionError("task outside Agent domain")
         visible = {root: (row, node)}
+        task_workspace_ids = _agent_workspace_ids(tx, row) if agent_domain is not None else None
         frontier = deque([(root, 0)])
         denied = set()
         edges = {}
@@ -761,6 +849,7 @@ def inspect(actor, kind, identifier, *, depth=2, limit=40, agent_domain=None):
                 if agent_domain is not None and other.kind not in {
                     "TASK", "STEP", "TOOL_CALL", "TASK_SOURCE", "CONTINUITY", "BUSINESS_OBJECT",
                     "BUSINESS_RECEIPT", "MESSAGE", *REVISION_KINDS.values(),
+                    "WORKSPACE", "BRANCH", "SESSION", "CONTEXT", "MERGE",
                 }:
                     continue
                 if other not in visible:
@@ -771,9 +860,18 @@ def inspect(actor, kind, identifier, *, depth=2, limit=40, agent_domain=None):
                                 tx, actor, current.identifier, other.identifier)
                             item = (dispatch_row, _dispatch_node(other, dispatch_row, access_basis="TASK_LINK"))
                         else:
-                            item = _read(tx, actor, other)
+                            scoped_workspace_read = agent_domain is not None and other.kind in {
+                                "WORKSPACE", "BRANCH", "SESSION", "CONTEXT", "MERGE",
+                            }
+                            if scoped_workspace_read:
+                                item = _read(
+                                    tx, actor, other, task_graph_domain=agent_domain,
+                                    task_workspace_ids=task_workspace_ids,
+                                )
+                            else:
+                                item = _read(tx, actor, other)
                         if agent_domain is not None and not _agent_evidence_in_domain(
-                            other, item[0], agent_domain, root
+                            tx, actor, other, item[0], agent_domain, root, visible[root][0]
                         ):
                             raise PermissionError("evidence outside Agent domain")
                     except (PermissionError, ContinuityError):

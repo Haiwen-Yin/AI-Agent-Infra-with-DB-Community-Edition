@@ -5101,7 +5101,7 @@ class VisHandler(BaseHTTPRequestHandler):
                 html = f.read()
             timeout = _session_timeout()
             html = html.replace('5.0.6', VERSION)
-            html = html.replace('2026-12-04', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
+            html = html.replace('2026-12-08', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
             html = html.replace('{{DB_DISPLAY}}', _product_database_display())
             html = html.replace('{{EDITION_TIER}}', _product_tier())
             html = html.replace(

@@ -77,6 +77,63 @@ def test_v501_live_contract_accepts_v500_network_policy_successor(tmp_path, monk
     assert all(value["passed"] for value in result["steps"].values())
 
 
+def test_v506_live_contract_accepts_historical_v500_v501_and_v502_rows(tmp_path, monkeypatch):
+    runner = importlib.import_module("migration_runner")
+    names = (
+        "102_v5_0_0_network_access.sql", "103_v5_0_1_memory_quality.sql",
+        "104_v5_0_1_context_assets.sql", "105_v5_0_1_answer_quality.sql",
+        "106_v5_0_2_model_capacity.sql", "107_v5_0_2_processing_recovery.sql",
+        "108_v5_0_2_governed_model_turns.sql", "109_v5_0_2_observed_answer_reviews.sql",
+    )
+    paths = {name: tmp_path / name for name in names}
+    for path in paths.values():
+        path.write_text("-- test migration\n")
+    recorded_versions = {
+        names[0]: "5.0.2",
+        names[1]: "5.0.2",
+        names[2]: "5.0.2",
+        names[3]: "5.0.2",
+        names[4]: "5.0.2",
+        names[5]: "5.0.2",
+        names[6]: "5.0.2",
+        names[7]: "5.0.2",
+    }
+    rows = {
+        (name, version): {"status": "APPLIED", "checksum": name[:3] + "-digest"}
+        for name, version in recorded_versions.items()
+    }
+    monkeypatch.setattr(validator, "_migration_path", lambda _db, name: paths[name])
+    monkeypatch.setattr(runner, "_step_row", lambda _c, _db, path, *, version=None: rows.get((path.name, version)))
+    monkeypatch.setattr(runner, "_checksum", lambda path: path.name[:3] + "-digest")
+    monkeypatch.setattr(runner, "_step_objects_complete", lambda *_a, **_kw: True)
+
+    result = validator._capture_v501_migrations(object(), "pg", "5.0.6", names)
+
+    assert result["passed"] is True
+    assert {entry["version"] for entry in result["steps"].values()} == {"5.0.2"}
+
+
+def test_v506_live_contract_does_not_fall_back_past_latest_present_bad_row(tmp_path, monkeypatch):
+    runner = importlib.import_module("migration_runner")
+    name = "103_v5_0_1_memory_quality.sql"
+    path = tmp_path / name
+    path.write_text("-- test migration\n")
+    rows = {
+        (name, "5.0.5"): {"status": "APPLIED", "checksum": "wrong-digest"},
+        (name, "5.0.2"): {"status": "APPLIED", "checksum": "103-digest"},
+    }
+    monkeypatch.setattr(validator, "_migration_path", lambda _db, _name: path)
+    monkeypatch.setattr(runner, "_step_row", lambda _c, _db, _path, *, version=None: rows.get((name, version)))
+    monkeypatch.setattr(runner, "_checksum", lambda _path: "103-digest")
+    monkeypatch.setattr(runner, "_step_objects_complete", lambda *_a, **_kw: True)
+
+    result = validator._capture_v501_migrations(object(), "pg", "5.0.6", (name,))
+
+    assert result["passed"] is False
+    assert result["steps"][name]["version"] == "5.0.5"
+    assert result["steps"][name]["checksum_matches"] is False
+
+
 @pytest.mark.parametrize("failure", ["ledger", "checksum", "objects"])
 def test_v501_live_contract_blocks_incomplete_migration(tmp_path, monkeypatch, failure):
     runner = importlib.import_module("migration_runner")

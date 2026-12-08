@@ -1,20 +1,20 @@
 # v5.0.6 release notes / 版本说明
 
-Release date / 发布日期 · 2026-12-04
+Release date / 发布日期 · 2026-12-08
 
 ## Defect fixes and reliability / 缺陷修复与稳定性改进
 
-已有安装请在启动新版服务前使用 `--from-version 5.0.6` 完成同版本升级。迁移 126 为新委派保存 UTC 截止时刻，可区分夏令时回拨时重复的本地时间。历史委派沿用原先记录的本地时间。迁移 127 根据原会话、工作区和 Agent 的匹配关系，将缺少分支引用的旧检查点重新关联到活动分支。 工作区 SDK 交接可传入 `expected_session_id`（空工作区传 `None`）。响应丢失后可用原条件重试，前序会话已变更时请调用 `recover_workspace` 核对。Gateway 频道事件可用本页末条消息 ID 作为 `before` 继续读取。
+迁移 126 为新委派保存 UTC 截止时刻，可区分夏令时回拨时重复的本地时间。历史委派沿用原先记录的本地时间。迁移 127 根据原会话、工作区和 Agent 的匹配关系，将缺少分支引用的旧检查点重新关联到活动分支。工作区 SDK 交接可传入 `expected_session_id`（空工作区传 `None`）。响应丢失后可用原条件重试，前序会话已变更时请调用 `recover_workspace` 核对。Gateway 频道事件可用本页末条消息 ID 作为 `before` 继续读取。
 
-Run the same-version upgrade with `--from-version 5.0.6` before starting the updated service. Migration 126 preserves the UTC instant of new delegation deadlines across repeated local hours. Existing deadlines retain their recorded local time. Migration 127 reconnects legacy checkpoints to their active branch when their session, workspace and Agent establish ownership. SDK callers can pass `expected_session_id` (use `None` for an empty workspace) and reconcile stale retries with `recover_workspace`. To continue paging Gateway channel events, pass the last message ID as `before`.
+Migration 126 preserves the UTC instant of new delegation deadlines across repeated local hours. Existing deadlines retain their recorded local time. Migration 127 reconnects legacy checkpoints to their active branch when their session, workspace and Agent establish ownership. SDK callers can pass `expected_session_id` (use `None` for an empty workspace) and reconcile stale retries with `recover_workspace`. To continue paging Gateway channel events, pass the last message ID as `before`.
 
 工作区 SDK 在同一事务中完成交接。中断会回滚本次交接，并发交接按工作区顺序执行。创建委派时会拒绝已经到期的截止时间；含时区的时间按对应时刻生效，无时区的时间按数据库会话当地时间解释。
 
 Workspace SDK handoffs commit in one transaction. An interrupted handoff rolls back, and concurrent handoffs on one workspace execute in sequence. Delegation creation rejects elapsed deadlines. Timestamps with an offset identify an absolute instant; timestamps without an offset use the database session's local time.
 
-从检查点创建并行分支或交接分支时，分支树与属性图会指向该检查点所属的父分支。已有 v5.0.6 安装请执行同版本升级，迁移 125 会依据同一工作区的分叉检查点校正历史记录。
+从检查点创建并行分支或交接分支时，分支树与属性图会指向该检查点所属的父分支。迁移 125 会依据同一工作区的分叉检查点校正历史记录。
 
-Parallel and handoff branches now inherit their parent from the fork checkpoint. For existing v5.0.6 installations, run the same-version upgrade to apply migration 125 and reconcile historical parents from checkpoints in the same workspace.
+Parallel and handoff branches inherit their parent from the fork checkpoint. Migration 125 reconciles historical parents using fork checkpoints in the same workspace.
 
 SDK 工作区交接从前序会话及其分支选择最近的可读上下文，避免引用并行分支中尚未合并的建议。上下文历史按数据库原始时间戳排序。
 
@@ -104,6 +104,18 @@ Creating a permission delegation now validates the requested data scope correctl
 
 On YashanDB, hybrid Knowledge retrieval follows a relationship only when both the user and the Agent can read both endpoints. This release fixes a SQL memory pool error that could interrupt this permission check.
 
+包内实时数据库验证器会向前检查 v5.0.x 的历史迁移台账，并继续核验匹配记录的状态、SQL 校验和与数据库对象。已正确应用于 v5.0.0、v5.0.1 或 v5.0.2 的迁移，不会再被后续 v5.0.x 版本误报为缺失。
+
+The packaged live database validator searches historical v5.0.x migration ledgers and still checks the matched row's status, SQL checksum and database objects. Migrations correctly applied under v5.0.0, v5.0.1 or v5.0.2 are no longer reported missing by a later v5.0.x release.
+
+快速切离 Graph 页面时，页面会取消待执行的图布局调整。OpenAPI 为正式列出的接口保留唯一操作标识，历史兼容路径仍可调用。
+
+Leaving the Graph page cancels any pending layout adjustment. Documented OpenAPI operations have unique identifiers, and legacy compatibility routes remain callable.
+
+已登录的用户重新登录 Dashboard 时，浏览器会使用新会话和匹配的 CSRF 凭据。重新登录后可继续执行入口权限管理等写入操作。
+
+Signing in to Dashboard again now keeps the new session cookie and its matching CSRF token together. Authorized changes, including updates to entry access, can continue in the new session.
+
 ## Core product upgrades and adapter requirements / 核心升级与适配要求
 
 ## YashanDB deployment requirement / 崖山数据库部署要求
@@ -184,18 +196,15 @@ AgentX uses the PostgreSQL/OpenTenBase foundation through the pg adapter.
 
 ## Upgrade and verification / 升级与验证
 
-All five packages and seven deployment targets passed isolated fresh
-installation and same-product, same-backend upgrades from v5.0.5, covering 14
-paths. Upgrades check the predecessor's native schema and migration ledger.
-Migration 122 adds department-leader scope, and migration 123 adds task lineage
-and branch merge evidence. Follow the matching package README and deployment
-guide. Back up the database before upgrading and run the independent `verify`
-step afterward.
+Each of the seven deployment targets supports a fresh installation and an
+upgrade from v5.0.5 with the same product and database. Follow the package
+README and deployment guide. Back up the database, run `upgrade --from-version
+5.0.5` with the new package and then use `verify` to confirm terminal migration
+127. The upgrade checks the predecessor's native schema and migration ledger.
 
-五个软件包、七个部署目标均通过隔离新装及同产品、同底座的 v5.0.5 升级验证，
-共 14 条路径。升级会核对前版的原生结构与迁移台账。迁移 122 增加部门负责人权限
-范围，迁移 123 增加任务溯源和分支合并证据。请按对应包的 README 与部署指南操作，
-升级前备份数据库，升级后独立运行 `verify`。
+七个部署目标均支持新装，以及从同产品、同底座的 v5.0.5 升级。请按对应包的 README
+与部署指南操作。先备份数据库，再用新包执行 `upgrade --from-version 5.0.5`，最后用
+`verify` 核对终点迁移 127。升级会核对前版的原生结构与迁移台账。
 
 ## Organization visibility / 组织可见范围
 

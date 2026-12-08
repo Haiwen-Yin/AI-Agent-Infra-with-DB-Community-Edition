@@ -2131,12 +2131,12 @@ def _capture_v501_migrations(cursor: Any, database: str, target_version: str,
     for name in names:
         path = _migration_path(database, name)
         versions = [target_version]
-        if name == "102_v5_0_0_network_access.sql" and target_version in {"5.0.1", "5.0.2"}:
-            if target_version == "5.0.2":
-                versions.append("5.0.1")
-            versions.append("5.0.0")
-        if target_version == "5.0.2" and name in V501_MIGRATION_SCRIPTS[-3:]:
-            versions.append("5.0.1")
+        try:
+            release = tuple(int(part) for part in target_version.split(".")[:3])
+        except ValueError:
+            release = ()
+        if len(release) == 3 and release[:2] == (5, 0):
+            versions.extend(f"5.0.{patch}" for patch in range(release[2] - 1, -1, -1))
         observation = None
         for version in dict.fromkeys(versions):
             try:

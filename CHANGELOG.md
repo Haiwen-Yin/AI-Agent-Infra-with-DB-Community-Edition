@@ -1,6 +1,6 @@
 # Changelog
 
-## v5.0.6 - 2026-12-04
+## v5.0.6 - 2026-12-08
 
 ### 核心升级内容 / Core upgrades
 
@@ -12,8 +12,8 @@
   DB4A2A dispatch, execution, approved SDD baselines and business receipts.
 - Preview branch merges from the common fork, record each decision, and commit
   the resulting checkpoint and merge evidence together.
-- Verify the v5.0.5 predecessor's schema and ledger. Apply migrations 122 and
-  123 and verify the final schema across all seven deployment targets.
+- Verify the v5.0.5 predecessor's schema and ledger, apply the selected
+  database migrations and verify terminal migration 127.
 - Refresh the official site, independent demo, AgentX introduction and bilingual
   product and customer materials.
 
@@ -40,6 +40,13 @@
 - On YashanDB, repair the SQL memory-pool failure in dual-principal Knowledge
   relationship checks. The verified adapter baseline for v5.0.6 is 23.5.8 or
   later.
+- Fix the packaged live database validator so later v5.0.x releases recognize
+  correctly applied v5.0.0–v5.0.2 migration ledger rows while retaining status,
+  checksum and object verification.
+- Cancel pending Graph layout work when the view closes. Preserve unique
+  OpenAPI operation identifiers and keep legacy compatibility routes callable.
+- Keep the new Dashboard session cookie and CSRF token paired after a user
+  signs in again, so authorized writes can proceed in the new session.
 
 ### 界面与底座标识 / Interface and backend identity
 

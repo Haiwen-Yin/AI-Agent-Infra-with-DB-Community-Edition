@@ -140,6 +140,61 @@ def test_legacy_cookie_name_uses_entry_scope_and_fastapi_runtime_port():
     assert "dashboard_session_id" in function
 
 
+def test_dashboard_relogin_keeps_the_new_cookie_and_csrf_together(monkeypatch):
+    from contextlib import closing
+    from fastapi.testclient import TestClient
+    from lib import network_access
+    import web_app
+
+    sessions = {}
+    policy = {"idle_timeout_seconds": 300, "absolute_timeout_seconds": 3600, "version": 1}
+    monkeypatch.setattr(network_access.policy_cache, "get", lambda: network_access.Policy(1, False, "ALLOWLIST", ()))
+    monkeypatch.setattr(web_app.platform_capabilities, "is_enabled", lambda capability: capability == "users")
+    monkeypatch.setattr(web_app, "_session_policy", lambda _scope: policy)
+    monkeypatch.setattr(web_app, "_local_node_id", lambda: "node")
+    monkeypatch.setattr(security_lifecycle, "is_login_locked", lambda _name: False)
+    monkeypatch.setattr(security_lifecycle, "mfa_required", lambda _principal: False)
+    monkeypatch.setattr(security_lifecycle, "record_login_success", lambda _principal: None)
+    monkeypatch.setattr(identity_api, "authenticate_local", lambda username, _password: {
+        "principal_id": "admin-principal", "user_id": "admin-user", "username": username,
+    })
+    monkeypatch.setattr(identity_api, "entry_allowed", lambda *_args: True)
+    monkeypatch.setattr(identity_api, "is_global_read_only_principal", lambda _principal: False)
+    monkeypatch.setattr(identity_api, "effective_access", lambda *_args: {"decision": "ALLOW"})
+    monkeypatch.setattr(identity_api, "resolve_session", lambda raw, **_kwargs: sessions.get(raw))
+    changes = []
+    monkeypatch.setattr(identity_api, "set_entry_access", lambda *args: changes.append(args) or {"app_enabled": False})
+
+    def create_session(principal_id, user_id, _node, **_kwargs):
+        issued = len(sessions) + 1
+        session_id, csrf_token = f"session-{issued}", f"csrf-{issued}"
+        sessions[session_id] = {"principal_id": principal_id, "user_id": user_id, "mfa_level": "NONE",
+                                "csrf_digest": hashlib.sha256(csrf_token.encode()).hexdigest()}
+        return {"session_id": session_id, "csrf_token": csrf_token}
+
+    monkeypatch.setattr(identity_api, "create_session", create_session)
+    client = TestClient(web_app.app, base_url="http://127.0.0.1:8154", client=("127.0.0.1", 43007))
+    with closing(client):
+        credentials = {"username": "admin", "password": "fixture-password"}
+        first = client.post("/api/auth/login", json=credentials)
+        second = client.post("/api/auth/login", json=credentials)
+        assert first.status_code == second.status_code == 200
+        cookie_name = "dashboard_session_id_8154"
+        assert first.cookies[cookie_name] == "session-1"
+        assert second.cookies[cookie_name] == client.cookies[cookie_name] == "session-2"
+        assert len([header for header in second.headers.get_list("set-cookie")
+                    if header.startswith(cookie_name + "=")]) == 1
+
+        route = "/api/users/owned-user/entry-access"
+        payload = {"app_enabled": False, "reason": "Verify the new session"}
+        response = client.post(route, json=payload, headers={"X-CSRF-Token": first.json()["csrf_token"]})
+        assert response.status_code == 403 and changes == []
+        response = client.post(route, json=payload, headers={"X-CSRF-Token": second.json()["csrf_token"]})
+        assert response.status_code == 200
+        assert changes == [("admin-principal", "owned-user", False, payload["reason"])]
+        assert response.cookies[cookie_name] == "session-2"
+
+
 def test_system_admin_channel_inventory_uses_global_scope(monkeypatch):
     captured = {}
     monkeypatch.setattr(identity_api, "_require", lambda *_args: None)

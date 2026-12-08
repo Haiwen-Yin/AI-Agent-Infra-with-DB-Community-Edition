@@ -808,6 +808,14 @@ def test_react_graph_explorer_uses_authoritative_definition_and_type_fields():
     assert 'text("类型", "Type")' not in graph_page.split('view === "definitions"', 1)[1].split('view === "types"', 1)[0]
 
 
+def test_react_relationship_graph_cancels_fit_after_network_cleanup():
+    graph_page = (Path(__file__).resolve().parents[1] / "web" / "src" / "pages" / "GraphPage.tsx").read_text(encoding="utf-8")
+    assert "let fitTimer: number | undefined;" in graph_page
+    assert "if (network.current === instance) instance.fit({ animation: false });" in graph_page
+    assert "if (fitTimer !== undefined) window.clearTimeout(fitTimer);" in graph_page
+    assert graph_page.index("network.current = null;", graph_page.index("return () =>")) < graph_page.index("current?.destroy();", graph_page.index("return () =>"))
+
+
 def test_experimental_graph_risk_levels_are_localized():
     graph = (TEMPLATES_DIR / "graph.html").read_text(encoding="utf-8")
     assert "riskLevelLabels={LOW:['低','Low'],MEDIUM:['中','Medium'],HIGH:['高','High']}" in graph

@@ -340,10 +340,14 @@ async def clear_agent_database_context(request: Request, call_next):
             "/portal/api/agent/release",
         }
         if session and raw_session_id and request.url.path not in session_exit_paths and response.status_code < 400:
-            _set_session_cookie(response, {"session_id": raw_session_id}, session_scope, request.url.port)
-            expires_at = _browser_session_expiry(session.get("expires_at"))
-            if expires_at:
-                response.headers["X-Session-Expires-At"] = expires_at
+            cookie_name = _cookie_name(session_scope, request.url.port)
+            # A login can replace the incoming session and issue a new CSRF token.
+            # Preserve the cookie written by the route as the browser's session.
+            if not any(header.startswith(cookie_name + "=") for header in response.headers.getlist("set-cookie")):
+                _set_session_cookie(response, {"session_id": raw_session_id}, session_scope, request.url.port)
+                expires_at = _browser_session_expiry(session.get("expires_at"))
+                if expires_at:
+                    response.headers["X-Session-Expires-At"] = expires_at
         return response
     finally:
         clear_context = getattr(connection, "set_agent_context", None)
@@ -7452,7 +7456,7 @@ from lib.a2a_http_routes import install as _install_standard_a2a
 _install_standard_a2a(app, _continuity_gateway_action, _schema_owner_context)
 
 
-@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
 async def legacy_compatibility(path: str, request: Request) -> Response:
     """Keep every existing Dashboard, Portal and Agent API route available."""
     normalized = "/" + path

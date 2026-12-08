@@ -6,14 +6,15 @@
 
 ## Current contract
 
-Run the same-version upgrade with `--from-version 5.0.6` before starting the updated service. Migration 126 preserves the UTC instant of new delegation deadlines across repeated local hours. Existing deadlines retain their recorded local time. Migration 127 reconnects legacy checkpoints to their active branch when their session, workspace and Agent establish ownership.
+Migration 126 preserves the UTC instant of new delegation deadlines across repeated local hours. Existing deadlines retain their recorded local time. Migration 127 reconnects legacy checkpoints to their active branch when their session, workspace and Agent establish ownership.
 
 For v5.0.6, use the generated baseline and the explicit upgrade source
 v5.0.5. On PostgreSQL, Oracle and YashanDB, migration 122
 adds department leader visibility settings and 123 adds context merge and task
 provenance records. Oracle and PostgreSQL append migration 124 for individual context read grants. Migration 125 reconciles checkpoint-derived branch parents. Upgrade verifies predecessor objects and applied SQL
-digests before applying the missing migrations. To upgrade an existing
-v5.0.6 installation, use `--from-version 5.0.6`.
+digests before applying the missing migrations. Back up the database before
+running `upgrade --from-version 5.0.5` with the new package.
+Run `verify` independently after the upgrade.
 [Property graph guide](property-graph-lineage.md)
 
 This package supports **oracle, pg, yashandb**. Its generated baseline manifest and
