@@ -10,6 +10,7 @@ import PrincipalPicker from "./PrincipalPicker";
 import ToolsCatalog from "./ToolsCatalog";
 import ModelEndpointCapacity from "./ModelEndpointCapacity";
 import PlatformLearning from "./PlatformLearning";
+import SourcePassageEvidence from "./SourcePassageEvidence";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -3341,6 +3342,9 @@ function DataPage({
             text={text}
           />
         )}
+        {page === "tasks" && detail?.plan_id != null && (
+          <TaskAttemptEvidence key={String(detail.plan_id)} planId={String(detail.plan_id)} lang={lang} text={text} />
+        )}
         {page === "knowledge" && detail && (
           <InfoPanel title={text("知识可见范围", "Knowledge visibility")} text={text}>
             <p className="cx-form-hint">
@@ -3500,6 +3504,63 @@ function SearchLineage({ lang, text }: {
   );
 }
 
+function TaskAttemptEvidence({ planId, lang, text }: { planId: string; lang: Lang; text: (zh: string, en: string) => string }) {
+  const [cursor, setCursor] = useState("");
+  const [attempt, setAttempt] = useState("");
+  const [showDefect, setShowDefect] = useState(false);
+  const taskPath = `/api/tasks/${encodeURIComponent(planId)}`;
+  const endpoint = `${taskPath}/attempts`;
+  const page = usePageResource<Row>(endpoint + (cursor ? `?after=${encodeURIComponent(cursor)}` : ""), api, {});
+  const timeline = usePageResource<Row>(attempt ? `${endpoint}/${encodeURIComponent(attempt)}/timeline` : null, api, {});
+  const defect = usePageResource<Row>(showDefect ? `${taskPath}/defect-evidence` : null, api, {});
+  const titles: Record<string, [string, string]> = {
+    retrieval: ["知识检索", "Retrieval"], assembly: ["上下文组装", "Context preparation"],
+    input: ["输入回执", "Input receipt"], transport: ["模型请求", "Model request"],
+    outcome: ["执行结果", "Execution outcome"], recovery: ["恢复记录", "Recovery"],
+  };
+  return <InfoPanel title={text("任务执行证据", "Task execution evidence")} text={text}>
+    {page.error && <p role="alert">{page.error}</p>}
+    {page.loading ? <PageLoading text={text} /> : <DataTable
+      headers={[text("尝试", "Attempt"), text("执行方式", "Execution type"), text("状态", "Status"), text("开始时间", "Started")]}
+      rows={(page.data.items || []).map((item: Row) => [
+        <button key={item.attempt_id} type="button" className="small-button" aria-pressed={attempt === item.attempt_id} onClick={() => setAttempt(item.attempt_id)}>{item.attempt_id}</button>,
+        displayRowValue(lang, item.link_kind), displayRowValue(lang, item.status), formatDateTime(item.started_at),
+      ])}
+      empty={text("没有可读取的执行尝试", "No execution attempt is readable")} text={text} />}
+    {cursor && <button type="button" className="small-button" onClick={() => { setCursor(""); setAttempt(""); }}>{text("返回首页", "First page")}</button>}
+    {page.data.next_cursor && <button type="button" className="small-button" onClick={() => { setCursor(page.data.next_cursor); setAttempt(""); }}>{text("下一页", "Next page")}</button>}
+    {timeline.error && <p role="alert">{timeline.error}</p>}
+    {timeline.loading && <PageLoading text={text} />}
+    {timeline.data.stages && Object.entries(titles).map(([stage, label]) => {
+      const value = timeline.data.stages[stage];
+      if (!value) return null;
+      return <details key={stage} open={stage === "outcome"}>
+        <summary>{text(...label)} · {value.status === "OBSERVED" ? text("有记录", "Observed") : text("未观测", "Unobserved")}</summary>
+        {value.records.map((record: Row, index: number) => <RecordDetails key={index} value={record} text={text} raw={false} />)}
+        {value.limit_reached && <p>{text("已达到本阶段的显示上限。", "This stage reached its display limit.")}</p>}
+      </details>;
+    })}
+    <details onToggle={event => setShowDefect(event.currentTarget.open)}>
+      <summary>{text("缺陷复验证据", "Defect regression evidence")}</summary>
+      {defect.loading && <PageLoading text={text} />}
+      {defect.error && <p role="alert">{defect.error}</p>}
+      {defect.data.status === "UNOBSERVED" && <p>{text("此任务没有记录缺陷证据。", "This task has no recorded defect evidence.")}</p>}
+      {defect.data.evidence && <>
+        <p>{defect.data.evidence.defect_id} · {defect.data.status === "APPROVED" ?
+          text("审核已通过", "Review approved") : text("待审核", "Pending review")}</p>
+        <RecordDetails value={{ fix_commit: defect.data.evidence.fix_commit, spec_scenario: defect.data.evidence.spec_scenario,
+          revision: defect.data.revision, digest: defect.data.digest }} text={text} raw={false} />
+        <DataTable headers={[text("验证目标", "Target"), text("路径", "Track"), text("结果", "Outcome"), text("软件包摘要", "Package digest")]}
+          rows={defect.data.evidence.regression.map((run: Row) => [
+            run.target, displayRowValue(lang, run.track), displayRowValue(lang, run.outcome),
+            run.package_sha256 ? <code key={run.step_id} className="continuity-body">{run.package_sha256}</code> : "—",
+          ])}
+          empty={text("尚无复测记录", "No regression attempts recorded")} text={text} />
+      </>}
+    </details>
+  </InfoPanel>;
+}
+
 function LineageView({
   kind, identifier, lang, text,
 }: {
@@ -3544,7 +3605,10 @@ function LineageView({
       )}
       {selected && (
         <RecordDetails value={Object.fromEntries(Object.entries(selected)
-          .filter(([key, value]) => !["id", "label", "object_id"].includes(key) && value != null))} text={text} />
+          .filter(([key, value]) => !["id", "label", "object_id", "source_passage"].includes(key) && value != null))} text={text} />
+      )}
+      {(selected || focused)?.source_passage && (
+        <SourcePassageEvidence key={(selected || focused).id} passage={(selected || focused).source_passage} request={api} text={text} />
       )}
       {selected?.entity_type === "MERGE" && (
         <MergeEvidence key={selected.object_id} mergeId={selected.object_id} text={text} />

@@ -1,6 +1,6 @@
 # Chuanxu Community Edition / 川序社区版
 
-Version: 5.0.6. Package: `AI-Agent-Infra-with-DB-Community-Edition`.
+Version: 5.0.7. Package: `AI-Agent-Infra-with-DB-Community-Edition`.
 Edition: Community. License: Apache-2.0.
 Supported database keys / 支持的数据库标识: `oracle, pg, yashandb`.
 
@@ -108,11 +108,12 @@ the application does not create it or repair grants. A missing or incompatible
 view blocks preflight; PostgreSQL does not use it. Follow
 [native identity prerequisites](docs/native-identity.md) before proceeding.
 
-For v5.0.6, verify the complete migration chain through 127.
+For v5.0.7, verify the complete migration chain through 128 on PostgreSQL or
+127 on Oracle and YashanDB. PostgreSQL 128 restores the context-read grant boundary.
 On PostgreSQL, apply 120 before 119 and verify 121's own-context reads, 122's
 department visibility rules and 123's context/task lineage objects. Oracle and
 YashanDB use 119 followed by 122 and 123. Oracle then applies 124. See [migration](docs/migration.md)
-for the v5.0.5 upgrade, same-version update and historical chains.
+for the upgrade from v5.0.6 and the historical chains.
 Keep every model request bound to its original credential, source,
 Profile revision and Worker fence. Reading diagnostics never authorizes a
 generation. Reconcile unknown effects first, retain consumed budgets and use
@@ -127,7 +128,7 @@ From the package root, run:
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_offline.sh --database pg
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.0.6 \
+  --database pg --edition community --version 5.0.7 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ./start_web_server.sh start
@@ -289,7 +290,7 @@ DBA 先准备专用空 PDB/数据库及最小前置权限。Oracle、YashanDB �
 [原生身份前置](docs/native-identity_zh.md)核验，再按实际包替换以下命令中的
 数据库和社区版/企业版参数：
 
-v5.0.6 需安装并验证截至 122 的完整迁移链。PostgreSQL 的 120 在 119 前执行。
+v5.0.7 需安装并验证截至 122 的完整迁移链。PostgreSQL 的 120 在 119 前执行。
 核验 121 的自有上下文读取，以及其他上下文、伪造身份、
 直接写入拒绝。v5.0.4 升级与历史链见[迁移](docs/migration_zh.md)。每次模型请求保留原凭据、
 来源、Profile 修订和 Worker 栅栏。读取诊断不授权生成；先核对未知结果，保留
@@ -301,7 +302,7 @@ v5.0.6 需安装并验证截至 122 的完整迁移链。PostgreSQL 的 120 在 
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_offline.sh --database pg
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.0.6 \
+  --database pg --edition community --version 5.0.7 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ./start_web_server.sh start

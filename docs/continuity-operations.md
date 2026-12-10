@@ -1,4 +1,4 @@
-# Work continuity operations v5.0.6
+# Work continuity operations v5.0.7
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -326,3 +326,11 @@ and input receipt. Parallel handoff policy, Dashboard / Portal, HTTP / MCP / CLI
 and the cooperative Skill client are part of this version's delivery scope.
 Capability discovery grants no permission over individual records; consult the
 selected release package's acceptance records for verified behavior.
+
+## Task evidence and continuation
+
+- In Dashboard task details, open Task execution evidence and select an attempt. The routes are `GET /api/tasks/{plan_id}/attempts` and `GET /api/tasks/{plan_id}/attempts/{attempt_id}/timeline`. Stages use original record identifiers. Input budgets, observed input receipts, and provider-reported usage are shown separately. Unrecorded stages are marked Unobserved.
+- Select an exact Source snapshot and line range in a Knowledge candidate. The `intake.source_passage` fields are `source`, `start_line`, and `end_line`. Ranges are one-based and inclusive. Task lineage and handoffs use `POST /api/source-passages/read` to recheck the original revision, domain, passage digest, and current permission. Pinned Git text can link to the original commit.
+- Attach defect evidence to an existing Task and its Steps with `POST /api/tasks/{plan_id}/defect-evidence`. Include the reproduction, OpenSpec scenario, fix commit, required targets, and original regression attempts. An independent domain administrator approves the observed revision and digest via `POST /api/tasks/{plan_id}/defect-evidence/approve`. The latest attempt for each required scope must pass against the selected fix and archive. Earlier outcomes remain in the record.
+- With the new instance's Gateway token, call `handoff_replacement_preflight` and submit `handoff_offer` with `resume_checkpoint` as the first evidence item. Use the current NEXT_ACTION note revision in the same Work. The recipient calls `handoff_replacement_checkpoint` before acknowledging with `expected_checkpoint_digest`. A live original instance or unresolved original send blocks replacement.
+- Set `allow_preparation_reuse` on a preparation request. A new request and idempotency key can provide the previous `reuse_assembly_id`. Reuse checks the same Work, exact source snapshots, and model input constraints. A changed or unverified input prepares again. Hybrid retrieval queries the database and records actual retrieval and embedding observations. Each model send has its own input and usage evidence.

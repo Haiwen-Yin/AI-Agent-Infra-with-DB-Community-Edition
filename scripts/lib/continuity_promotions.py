@@ -150,9 +150,16 @@ def _original_payload(tx,row):
 
 
 def _original_context(row,payload,bound_digest,originals):
+    passage = None
+    if payload.intake and payload.intake.source_passage is not None:
+        from .knowledge_intake import resolve_passage
+        passage = resolve_passage(payload.intake.source_passage, originals)
+        passage.pop('text')
+        passage['security_domain_id'] = row['security_domain_id']
     return dict(candidate_id=row['candidate_id'],candidate_revision=int(row['candidate_revision_no']),
             candidate_digest=bound_digest,intake=payload.intake.model_dump(mode='json') if payload.intake else None,
             sources=[item['source'] for item in originals],
+            **({'passage': passage} if passage else {}),
             provenance=[dict(source=item['source'],origin=item['provenance']) for item in originals if item.get('provenance')],
             **({'derived_sources':[dict(source=item['source'],source_context=item['source_context'])
                 for item in originals if item.get('source_context')]}

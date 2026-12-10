@@ -96,8 +96,28 @@ def enqueue(actor,value):
                 raise ContinuityConflict('IDEMPOTENCY_CONFLICT','The runtime request key has different content')
             _requester_context(tx,actor,request.agent_id,request.context.security_domain_id,prior['assembly_id'])
             return {'execution_id':prior['execution_id'],'assembly_id':prior['assembly_id'],'replayed':True}
-        context=assembly.assemble(request.agent_id,request.context,transaction=tx,
-            **({'_source_reader':actor} if request.context.knowledge_retrieval else {}))
+        preparation_options = {}
+        if request.context.allow_preparation_reuse:
+            profile = tx.query_one(
+                "SELECT p.PROFILE_ID,p.VERSION,p.MODEL_ID FROM CX_NATIVE_AGENTS a "
+                "JOIN CX_LLM_PROVIDER_PROFILES p ON p.PROFILE_ID=a.LLM_PROFILE_ID "
+                "WHERE a.AGENT_ID=:agent AND p.STATUS='ACTIVE'", {'agent': request.agent_id})
+            same_principal = actor == request.agent_id
+            exact_model = profile and profile['model_id'] == request.context.model_name
+            prior_done = request.context.reuse_assembly_id and tx.query_one(
+                "SELECT e.EXECUTION_ID FROM CX_RUNTIME_CONTEXT_BINDINGS b "
+                "JOIN CX_RUNTIME_EXECUTIONS e ON e.EXECUTION_ID=b.EXECUTION_ID "
+                "WHERE b.ASSEMBLY_ID=:assembly AND b.AGENT_ID=:agent AND b.REQUESTED_BY=:actor AND e.STATUS='COMPLETED'",
+                {'assembly': request.context.reuse_assembly_id, 'agent': request.agent_id, 'actor': actor})
+            preparation_options = {
+                '_runtime_scope': [actor, profile['profile_id'], int(profile['version'])] if profile else [actor],
+                '_reuse_previous': bool(prior_done and same_principal and exact_model),
+            }
+            if not same_principal or not exact_model:
+                preparation_options['_source_reader'] = actor
+        if request.context.knowledge_retrieval:
+            preparation_options['_source_reader'] = actor
+        context=assembly.assemble(request.agent_id,request.context,transaction=tx,**preparation_options)
         if context['status']!='PREPARED' or tx.query_one('SELECT EXECUTION_ID FROM CX_RUNTIME_CONTEXT_BINDINGS WHERE ASSEMBLY_ID=:assembly',{'assembly':context['assembly_id']}):
             raise ContinuityConflict('CONTEXT_ALREADY_USED','The assembly already belongs to an execution')
         _requester_context(tx,actor,request.agent_id,request.context.security_domain_id,context['assembly_id'])
@@ -124,7 +144,8 @@ def enqueue(actor,value):
         from . import native_runtime
         native_runtime.bind_model_credential(tx,actor,execution,{'messages':[item.model_dump(mode='json') for item in request.messages]},required_scope='agents.operate')
         identity_api._audit_tx(tx,actor,'CONTEXT_RUNTIME_QUEUED','RUNTIME_EXECUTION',execution,'ALLOW',request.reason)
-        return {'execution_id':execution,'assembly_id':context['assembly_id'],'status':'PENDING','replayed':False}
+        return {'execution_id':execution,'assembly_id':context['assembly_id'],'status':'PENDING','replayed':False,
+                **({'preparation': context['preparation']} if 'preparation' in context else {})}
     return connection.execute_transaction_callback(perform)
 
 
@@ -171,9 +192,9 @@ def read_execution(actor,execution_id,*,transaction=None):
     return perform(transaction) if transaction is not None else connection.execute_transaction_callback(perform)
 
 
-def _requester_context(tx,actor,agent_id,domain,assembly_id):
+def _requester_context(tx,actor,agent_id,domain,assembly_id,*,historical=False):
     """Delegation to an Agent never delegates that Agent's private source reads."""
-    current=assembly._read(tx,agent_id,assembly_id)
+    current=assembly._read(tx,agent_id,assembly_id,**({'historical': True} if historical else {}))
     if actor==agent_id:
         return current
     for item in current['items']:

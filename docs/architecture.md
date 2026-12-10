@@ -1,4 +1,4 @@
-# Chuanxu Community Edition architecture v5.0.6
+# Chuanxu Community Edition architecture v5.0.7
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -159,7 +159,7 @@ privileges. v5.0.0 ends at 102; v5.0.1 adds 103–105 to the complete chain.
 Use this package's generated baseline and verify actual objects as well as
 APPLIED checksums. Historical SQL filenames remain unchanged.
 
-For v5.0.6, the deployment chain ends at migration 127. PostgreSQL 120
+For v5.0.7, the deployment chain ends at migration 127. PostgreSQL 120
 executes before 119; 121 restores only an ACTIVE Agent's own-context reads
 through its registered native identity. Migration 122 adds configured
 department visibility, and 123 records context merge and task lineage. The

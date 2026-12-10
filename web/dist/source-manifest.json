@@ -5,19 +5,19 @@
     "package-lock.json": "a29d65a65cbd4c87399836e32e5fcce917e286aee18f89c64af3c4de993f6178",
     "package.json": "ed381a180129446a5fe0093747bc1a6fc08f54cd4a98ca1a247a49356f5ce015",
     "rollup-wasm-hook.cjs": "aded60609bc9f701c35c0c11a297dd103dc03c40f538208c280c9d424c3ad774",
-    "src/App.tsx": "ac3c656a5f05e5095b2f20a43f1c0b0f2529037caf3a006d139b332057c6709b",
+    "src/App.tsx": "6d74e4e355aefdd643364377956bb509353a7ef1458f8f49d390c4e08298693c",
     "src/CatalogPicker.tsx": "2e91684cf448d094c215647413e70e5732e7d6fb4c64db98a185c0e546d5c2f3",
     "src/ChannelComposer.tsx": "8f96089e83b0561822765051f3c46fb680ef57dfe5dc7979790e90bb5d02d1f2",
     "src/ComplianceProfileDetail.tsx": "7368ba5ebcc337508293f92b2adef0ebcc926c5584cec3168e38a02de196243a",
     "src/ContextEvidence.tsx": "05e1594df4521ee9961dc41fa80c53ec9426f15957c5d46874da56b176023039",
     "src/ContinuityAgentAssets.tsx": "0325c5e51506b9f1725c4a3bbd68e327ed4f348b85caa5446d75b6e10425430d",
-    "src/ContinuityCandidates.tsx": "b40d12e3a90e4b48cfea7e31a728724181ed275e3e9693f1a39a4679706bdd93",
+    "src/ContinuityCandidates.tsx": "403b7ace2a2fbd2d6a3756bdf9438b5c45480f6d80e95249e936b232454a004b",
     "src/ContinuityContext.tsx": "0da52078b5c9ead29aff268faa8897f592254d58016c9d9d97175a45f7245a22",
     "src/ContinuityDiagnostics.tsx": "90a42484d320fc91463ed6dbf6e95e372303353a510091199d26ffd93a9cc189",
     "src/ContinuityNotes.tsx": "10c151ad79a84e2f0c4a33e6cfec479842999db792ce467647944c9b432675e3",
     "src/ContinuityQuality.tsx": "fb20badafb804469aab66ba255a953df3e9f035f4d015f95ced79e089e39004c",
     "src/ContinuityRuntime.tsx": "42f7bb47021e678682179417b136afc4c25c5525ede55441917abe4d506c862e",
-    "src/ContinuityWorkbench.tsx": "c749e35f76a470453f8d7783b43b0734b2fc00d99648e63806f4bd1daac715be",
+    "src/ContinuityWorkbench.tsx": "c19d29a7feed6a6ecffddbfba8a53d3fe4df122165f3ee256c473e1190591de6",
     "src/FindingReview.tsx": "160f4b30a57177b6d42ad88533829522caf6ab450b9d3219c7230054d246c826",
     "src/ModelEndpointCapacity.css": "610ec87b036fbd744273f413c9847aacccc2644d320569b843459dd5938b3222",
     "src/ModelEndpointCapacity.tsx": "f302ae15135c7633afb5c4d03414af64c08b85a552b2a4346ef7912510112e72",
@@ -32,6 +32,7 @@
     "src/RecordDetails.tsx": "8f66a05bf5b8d6af9c9b9eabdfca1136b989c7c7e2baf1088fc885091c62dd64",
     "src/RetrospectiveOutputContract.tsx": "55d56621d0cc191a04f72bbb2f11aa530a949bebba06c1f628d339259bfb08c6",
     "src/RuntimeObservations.tsx": "0aff249b161ece23524dd9e4bfe671d114ab71adbe278be7c1201ee252047763",
+    "src/SourcePassageEvidence.tsx": "fb5ba36bc1dd449cdf23454e76f888875a5dcc9bc3bfa837455d73882123a613",
     "src/ToolsCatalog.tsx": "de8bd6304d8e0eb3265612b2b955748986036f37a0b98a99d77003eaa1d01b52",
     "src/app.css": "593a8a919635e49883e9798f0c522d72cb17a9fa47bb9dd7663e9aa51c1af1e9",
     "src/channelCompletion.test.mjs": "2550e1e295d5048d5e6b5316b6d28c50ac6b8525fde198678ec7157ee9424376",
@@ -50,11 +51,11 @@
     "vite.config.ts": "e8bfd4fa13284ec5b9219aeb9caf24c35853f0213e11be7b763305d050ecb1ed"
   },
   "assets": {
-    "assets/GraphPage-M08tq5Eu.js": "a205a6a0b92cf80916061c4b09c021c94385c12ced531f3e796453924d34cf2e",
+    "assets/GraphPage-DHb-2aTD.js": "c30435032b27f371c2f5a504100504de2a2ddc654c47d642087939423057374b",
     "assets/icon-vendor-BPfXul8j.js": "d05c085037985e4f56d1a3b937247472f244c379219b9f07744813440e2b18b9",
     "assets/index-BZDoa8i7.css": "c9fc6bb368f082ae105aaf6e9553bcd66e3eb8ca5e59ae92658313aa38488967",
-    "assets/index-CDUvWtDU.js": "4091e871e16561b30148105d4b5c2625a0fa70698d4685859e5e93303bfa0cad",
+    "assets/index-Dtok5Dj4.js": "c081a6ed85a36a3dcb8beca9d8467f7df880cfd9c52ff3bb88647ad5ea2e3bdd",
     "assets/vendor-YRoSpSIE.js": "6b12d21e3f8100225e6eb5893a1f8b17e581b832d4e86f18170a2a082ecffae1",
-    "index.html": "e9a67d5c84ea89f445f4ffa098151d959da95eceaba531f1135c8f7c79d9b810"
+    "index.html": "a0e3e6de3f32d1e10e6cf3ccdd68f627ebab461866e833c7e436c78cb9b36959"
   }
 }

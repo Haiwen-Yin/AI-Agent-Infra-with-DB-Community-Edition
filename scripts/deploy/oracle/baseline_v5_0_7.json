@@ -1,6 +1,6 @@
 {
-  "version": "5.0.6",
-  "database": "pg",
+  "version": "5.0.7",
+  "database": "oracle",
   "fresh_install": true,
   "deployment": "bootstrap-deployment-agent",
   "required_terminal_migration": "127_v5_0_6_legacy_session_checkpoints.sql",

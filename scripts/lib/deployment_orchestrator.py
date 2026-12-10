@@ -714,7 +714,10 @@ def _migration_apply(target_version: str, database: str, edition: str, config_pa
         if not checked.get("passed"):
             raise DeploymentError("declared stable upgrade preflight failed: " +
                                   str(checked.get("error_type") or "MigrationContractIncomplete"))
-        if not names and (from_version, target_version) in {("5.0.4", "5.0.5"), ("5.0.5", "5.0.6")}:
+        if (from_version, target_version) == ("5.0.6", "5.0.7"):
+            pending = checked["predecessor_contract"]["pending"]
+            names = [name for name in names if name in pending]
+        if not names and (from_version, target_version) in {("5.0.4", "5.0.5"), ("5.0.5", "5.0.6"), ("5.0.6", "5.0.7")}:
             # This terminal was verified by the exact predecessor contract. It
             # was applied under the stable release, not executed by this run.
             # Keep that distinction in deployment evidence; never manufacture
@@ -904,6 +907,18 @@ def postflight(database: str, edition: str, config: Dict[str, Any], terminal_mig
                 "Migration ledger has no failed steps",
                 "Resolve failed migration steps before handoff.", {"count": failed},
             ))
+
+            if release_baseline(database, root).get("version") == "5.0.7":
+                import migration_runner
+                deploy = _package_deploy_dir(database, root)
+                first = deploy / migration_runner.DEPARTMENT_LEADER_SCOPE_SCRIPT
+                ledger_version = "5.0.7" if migration_runner._step_row(
+                    cursor, database, first, version="5.0.7") is not None else "5.0.6"
+                facts = migration_runner.v507_schema_contract(cursor, database, ledger_version=ledger_version)
+                checks.append(_check(
+                    "V507_SCHEMA", "PASS" if facts["passed"] else "BLOCKED",
+                    "Inherited schema objects and migration checksums verified",
+                    "Restore or initialize the complete supported schema.", facts))
 
             if terminal_migration in {"119_v5_0_4_incident_sources.sql", "120_v5_0_4_pg_source_kind_repair.sql", "121_v5_0_5_pg_context_self_read.sql", "122_v5_0_6_department_leader_scope.sql"}:
                 import migration_runner
@@ -1331,7 +1346,8 @@ def run(mode: str, *, database: str, edition: str, config_path: Path,
     baseline = release_baseline(database, root)
     target_version = release_version(database, root, target_version)
     supported_upgrades = {("5.0.2", "5.0.3"), ("5.0.3", "5.0.4"),
-                          ("5.0.4", "5.0.5"), ("5.0.5", "5.0.6"), ("5.0.6", "5.0.6")}
+                          ("5.0.4", "5.0.5"), ("5.0.5", "5.0.6"), ("5.0.6", "5.0.6"),
+                          ("5.0.6", "5.0.7")}
     if from_version is not None and (mode not in {"UPGRADE", "RESUME"} or
                                     (from_version, target_version) not in supported_upgrades):
         raise DeploymentError("--from-version requires a supported stable upgrade transition")

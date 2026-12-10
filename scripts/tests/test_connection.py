@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.6 - Connection Pool Tests"""
+"""AI Agent Infra v5.0.7 - Connection Pool Tests"""
 
 import sys
 import os

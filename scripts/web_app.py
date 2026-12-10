@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.0.6 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.0.7 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 from urllib.parse import urlsplit
 
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -36,7 +36,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.concurrency import run_in_threadpool
 
 try:
-    from lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins
+    from lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins, task_attempt_evidence, defect_evidence
     from lib.continuity_state import ContinuityConflict
     from lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 except ModuleNotFoundError as exc:
@@ -44,12 +44,12 @@ except ModuleNotFoundError as exc:
     # hide missing packaged dependencies by incorrectly falling back to shared.
     if exc.name != "lib":
         raise
-    from shared.lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins
+    from shared.lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins, task_attempt_evidence, defect_evidence
     from shared.lib.continuity_state import ContinuityConflict
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.0.6"
+VERSION = "5.0.7"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -3494,6 +3494,58 @@ def task_inventory(
         raise HTTPException(status_code=422, detail="Task cursor is invalid") from exc
     except Exception as exc:
         raise _identity_http_error(exc, "Task inventory is unavailable") from exc
+
+
+@app.get("/api/tasks/{plan_id}/attempts")
+def task_attempts(plan_id: str, after: str | None = Query(None, pattern=r"^[A-Za-z0-9_.:-]{1,128}$"),
+                  limit: int = Query(20, ge=1, le=50), session=Depends(require_action("tasks.read"))):
+    try:
+        with _schema_owner_context():
+            return task_attempt_evidence.attempts(str(session["principal_id"]), plan_id, after=after, limit=limit)
+    except Exception as exc:
+        raise _identity_http_error(exc, "Task attempts are unavailable") from exc
+
+
+@app.get("/api/tasks/{plan_id}/attempts/{attempt_id}/timeline")
+def task_attempt_timeline(plan_id: str, attempt_id: str, session=Depends(require_action("tasks.read"))):
+    try:
+        with _schema_owner_context():
+            return task_attempt_evidence.read_timeline(str(session["principal_id"]), plan_id, attempt_id)
+    except Exception as exc:
+        raise _identity_http_error(exc, "Task attempt timeline is unavailable") from exc
+
+
+@app.get("/api/tasks/{plan_id}/defect-evidence")
+def task_defect_evidence(plan_id: str, session=Depends(require_action("tasks.read"))):
+    try:
+        with _schema_owner_context():
+            return defect_evidence.inspect(str(session["principal_id"]), plan_id)
+    except Exception as exc:
+        raise _identity_http_error(exc, "Task defect evidence is unavailable") from exc
+
+
+@app.post("/api/tasks/{plan_id}/defect-evidence")
+def record_task_defect(plan_id: str, body: defect_evidence.Record, session=Depends(require_action("tasks.write"))):
+    try:
+        with _schema_owner_context():
+            return defect_evidence.record(str(session["principal_id"]), plan_id, body)
+    except ContinuityConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Invalid defect evidence") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Task defect evidence could not be recorded") from exc
+
+
+@app.post("/api/tasks/{plan_id}/defect-evidence/approve")
+def approve_task_defect(plan_id: str, body: defect_evidence.Close, session=Depends(require_action("tasks.write"))):
+    try:
+        with _schema_owner_context():
+            return defect_evidence.inspect(str(session["principal_id"]), plan_id, body)
+    except ContinuityConflict as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Task defect evidence could not be approved") from exc
 
 
 @app.get("/api/knowledge/inventory")

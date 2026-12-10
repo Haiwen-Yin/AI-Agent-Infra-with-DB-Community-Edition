@@ -88,6 +88,8 @@ def _sources(tx,actor,domain,payload):
         resolved.append(resolve(tx,actor,domain,source,purpose='CANDIDATE_REVIEW'))
     if payload.replaces:
         resolve(tx,actor,domain,payload.replaces,purpose='CANDIDATE_REVIEW')
+    if payload.intake and payload.intake.source_passage is not None:
+        knowledge_intake.resolve_passage(payload.intake.source_passage, resolved)
     return resolved
 
 
@@ -186,8 +188,8 @@ def preview_knowledge(actor,value):
     def perform(tx):
         _authority(tx,actor,request.security_domain_id,'KNOWLEDGE')
         payload=_payload(request)
-        _sources(tx,actor,request.security_domain_id,payload)
-        return knowledge_intake.preview(tx,actor,payload)
+        originals=_sources(tx,actor,request.security_domain_id,payload)
+        return knowledge_intake.preview(tx,actor,payload,originals=originals)
     return connection.execute_transaction_callback(perform)
 
 
@@ -212,14 +214,14 @@ def read_candidate(actor,candidate_id,revision=None):
         if actor!=root['proposed_by']:
             _authority(tx,actor,root['security_domain_id'],root['family'],review=True)
         payload,digest=_read(tx,root,revision)
-        _sources(tx,actor,root['security_domain_id'],payload)
+        originals=_sources(tx,actor,root['security_domain_id'],payload)
         return {'candidate_id':candidate_id,'version':int(root['version']),'revision_no':int(root['current_revision_no']) if revision is None else revision,
                 'current_revision_no':int(root['current_revision_no']),'proposed_by':root['proposed_by'],
                 'security_domain_id':root['security_domain_id'],
                 'status':root['status'],'payload':payload.model_dump(mode='json'),'content_digest':digest,
                 'legacy_remediation_allowed':actor==root['proposed_by'] and
                     (revision is None or revision==int(root['current_revision_no'])) and _legacy_remediation(root,payload),
-                **({'intake_preview':knowledge_intake.preview(tx,actor,payload)} if root['family']=='KNOWLEDGE' else {}),
+                **({'intake_preview':knowledge_intake.preview(tx,actor,payload,originals=originals)} if root['family']=='KNOWLEDGE' else {}),
                 'result_entity_id':root['result_entity_id'],'result_revision_id':root['result_revision_id']}
     return connection.execute_transaction_callback(perform)
 

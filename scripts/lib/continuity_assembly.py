@@ -102,18 +102,128 @@ def _handoff_item(tx,actor,domain,handoff_id,revision=None):
     record=handoff._read_handoff(tx,actor,handoff_id,revision)
     if record['expired']:
         raise ContinuityConflict('EXPIRED','The handoff expired')
+    if record.get('resume_checkpoint') and not record['executable']:
+        raise ContinuityConflict('REPLACEMENT_UNAVAILABLE', 'The replacement handoff requires a current acceptance')
     source=dict(family='HANDOFF',entity_id=handoff_id,revision_id=str(record['revision_no']),content_digest=record['content_digest'])
     resolved=resolve(tx,actor,domain,source)
     return _item('HANDOFF',handoff_id,record['revision_no'],record['content_digest'],resolved['text'],domain)
 
 
-def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=None):
+def _reuse_eligible(request, *, asset_scope, source_reader):
+    # Candidate discovery has no durable corpus revision. A hybrid query must
+    # run again so newly published or newly authorized knowledge can participate.
+    return (not asset_scope and source_reader is None and bool(request.work_contract_id)
+            and bool(request.model_name) and not request.handoff_id and request.knowledge_retrieval is None
+            and all(source.family.value == 'SOURCE' for source in (*request.sources, *request.mandatory_sources)))
+
+
+def _preparation_digest(request, scope):
+    fields = request.model_dump(mode='json', exclude={'request_id', 'idempotency_key', 'reuse_assembly_id'})
+    return _digest(_render({'request': fields, 'runtime': scope}))
+
+
+def _observation(tx, actor, assembly_id, action):
+    row = tx.query_one(
+        "SELECT DETAIL_JSON FROM CX_SECURITY_EVENTS WHERE PRINCIPAL_ID=:actor AND RESOURCE_ID=:assembly "
+        "AND RESOURCE_TYPE='CONTEXT_ASSEMBLY' AND ACTION_NAME=:action_name",
+        {'actor': actor, 'assembly': assembly_id, 'action_name': action})
+    if not row:
+        return None
+    detail = row['detail_json']
+    return json.loads(detail.read() if hasattr(detail, 'read') else detail)
+
+
+def preparation_evidence(tx, actor, assembly_id):
+    return _observation(tx, actor, assembly_id, 'CONTEXT_PREPARATION_OBSERVED')
+
+
+def retrieval_evidence(tx, actor, assembly_id):
+    return _observation(tx, actor, assembly_id, 'CONTEXT_RETRIEVAL_OBSERVED')
+
+
+def _record_preparation(tx, actor, request, assembly_id, digest, *, previous=None, eligible=False):
+    report = {'state': 'REUSED' if previous else 'PREPARED', 'eligible': eligible,
+              'candidate_selection_skipped': bool(previous), 'budget_selection_skipped': bool(previous),
+              'embedding_retrieval_requested': request.knowledge_retrieval is not None}
+    if previous:
+        report['prior_assembly_id'] = previous
+    identity_api._audit_tx(tx, actor, 'CONTEXT_PREPARATION_OBSERVED', 'CONTEXT_ASSEMBLY', assembly_id,
+                          'ALLOW', request.purpose, detail={**report, 'preparation_digest': digest})
+    return report
+
+
+def _reuse(tx, actor, request, digest):
+    previous_id = request.reuse_assembly_id
+    prior = tx.query_one(
+        "SELECT PERMISSION_VERSION FROM CX_PRINCIPALS WHERE PRINCIPAL_ID=:actor", {'actor': actor})
+    evidence = preparation_evidence(tx, actor, previous_id)
+    if (not evidence or evidence['state'] != 'PREPARED' or not evidence['eligible']
+            or evidence['preparation_digest'] != digest):
+        return None
+    try:
+        record = _read(tx, actor, previous_id)
+    except PermissionError:
+        return None
+    except ContinuityConflict as exc:
+        if exc.code in {'EXPIRED', 'STALE_CONTENT', 'RETIRED', 'REVISION_UNAVAILABLE'}:
+            return None
+        raise
+    if (record['status'] not in {'PREPARED', 'SENT'} or record['policy_version'] != int(prior['permission_version'])
+            or record['unavailable_representation_count'] or any(
+                item['representation'] != 'COMPLETE' for item in record['representations'])):
+        return None
+    root = tx.query_one(
+        "SELECT VERSION,STATUS,SECURITY_DOMAIN_ID FROM CX_WORK_CONTRACTS WHERE WORK_CONTRACT_ID=:work_id FOR UPDATE",
+        {'work_id': request.work_contract_id})
+    original_work = next((item for item in record['items'] if item['family'] == 'WORK'), None)
+    if (not root or root['security_domain_id'] != request.security_domain_id
+            or root['status'] not in {'OPEN', 'IN_PROGRESS', 'BLOCKED'} or not original_work
+            or str(root['version']) != str(original_work['revision_id'])):
+        return None
+
+    assembly_id = work._id('CA')
+    tx.execute("INSERT INTO CX_CONTEXT_ASSEMBLIES(ASSEMBLY_ID,REQUEST_ID,PRINCIPAL_ID,SECURITY_DOMAIN_ID,"
+               "POLICY_VERSION,RETRIEVAL_POLICY,TOKEN_BUDGET,ENTRY_LIMIT,CONTENT_DIGEST,STATUS,PURPOSE,EXPIRES_AT,"
+               "IDEMPOTENCY_KEY,REQUEST_DIGEST) SELECT :fresh,:request_id,PRINCIPAL_ID,SECURITY_DOMAIN_ID,"
+               "POLICY_VERSION,RETRIEVAL_POLICY,TOKEN_BUDGET,ENTRY_LIMIT,CONTENT_DIGEST,'PREPARED',PURPOSE,"
+               "EXPIRES_AT,:idem_key,:digest FROM CX_CONTEXT_ASSEMBLIES WHERE ASSEMBLY_ID=:previous",
+               {'fresh': assembly_id, 'request_id': request.request_id, 'idem_key': request.idempotency_key,
+                'digest': request_digest(actor, 'CONTEXT_ASSEMBLE', request), 'previous': previous_id})
+    for table, fields, projection in (
+        ('CX_CONTEXT_ASSEMBLY_ITEMS', 'ITEM_NO,FAMILY,ENTITY_ID,REVISION_ID,CONTENT_DIGEST,RENDERED_DIGEST,'
+         'RENDERED_TOKENS,AUTHORIZED_SCOPE,SELECTION_REASON,RANK_SCORE,REDACTION_STATE', None),
+        ('CX_CONTEXT_ITEM_GRANTS', 'ITEM_NO,PUBLICATION_ID', None),
+        ('CX_CONTEXT_BUDGETS', 'COUNT_METHOD,MODEL_NAME,CONTEXT_WINDOW,OUTPUT_RESERVE,SYSTEM_TOKENS,'
+         'TOOL_TOKENS,SOURCE_BUDGET,BYTE_BUDGET,QUERY_DIGEST', None),
+        ('CX_CONTEXT_REPRESENTATIONS', 'SOURCE_NO,ITEM_NO,FAMILY,ENTITY_ID,REVISION_ID,CONTENT_DIGEST,'
+         'RENDERED_DIGEST,REPRESENTATION,SELECTION_REASON,RANK_SCORE,TOKEN_COUNT,BYTE_COUNT', "'PREPARED'"),
+    ):
+        extra_column = ',DELIVERY_STATUS' if projection else ''
+        extra_value = ',' + projection if projection else ''
+        tx.execute(f"INSERT INTO {table}(ASSEMBLY_ID,{fields}{extra_column}) "
+                   f"SELECT :fresh,{fields}{extra_value} FROM {table} WHERE ASSEMBLY_ID=:previous",
+                   {'fresh': assembly_id, 'previous': previous_id})
+    preparation = _record_preparation(tx, actor, request, assembly_id, digest, previous=previous_id)
+    count, _ = context_selection.counter(request.model_name)
+    rendered_tokens = sum(int(item['rendered_tokens']) for item in record['items'])
+    rendered_tokens += max(0, record['item_count'] - 1) * count('\n\n')
+    return {'assembly_id': assembly_id, 'status': 'PREPARED', 'content_digest': record['content_digest'],
+            'item_count': record['item_count'], 'rendered_tokens': rendered_tokens,
+            'token_count_method': record['token_count_method'], 'omitted_count': 0, 'replayed': False,
+            'preparation': preparation}
+
+
+def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=None,_runtime_scope=None,
+             _reuse_previous=True):
     request=value if isinstance(value,AssemblyRequest) else AssemblyRequest.model_validate(value)
     planned=bool(request.query_text or request.context_window or request.mandatory_sources or request.allow_partial or request.model_name
                  or request.system_text or request.tool_text or request.output_reserve or request.byte_budget != 1048576
                  or request.applicability is not None or request.knowledge_retrieval is not None)
     applicability=knowledge_applicability.constraints(request.query_text,request.applicability)
     operation='ASSET_CONTEXT_ASSEMBLE' if _asset_scope else 'CONTEXT_ASSEMBLE'
+    eligible=request.allow_preparation_reuse and _reuse_eligible(
+        request, asset_scope=_asset_scope, source_reader=_source_reader)
+    preparation_digest=_preparation_digest(request, _runtime_scope) if request.allow_preparation_reuse else None
     def perform(tx):
         work._authorize(tx,actor,request.security_domain_id,write=False)
         existing=tx.query_one("SELECT ASSEMBLY_ID,REQUEST_DIGEST FROM CX_CONTEXT_ASSEMBLIES WHERE PRINCIPAL_ID=:actor AND IDEMPOTENCY_KEY=:key",
@@ -122,6 +232,10 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
             require_idempotent_request(existing['request_digest'],request_digest(actor,operation,request))
             # Replay cannot extend TTL or bypass current source authorization.
             return dict(_read(tx,actor,existing['assembly_id']),replayed=True)
+        if eligible and _reuse_previous and request.reuse_assembly_id:
+            reused = _reuse(tx, actor, request, preparation_digest)
+            if reused:
+                return reused
         available=[]
         if request.work_contract_id:
             available.append({**_work_item(tx,actor,request.security_domain_id,request.work_contract_id), 'mandatory': True})
@@ -129,6 +243,9 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
             available.append({**_handoff_item(tx,actor,request.security_domain_id,request.handoff_id), 'mandatory': True})
         plan=context_selection.budget(request) if planned else None
         selection_options={'reader':_source_reader} if _source_reader is not None else {}
+        retrieval = {}
+        if request.knowledge_retrieval:
+            selection_options['observation'] = retrieval
         candidates=context_selection.select_sources(tx,actor,request,**selection_options) if planned else [dict(source=source,mandatory=False,rank_score=1) for source in request.sources]
         excluded=[];load_candidates=[]
         for candidate in candidates:
@@ -210,6 +327,9 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
                      [{'assembly':assembly_id,'item_no':number,'publication':item['publication_id']}
                       for number,item in enumerate(selected,1) if item.get('publication_id')])
         identity_api._audit_tx(tx,actor,'CONTEXT_PREPARED','CONTEXT_ASSEMBLY',assembly_id,'ALLOW',request.purpose)
+        if retrieval:
+            identity_api._audit_tx(tx, actor, 'CONTEXT_RETRIEVAL_OBSERVED', 'CONTEXT_ASSEMBLY', assembly_id,
+                                  'ALLOW', request.purpose, detail=retrieval)
         if planned:
             tx.execute("INSERT INTO CX_CONTEXT_BUDGETS(ASSEMBLY_ID,COUNT_METHOD,MODEL_NAME,CONTEXT_WINDOW,OUTPUT_RESERVE,SYSTEM_TOKENS,TOOL_TOKENS,SOURCE_BUDGET,BYTE_BUDGET,QUERY_DIGEST) "
                        "VALUES(:assembly,:method,:model,:window,:output_tokens,:system_tokens,:tool_tokens,:source_budget,:byte_budget,:query_digest)",
@@ -229,20 +349,25 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
             _write_batch(tx,"INSERT INTO CX_CONTEXT_REPRESENTATIONS(ASSEMBLY_ID,SOURCE_NO,ITEM_NO,FAMILY,ENTITY_ID,REVISION_ID,CONTENT_DIGEST,RENDERED_DIGEST,REPRESENTATION,SELECTION_REASON,RANK_SCORE,TOKEN_COUNT,BYTE_COUNT,DELIVERY_STATUS) "
                          "VALUES(:assembly,:source_no,:item_no,:family,:entity,:revision,:digest,:rendered,:representation,:reason,:rank_score,:tokens,:bytes_used,:delivery)",
                          representation_rows)
+        preparation = {}
+        if preparation_digest:
+            preparation['preparation'] = _record_preparation(
+                tx, actor, request, assembly_id, preparation_digest, eligible=bool(eligible and not excluded))
         return {'assembly_id':assembly_id,'status':'PREPARED','content_digest':_digest(body),'item_count':len(selected),
                 'rendered_tokens':used,'token_count_method':plan['count_method'] if planned else 'UTF8_UPPER_BOUND',
-                'omitted_count':len(excluded),'replayed':False}
+                'omitted_count':len(excluded),'replayed':False,**preparation}
     return perform(transaction) if transaction is not None else connection.execute_transaction_callback(perform)
 
 
-def _read(tx,actor,assembly_id):
+def _read(tx,actor,assembly_id,*,historical=False):
     work._lock_actor(tx,actor)
     record=tx.query_one("SELECT * FROM CX_CONTEXT_ASSEMBLIES WHERE ASSEMBLY_ID=:assembly AND PRINCIPAL_ID=:actor",
                         {'assembly':assembly_id,'actor':actor})
     if not record:
         raise PermissionError('Context assembly access denied')
     work._authorize(tx,actor,record['security_domain_id'],write=False)
-    require_not_expired(handoff._utc(record['expires_at']),datetime.now(timezone.utc))
+    if not historical:
+        require_not_expired(handoff._utc(record['expires_at']),datetime.now(timezone.utc))
     items=tx.query("SELECT * FROM CX_CONTEXT_ASSEMBLY_ITEMS WHERE ASSEMBLY_ID=:assembly ORDER BY ITEM_NO",{'assembly':assembly_id})
     if record['retrieval_policy'].startswith('ASSET_'):
         from .agent_assets import revalidate_assembly

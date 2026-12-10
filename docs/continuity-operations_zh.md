@@ -1,4 +1,4 @@
-# 工作交接与上下文连续性操作 v5.0.6
+# 工作交接与上下文连续性操作 v5.0.7
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -133,3 +133,11 @@ Dashboard 工作区提供“工作交接”视图；Portal 顶栏的“工作交
 `outcome_propose_experience` 需要提供读取结果时取得的 `expected_outcome_id` 和 `expected_digest`、结构化经验提案、原因及幂等键。操作创建 PENDING（待审核）候选，并固定 HANDOFF_OUTCOME 精确来源，不会自动提升为正式知识。独立审核者必须同时具备当前结果及其证据的读取权限。结果来源限于原安全域及交接参与者，暂不支持跨域发布。
 
 精确来源包括 Memory、Handoff、Handoff Outcome，以及经候选审核提升流程产生的 Knowledge、Experience、Skill。Task、Graph、DB4A2A 和本人安全事件通过迁移 97 的原生快照固定版本；使用前先执行显式采集，不能将当前状态当作历史版本。工作执行与原始 Gateway 凭据、来源权限交集和输入回执关联。并行交接策略、Dashboard / Portal、HTTP / MCP / CLI 和协作式 Skill 客户端均属于本版交付范围。能力查询不等于对所有记录拥有操作权限；实际验收以相应发行包的验证记录为准。
+
+## 任务证据和连续回合
+
+- 在 Dashboard 的任务详情打开“任务执行证据”，选择具体尝试。HTTP 入口为 `GET /api/tasks/{plan_id}/attempts` 和 `GET /api/tasks/{plan_id}/attempts/{attempt_id}/timeline`。阶段按原始标识关联。输入预算、实际输入回执和供应商返回的用量各自显示，缺记录的阶段显示“未观测”。
+- 在知识候选表单选定来源快照并填写起止行。接口字段为 `intake.source_passage`，包括精确 `source`、`start_line` 和 `end_line`。行号从 1 开始，两端均包含。任务溯源和交接打开原文时，`POST /api/source-passages/read` 用原始来源、域和段落摘要重新校验权限。固定 Git 快照可跳转到原提交。
+- 缺陷证据附属于已有任务与步骤。通过 `POST /api/tasks/{plan_id}/defect-evidence` 提交复现、OpenSpec 场景、提交标识、要求验证的组合和追加的复测记录。独立域管理员用 `POST /api/tasks/{plan_id}/defect-evidence/approve` 提交读取到的修订号与摘要。最新的每项必需复测须通过并匹配所选修复和包，原失败、跳过、受阻和未知记录仍可追查。
+- 同一外部 Agent 用新实例的 Gateway 令牌调用 `handoff_replacement_preflight`，再提交带 `resume_checkpoint` 的 `handoff_offer`。检查点为同一 Work 的当前 NEXT_ACTION 便签修订，并放在交接来源列表首位。新实例用 `handoff_replacement_checkpoint` 回读，在接收请求中填写返回的 `expected_checkpoint_digest`。旧实例活跃或原工作有未核清的发送时，预检返回冲突。
+- 使用 `allow_preparation_reuse` 标记可复用的准备请求，后续以新的请求和幂等键提供 `reuse_assembly_id`。适用路径使用同一 Work、明确的原始快照和相同模型输入约束。变化或无法验证时重新准备。使用动态混合检索时重新访问数据库，并记录检索和 Embedding 观测；每次实际发送独立记录输入和供应商用量。

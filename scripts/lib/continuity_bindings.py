@@ -89,6 +89,19 @@ def recipient_current(tx,handoff_id,domain):
                              {'instance':bound['instance_id'],'principal':bound['principal_id'],'fence':bound['fencing_token'],'domain':domain}))
 
 
+def require_replacement_recipient(tx, actor, instance_id, domain):
+    from .agent_gateway_api import _authenticate_access_token_digest
+
+    context = _transport.get()
+    if not instance_id or context is None or context['instance_id'] != instance_id:
+        raise PermissionError('The authenticated replacement instance is required')
+    current = _authenticate_access_token_digest(context['token_digest'], actor, instance_id,
+        'workspaces.write', operation='workspaces.write', query_one=tx.query_one)
+    if (not current or current['security_domain_id'] != domain
+            or int(current['fencing_token']) != int(context['fencing_token'])):
+        raise PermissionError('The replacement instance is unavailable')
+
+
 def record_transport(tx,actor,handoff_id,operation,version):
     context=_transport.get()
     if context is None:

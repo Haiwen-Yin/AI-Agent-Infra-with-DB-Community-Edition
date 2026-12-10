@@ -138,6 +138,7 @@ class NewHandoff(Contract):
     recipient_instance_id: Identifier | None = None
     kind: Literal['HUMAN_TO_AGENT', 'AGENT_TO_AGENT', 'AGENT_TO_HUMAN', 'WORKER_REPLACEMENT']
     content: HandoffContent
+    resume_checkpoint: SourceRef | None = Field(default=None, exclude_if=lambda value: value is None)
     expires_at: datetime
     reason: Reason
     idempotency_key: Identifier
@@ -154,6 +155,8 @@ class HandoffDecision(Contract):
     expected_version: Revision
     expected_revision_no: Revision
     decision: Literal['ACKNOWLEDGED', 'REJECTED', 'IN_PROGRESS']
+    expected_checkpoint_digest: Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{64}$')] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
     reason: Reason
     idempotency_key: Identifier
 
@@ -214,6 +217,8 @@ class AssemblyRequest(Contract):
     query_text: Annotated[str, StringConstraints(strict=True, max_length=4000)] = ''
     knowledge_retrieval: Literal['hybrid'] | None = Field(default=None, exclude_if=lambda value: value is None)
     applicability: KnowledgeRetrievalScope | None = Field(default=None, exclude_if=lambda value: value is None)
+    allow_preparation_reuse: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    reuse_assembly_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
     context_window: Annotated[StrictInt, Field(ge=1, le=1000000)] | None = None
     output_reserve: Annotated[StrictInt, Field(ge=0, le=999999)] = 0
     system_text: Annotated[str, StringConstraints(strict=True, max_length=16000)] = ''
@@ -231,6 +236,8 @@ class AssemblyRequest(Contract):
     def knowledge_query(self):
         if self.knowledge_retrieval is not None and (not self.query_text.strip() or len(self.query_text)>2000):
             raise ValueError('Hybrid Knowledge context needs an explicit query of at most 2000 characters')
+        if self.reuse_assembly_id is not None and not self.allow_preparation_reuse:
+            raise ValueError('Preparation reuse requires explicit opt-in')
         return self
 
 
@@ -295,10 +302,32 @@ class SkillProposal(Contract):
 Proposal = Annotated[MemoryProposal | KnowledgeProposal | ExperienceProposal | SkillProposal, Field(discriminator='family')]
 
 
+class SourcePassage(Contract):
+    """A range in one immutable Source snapshot."""
+    source: SourceRef
+    start_line: Annotated[StrictInt, Field(ge=1, le=1000000)]
+    end_line: Annotated[StrictInt, Field(ge=1, le=1000000)]
+
+    @model_validator(mode='after')
+    def validate_range(self):
+        if self.source.family != Family.SOURCE:
+            raise ValueError('A passage requires a text Source snapshot')
+        if not self.start_line <= self.end_line < self.start_line + 120:
+            raise ValueError('A passage must cover between one and 120 lines')
+        return self
+
+
+class SourcePassageRead(Contract):
+    security_domain_id: Identifier
+    passage: SourcePassage
+    expected_digest: Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{64}$')]
+
+
 class KnowledgeIntake(Contract):
     """Declared applicability, never inferred from ingestion time or a manual."""
     purpose: Text | None = None
     source_locator: Text | None = None
+    source_passage: SourcePassage | None = Field(default=None, exclude_if=lambda value: value is None)
     responsible_principal_id: Identifier | None = None
     subject: Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=256)] | None = None
     applicable_product: Identifier | None = None

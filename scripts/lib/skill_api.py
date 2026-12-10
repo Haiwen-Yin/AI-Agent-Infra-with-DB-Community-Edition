@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.6 - Skill Storage & Distribution API
+"""AI Agent Infra v5.0.7 - Skill Storage & Distribution API
 
 Supports direct database access and Admin API mode for Business Agents.
 """

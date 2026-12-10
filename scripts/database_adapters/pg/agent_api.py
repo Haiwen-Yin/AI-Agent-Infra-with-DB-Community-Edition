@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.6 - Community Edition - Agent API
+"""AI Agent Infra v5.0.7 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, pool management, and Admin/Agent separation support.
@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 _RUNTIME_ROLE = "ai_agent_runtime"
 
 _RUNTIME_DENY_TABLES = (
+    "cx_context_read_grants",
     "cx_platform_commands", "cx_platform_command_executors",
     "cx_platform_maintenance_tasks", "cx_platform_maintenance_attempts",
     "cx_platform_safe_autonomy_policies", "cx_platform_knowledge",
@@ -933,6 +934,14 @@ def _provision_agent_login(agent_id: str) -> Dict[str, Any]:
                 cur.execute(pg_sql.SQL("REVOKE ALL PRIVILEGES ON TABLE public.{} FROM {}").format(
                     pg_sql.Identifier(row[0]), pg_sql.Identifier(_RUNTIME_ROLE)
                 ))
+            # This projection performs its own authorized-context check. The
+            # legacy broad grant must leave only read access to the view.
+            cur.execute("SELECT to_regclass('public.cx_agent_context_read')")
+            if cur.fetchone()[0]:
+                cur.execute(pg_sql.SQL("REVOKE ALL ON public.cx_agent_context_read FROM {}").format(
+                    pg_sql.Identifier(_RUNTIME_ROLE)))
+                cur.execute(pg_sql.SQL("GRANT SELECT ON public.cx_agent_context_read TO {}").format(
+                    pg_sql.Identifier(_RUNTIME_ROLE)))
             # Provisioning is idempotent and may run after the v4.3.0
             # governance migration. Re-apply the append-only Channel Thread
             # boundary after the broad legacy grant so a new Agent cannot

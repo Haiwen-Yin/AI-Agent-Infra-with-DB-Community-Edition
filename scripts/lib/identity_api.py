@@ -4825,7 +4825,8 @@ def _audit(principal_id: Optional[str], action: str, resource_type: str, resourc
 
 
 def _audit_tx(tx: Any, principal_id: Optional[str], action: str, resource_type: str,
-              resource_id: str, outcome: str, reason: str, *, actor_type: Optional[str] = None) -> None:
+              resource_id: str, outcome: str, reason: str, *, actor_type: Optional[str] = None,
+              detail: Optional[dict] = None) -> None:
     """Write a required audit event through an existing transaction object."""
     tx.execute(
         "INSERT INTO CX_SECURITY_EVENTS(EVENT_ID, PRINCIPAL_ID, ACTOR_TYPE, ACTION_NAME, RESOURCE_TYPE, RESOURCE_ID, OUTCOME, REASON, DETAIL_JSON) "
@@ -4834,6 +4835,7 @@ def _audit_tx(tx: Any, principal_id: Optional[str], action: str, resource_type: 
             "event_id": _id("SE"), "principal_id": principal_id,
             "actor_type": actor_type or ("HUMAN" if principal_id and str(principal_id).startswith("HP_") else "SYSTEM"),
             "action_name": action, "resource_type": resource_type, "resource_id": resource_id,
-            "outcome": outcome, "reason": str(reason or "")[:2000], "detail_json": "{}",
+            "outcome": outcome, "reason": str(reason or "")[:2000],
+            "detail_json": json.dumps(detail or {}, ensure_ascii=True, separators=(",", ":")),
         },
     )

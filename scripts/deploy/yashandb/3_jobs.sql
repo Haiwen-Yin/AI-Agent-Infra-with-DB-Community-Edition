@@ -1,4 +1,4 @@
--- AI Agent Infra v5.0.6 - Phase 3: Scheduler Jobs
+-- AI Agent Infra v5.0.7 - Phase 3: Scheduler Jobs
 
 WHENEVER SQLERROR CONTINUE;
 
@@ -586,4 +586,4 @@ END;
 /
 
 
-PROMPT AI Agent Infra v5.0.6 - Scheduler Jobs Complete
+PROMPT AI Agent Infra v5.0.7 - Scheduler Jobs Complete

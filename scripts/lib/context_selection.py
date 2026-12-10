@@ -11,6 +11,7 @@ from contextlib import contextmanager,nullcontext
 import json
 import logging
 import re
+import time
 import unicodedata
 from . import identity_api, continuity_work as work
 from .continuity_contracts import SourceRef
@@ -384,7 +385,7 @@ def metadata_many(tx,actor,domain,values,*,omit_denied=False):
     return result
 
 
-def _knowledge_sources(tx,actor,request,reader):
+def _knowledge_sources(tx,actor,request,reader,observation=None):
     """Discover exact current domain artifacts through the shared hybrid path.
 
     Optional hits retain ordinary metadata/source authority. This does not
@@ -395,10 +396,16 @@ def _knowledge_sources(tx,actor,request,reader):
     if request.knowledge_retrieval is None or request.entry_limit==0:
         return []
     work._authorize(tx,reader,request.security_domain_id,write=False)
-    with embedding_api.query_scope():
+    started = time.monotonic()
+    with embedding_api.query_scope() as embedding:
         found=knowledge_grounding.search(actor,reader,request.query_text,
             strategy='hybrid',limit=20,artifact_domain=request.security_domain_id,applicability=request.applicability,
             transaction=tx)
+    if observation is not None and 'retrieval_mode' in found and 'status' in found:
+        details = found.get('retrieval') or {}
+        observation.update(status=found['status'], retrieval_mode=found['retrieval_mode'],
+            channels=details.get('available_channels', []), degradations=details.get('degradations', []),
+            embedding=embedding_api.query_usage(embedding), search_ms=round((time.monotonic()-started)*1000, 3))
     keys=[item['entity_id'] for item in found['items']]
     rows=read_ids(tx,"SELECT r.NATIVE_ENTITY_ID,r.ARTIFACT_ID,r.REVISION_ID,r.CONTENT_DIGEST "
         "FROM CX_CONTINUITY_ARTIFACTS a JOIN CX_CONTINUITY_ARTIFACT_REVS r ON r.ARTIFACT_ID=a.ARTIFACT_ID "
@@ -417,7 +424,7 @@ def _knowledge_sources(tx,actor,request,reader):
     return result
 
 
-def select_sources(tx, actor, request,*,reader=None):
+def select_sources(tx, actor, request,*,reader=None,observation=None):
     mandatory = {(s.family.value, s.entity_id, s.revision_id) for s in request.mandatory_sources}
     seen, candidates, unique = {}, [], []
     for source in (*request.mandatory_sources, *request.sources):
@@ -432,7 +439,7 @@ def select_sources(tx, actor, request,*,reader=None):
         key=(source.family.value,source.entity_id,source.revision_id)
         item.update(mandatory=key in mandatory, rank_score=score(request.query_text, item['name'], item['description']))
         candidates.append(item)
-    for item in _knowledge_sources(tx,actor,request,reader or actor):
+    for item in _knowledge_sources(tx,actor,request,reader or actor,observation):
         source=item['source']
         key=(source.family.value,source.entity_id,source.revision_id)
         if key not in seen:

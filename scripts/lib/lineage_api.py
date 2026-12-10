@@ -214,10 +214,13 @@ def _read_revision(tx, actor, ref):
     except ContinuityError as exc:
         raise PermissionError("source revision unavailable") from exc
     row["family"] = family
-    row["original_sources"] = (resolved.get("source_context") or {}).get("sources", [])
+    source_context = resolved.get("source_context") or {}
+    row["original_sources"] = source_context.get("sources", [])
+    passage = source_context.get("passage")
     return row, _node(ref, label=row["entity_id"], source_kind=family, source_id=row["entity_id"],
                       revision_id=row["revision_id"], security_domain_id=row["security_domain_id"],
-                      status=row["status"], created_at=row["created_at"], digest=row["content_digest"])
+                      status=row["status"], created_at=row["created_at"], digest=row["content_digest"],
+                      **({"source_passage": passage} if passage else {}))
 
 
 def _revision_reference(tx, family, entity, revision):

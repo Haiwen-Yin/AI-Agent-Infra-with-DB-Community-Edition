@@ -1,5 +1,31 @@
 # Changelog
 
+## v5.0.7 - 2026-12-10
+
+### 核心升级内容 / Core upgrades
+
+- 任务详情按尝试显示检索、组装、模型输入、执行结果与恢复证据。
+- 知识候选可固定原始来源的修订、行范围和摘要，供任务溯源和交接回读。
+- 同一已登记 Agent 的新实例可预检、回读并确认工作检查点。
+- 缺陷任务保留复现、规格、修复提交和各目标的原始复测证据。
+- 受支持的连续回合可在相同工作、授权、明确来源和模型约束下复用准备结果。
+
+- Inspect task retrieval, preparation, model input, outcomes, and recovery by attempt.
+- Review exact Source passages in Knowledge, task lineage and handoffs.
+- Resume an enrolled Agent's Work through an authorized replacement instance.
+- Retain defect reproduction, specification, fix commit and per-target verification.
+- Reuse eligible context preparation for explicitly selected continuation turns.
+
+### 部署与兼容 / Deployment and compatibility
+
+- 从 v5.0.6 升级时核对历史账本和原生对象，按顺序补齐尚未应用的尾部迁移。
+- Verify the v5.0.6 migration ledger and native objects, then apply only the missing tail steps.
+
+### 缺陷修复 / Defect fixes
+
+- PostgreSQL Agent 注册与重注册保持上下文授权表的内部访问边界。迁移 128 修复既有授权并保持授权视图只读。
+- PostgreSQL Agent enrollment and re-enrollment preserve internal context-grant access. Migration 128 repairs existing grants and keeps the authorized view read-only.
+
 ## v5.0.6 - 2026-12-08
 
 ### 核心升级内容 / Core upgrades

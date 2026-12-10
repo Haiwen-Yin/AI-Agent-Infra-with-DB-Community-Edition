@@ -10,7 +10,7 @@ from .continuity_contracts import NewWork, WorkRevision, WorkStateChange, NewHan
 from .continuity_state import ContinuityError, ContinuityConflict
 from . import continuity_candidates as candidates,continuity_publications as publications
 from .continuity_contracts import NewCandidate,CandidateRevision,CandidateReview,CandidatePromotion,NewPublication,PublicationRevocation
-from .continuity_contracts import NewDiagnosticRun,Identifier
+from .continuity_contracts import NewDiagnosticRun,Identifier,SourcePassageRead
 from . import continuity_diagnostics as diagnostics
 from . import continuity_retirement as retirement
 from .continuity_contracts import ArtifactRetirement
@@ -21,7 +21,7 @@ from . import continuity_policy
 from . import continuity_runtime
 from . import continuity_native_sources
 from . import product_knowledge, connection
-from . import agent_source_sync,knowledge_curated
+from . import agent_source_sync,knowledge_curated,knowledge_intake
 
 
 def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
@@ -75,6 +75,10 @@ def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
     @router.get('/sources/{source_id}')
     def read_curated_source(source_id:Identifier,session:dict=Depends(require_action('workspaces.read'))):
         return invoke(agent_source_sync.read_source,session,source_id)
+
+    @router.post('/source-passages/read')
+    def read_source_passage(body:SourcePassageRead,session:dict=Depends(require_action('workspaces.read'))):
+        return invoke(knowledge_intake.read_passage,session,body)
 
     @router.post('/sources/{source_id}/curated-import')
     def import_curated_source(source_id:Identifier,body:knowledge_curated.Import,
@@ -140,6 +144,10 @@ def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
     def offer(work_id:str,body:NewHandoff,session:dict=Depends(require_action('workspaces.write'))):
         return invoke(handoff.offer,session,work_id,body)
 
+    @router.post('/work-contracts/{work_id}/replacement-preflight')
+    def preflight_replacement(work_id:Identifier,body:NewHandoff,session:dict=Depends(require_action('workspaces.write'))):
+        return invoke(handoff.preflight_replacement,session,work_id,body)
+
     @router.get('/handoffs/{handoff_id}/history')
     def history(handoff_id:str,revision:int|None=None,session:dict=Depends(require_action('workspaces.read'))):
         if revision is None:
@@ -153,6 +161,10 @@ def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
     @router.post('/handoffs/{handoff_id}/acknowledge')
     def acknowledge(handoff_id:str,body:HandoffDecision,session:dict=Depends(require_action('workspaces.write'))):
         return invoke(handoff.decide,session,handoff_id,body)
+
+    @router.post('/handoffs/{handoff_id}/replacement-checkpoint')
+    def read_replacement_checkpoint(handoff_id:Identifier,session:dict=Depends(require_action('workspaces.write'))):
+        return invoke(handoff.read_replacement_checkpoint,session,handoff_id)
 
     @router.post('/handoffs/{handoff_id}/outcome')
     def outcome(handoff_id:str,body:HandoffOutcome,session:dict=Depends(require_action('workspaces.write'))):

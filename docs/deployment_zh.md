@@ -1,4 +1,4 @@
-# 部署指南 v5.0.6
+# 部署指南 v5.0.7
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -156,11 +156,12 @@ PostgreSQL 修复保留四种受支持实体、非法类型拒绝、审批状态
 同一事务提交。当前权限下读取/导出、原始捕获证据的独立核验仍各自必需；记录了
 审核不代表最终发布验收已完成。详见[已观测回答审核接口](api-reference_zh.md#已观测回答的-human-审核)。
 
-v5.0.6 的迁移终点为 127。v5.0.3
+v5.0.7 的迁移终点在 PostgreSQL 上为 128，在 Oracle 和 YashanDB 上为 127。
+PostgreSQL 迁移 128 恢复授权上下文视图的只读权限，并保护内部授权表。v5.0.3
 引入按底座选择的 111–118 尾链；v5.0.4 新增 119 和 PostgreSQL 的 120 前置，120
 在 119 前执行。PostgreSQL 121 恢复 ACTIVE Agent 对自己上下文的原生读取，不授予共享
 上下文或写权限。迁移 122 增加可配置部门可见范围，123 增加上下文合并和任务溯源记录。
-新装、从 v5.0.5 升级及已有 v5.0.6 安装的同版本更新，均须核验完整链、实际对象、
+新装及从 v5.0.6 升级均须核验完整链、实际对象、
 APPLIED 摘要和原生拒绝检查，精确顺序见[迁移](migration_zh.md)。
 
 v5.0.1 引入的结构仍须在部署后检查，包括时间/便签/复盘、上下文/资产/来源、回答质量的实际对象、
@@ -173,7 +174,7 @@ APPLIED 记录及脚本摘要；不能用终点 105 的账本记录代替缺失�
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.0.6 \
+  --database pg --edition community --version 5.0.7 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ```
@@ -197,7 +198,7 @@ bash scripts/install_platform.sh initialize \
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.0.6 \
+  --database pg --edition community --version 5.0.7 \
   --config "$CX_CONFIG_PATH"
 ./start_web_server.sh start
 ./start_web_server.sh status

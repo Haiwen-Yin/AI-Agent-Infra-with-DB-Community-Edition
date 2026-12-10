@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.6 - Community Edition - Agent Communication Protocol
+"""AI Agent Infra v5.0.7 - Community Edition - Agent Communication Protocol
 
 Inter-agent messaging for collaboration groups. Supports direct messages,
 broadcast, threaded replies, priority levels, and attachment references.

@@ -603,7 +603,7 @@ def run(actor, job_id, *, get=None):
     return read_job(actor, job_id)
 
 
-def source_metadata(tx, actor, domain, reference):
+def source_metadata(tx, actor, domain, reference, *, with_source=False):
     reference = reference if isinstance(reference, SourceRef) else SourceRef.model_validate(reference)
     source = _source(tx, actor, reference.entity_id)
     if source['security_domain_id'] != domain:
@@ -612,14 +612,29 @@ def source_metadata(tx, actor, domain, reference):
                             "WHERE SOURCE_ID=:source AND REVISION_ID=:revision", {'source': reference.entity_id, 'revision': reference.revision_id})
     if not revision or revision['lifecycle_state'] != 'AVAILABLE' or revision['content_digest'] != reference.content_digest:
         raise PermissionError('Source evidence is unavailable')
-    return revision
+    return (source, revision) if with_source else revision
 
 
 def resolve_source(tx, actor, domain, reference):
-    source_metadata(tx, actor, domain, reference)
+    source, _ = source_metadata(tx, actor, domain, reference, with_source=True)
     revision = tx.query_one("SELECT CONTENT_CIPHER,SOURCE_VERSION,SOURCE_PATH,TITLE FROM CX_AGENT_SOURCE_REVISIONS WHERE SOURCE_ID=:source AND REVISION_ID=:revision",
                             {'source': reference.entity_id, 'revision': reference.revision_id})
-    return _resolved_source(domain, reference, revision)
+    return _resolved_source(domain, reference, _with_git_locator(source, revision))
+
+
+def _with_git_locator(source, revision):
+    if source['source_kind'] != 'GITHUB':
+        return revision
+    endpoint = urlsplit(source['endpoint'])
+    path = revision['source_path']
+    commit = revision['source_version']
+    if (endpoint.hostname != 'github.com' or endpoint.scheme != 'https'
+            or not re.fullmatch(r'/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', endpoint.path.rstrip('/'))
+            or not re.fullmatch(r'[0-9a-f]{40}', commit) or '#chars-' in path):
+        return revision
+    validate_path(path)
+    url = 'https://github.com' + endpoint.path.rstrip('/') + '/blob/' + commit + '/' + quote(path, safe='/')
+    return {**revision, 'git_file': {'url': url, 'commit': commit, 'path': path}}
 
 
 def _resolved_source(domain, reference, revision):
@@ -637,7 +652,9 @@ def _resolved_source(domain, reference, revision):
         provenance={'provenance': verify_snapshot(revision, stored)}
         if revision['source_path'].endswith('/overview.md'):
             provenance['factual_report'] = factual_report(revision, stored)
-    return {'source': reference.model_dump(mode='json'), 'text': text, 'content_digest': reference.content_digest, 'authorized_scope': domain,**provenance}
+    return {'source': reference.model_dump(mode='json'), 'text': text, 'content_digest': reference.content_digest,
+            'authorized_scope': domain, **provenance,
+            **({'git_file': revision['git_file']} if revision.get('git_file') else {})}
 
 
 def resolve_source_batch(tx, actor, domain, references, *, omit_denied=False):
@@ -698,7 +715,8 @@ def resolve_source_batch(tx, actor, domain, references, *, omit_denied=False):
             eligible_refs.append(ref)
     unique={tuple(ref.model_dump(mode='json').items()):ref for ref in eligible_refs}
     def decode(ref):
-        return _resolved_source(domain,ref,records[(ref.entity_id,ref.revision_id)])
+        revision = _with_git_locator(sources[ref.entity_id], records[(ref.entity_id, ref.revision_id)])
+        return _resolved_source(domain, ref, revision)
     if len(unique)>1:
         # Initialize an existing envelope key on the caller before workers can
         # read it. This also avoids concurrent key-file initialization on a

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from .continuity_contracts import KnowledgeIntake
 from .continuity_state import ContinuityConflict, ContinuityError
@@ -58,6 +59,62 @@ def read(tx, candidate, revision):
     if canonical(metadata) != body:
         raise ContinuityError('INTEGRITY_ERROR', 'Knowledge intake is not canonical')
     return metadata
+
+
+def resolve_passage(locator, originals):
+    """Slice the original snapshot while preserving line terminators."""
+    if locator is None:
+        return None
+    source = locator.source.model_dump(mode='json')
+    original = next((item for item in originals if item['source'] == source), None)
+    if original is None:
+        raise ContinuityConflict('PASSAGE_SOURCE_MISMATCH', 'The original passage must be an exact candidate source')
+    body = original['text']
+    lines = re.findall(r'[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$', body)
+    if locator.end_line > len(lines):
+        raise ContinuityConflict('PASSAGE_RANGE_INVALID', 'The passage extends beyond the original snapshot')
+    start = locator.start_line - 1
+    end = locator.end_line
+    text = ''.join(lines[start:end])
+    encoded = text.encode('utf-8')
+    if len(encoded) > 16384:
+        raise ContinuityConflict('PASSAGE_TOO_LARGE', 'The original passage exceeds its byte limit')
+    heading_path = []
+    fence = None
+    for line in lines[:start + 1]:
+        line = line.rstrip('\r\n')
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if marker and fence is None:
+            fence = marker[1]
+        elif marker and fence and marker[1].startswith(fence) and not marker[2].strip():
+            fence = None
+        elif fence is None:
+            heading = re.match(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*$', line)
+            if heading:
+                level = len(heading[1])
+                heading_path = [(depth, title) for depth, title in heading_path if depth < level]
+                heading_path.append((level, heading[2][:256]))
+    git_file = original.get('git_file')
+    return {**locator.model_dump(mode='json'), 'passage_digest': hashlib.sha256(encoded).hexdigest(),
+            'kind': 'GIT_LINES' if git_file else 'SNAPSHOT_LINES',
+            'heading_path': [title for _, title in heading_path], 'text': text,
+            **({'git_url': git_file['url'] + f'#L{locator.start_line}-L{locator.end_line}'}
+               if git_file else {})}
+
+
+def read_passage(actor, request):
+    from . import connection
+    from .continuity_sources import resolve
+
+    def perform(tx):
+        original = resolve(tx, actor, request.security_domain_id, request.passage.source,
+                           purpose='CANDIDATE_REVIEW')
+        evidence = resolve_passage(request.passage, (original,))
+        if evidence['passage_digest'] != request.expected_digest:
+            raise ContinuityConflict('PASSAGE_DIGEST_MISMATCH', 'The exact passage digest differs')
+        return evidence
+
+    return connection.execute_transaction_callback(perform)
 
 
 def chunks(body, target=1200):
@@ -112,7 +169,7 @@ def inspect(payload):
             'duplicate_check': 'NOT_CHECKED', 'conflict_check': 'NOT_CHECKED'}
 
 
-def preview(tx, actor, payload):
+def preview(tx, actor, payload, *, originals=()):
     """Bounded exact-title comparison with only currently readable live facts.
 
     A different body is a *possible* conflict; this deterministic check never
@@ -121,6 +178,8 @@ def preview(tx, actor, payload):
     """
     from .knowledge_api import knowledge_access_predicate
     result = inspect(payload)
+    if payload.intake and payload.intake.source_passage:
+        result['source_passage'] = resolve_passage(payload.intake.source_passage, originals)
     rows = tx.query("SELECT e.ENTITY_ID,e.CONTENT FROM ENTITIES e WHERE e.ENTITY_TYPE='KNOWLEDGE' "
                     "AND e.STATUS='ACTIVE' AND (e.EXPIRES_AT IS NULL OR e.EXPIRES_AT>CURRENT_TIMESTAMP) "
                     "AND e.TITLE=:title AND " + knowledge_access_predicate('e', ':actor') +

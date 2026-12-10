@@ -183,12 +183,132 @@ def _expire_active(tx,work_id):
                "WHERE WORK_CONTRACT_ID=:work_id AND ACTIVE_WORK_ID IS NOT NULL AND EXPIRES_AT<=:now",{'work_id':work_id,'now':now})
 
 
+def _replacement(tx, handoff_id):
+    return tx.query_one("SELECT HANDOFF_ID FROM CX_HANDOFF_REQUESTS WHERE HANDOFF_ID=:handoff "
+                        "AND OPERATION='HANDOFF_REPLACE' AND RESOURCE_VERSION=1", {'handoff': handoff_id})
+
+
+def _checkpoint(tx, actor, root, source, old_instance):
+    from . import continuity_notes
+    from .continuity_contracts import Family
+
+    if (source.family != Family.WORKING_NOTE or not source.revision_id.isascii()
+            or not source.revision_id.isdecimal() or source.revision_id.startswith('0')):
+        raise ContinuityError('INVALID_CHECKPOINT', 'Replacement requires an exact working-note revision')
+    note = continuity_notes._read_note(tx, actor, source.entity_id, int(source.revision_id), consume=True)
+    if (note['work_contract_id'] != root['work_contract_id'] or note['security_domain_id'] != root['security_domain_id']
+            or note['content_digest'] != source.content_digest
+            or note['revision_no'] != int(note['current_revision_no'])
+            or note['content']['note_type'] != 'NEXT_ACTION'):
+        raise ContinuityConflict('STALE_CHECKPOINT', 'Read the current next-action checkpoint for the selected Work')
+    instance = tx.query_one(
+        "SELECT INSTANCE_ID,CASE WHEN STATUS='ACTIVE' AND REVOKED_AT IS NULL "
+        "AND LEASE_EXPIRES_AT>CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS LIVE "
+        "FROM CX_AGENT_INSTANCES WHERE INSTANCE_ID=:old AND AGENT_ID=:actor AND SECURITY_DOMAIN_ID=:domain",
+        {'old': old_instance, 'actor': actor, 'domain': root['security_domain_id']})
+    if not instance:
+        raise PermissionError('The original instance is outside the selected Agent and Work domain')
+    if int(instance['live']):
+        raise ContinuityConflict('OLD_INSTANCE_ACTIVE', 'The original instance still has an active lease')
+    if tx.query_one("SELECT a.ATTEMPT_ID FROM CX_WORK_EXECUTION_LINKS w JOIN CX_TASK_CONTINUITY_LINKS l "
+                    "ON l.CANONICAL_TASK_ID=w.ENTITY_ID JOIN CX_TASK_CONTINUITY_ATTEMPTS a "
+                    "ON a.CONTINUITY_ID=l.CONTINUITY_ID WHERE w.WORK_CONTRACT_ID=:work "
+                    "AND w.LINK_KIND='TASK' AND a.STATUS IN ('SENDING','UNOBSERVED')"
+                    + identity_api._limit_clause('bound'), {'work': root['work_contract_id'], 'bound': 1}):
+        raise ContinuityConflict('UNRESOLVED_ATTEMPT', 'Reconcile the original attempt before replacing its instance')
+    return note
+
+
+def _verify_replacement(tx, actor, root, request):
+    from .continuity_bindings import require_replacement_recipient
+
+    if (not request.resume_checkpoint or request.kind != 'WORKER_REPLACEMENT'
+            or request.recipient_principal_id != actor or not request.sender_instance_id
+            or request.sender_instance_id == request.recipient_instance_id
+            or not request.content.evidence or request.content.evidence[0] != request.resume_checkpoint):
+        raise ContinuityError('INVALID_CHECKPOINT', 'Replacement requires two instances and the exact checkpoint as first evidence')
+    require_version(int(root['version']), request.expected_work_version)
+    if root['owner_principal_id'] != actor or root['status'] not in {'OPEN', 'IN_PROGRESS', 'BLOCKED'}:
+        raise PermissionError('Only the active Work owner can replace its instance')
+    require_replacement_recipient(tx, actor, request.recipient_instance_id, root['security_domain_id'])
+    require_not_expired(request.expires_at, datetime.now(timezone.utc))
+    return _checkpoint(tx, actor, root, request.resume_checkpoint, request.sender_instance_id)
+
+
+def preflight_replacement(actor, work_id, request):
+    def perform(tx):
+        root = _lock_work(tx, actor, work_id, write=False)
+        note = _verify_replacement(tx, actor, root, request)
+        return {'work_contract_id': work_id, 'work_version': int(root['version']),
+                'sender_instance_id': request.sender_instance_id, 'recipient_instance_id': request.recipient_instance_id,
+                'checkpoint': request.resume_checkpoint.model_dump(mode='json'),
+                'checkpoint_content': note['content']}
+
+    return connection.execute_transaction_callback(perform)
+
+
+def _replacement_recipient(tx, actor, root, handoff_id):
+    from .continuity_bindings import require_replacement_recipient, recipient_current
+
+    instances = {item['participant_side']: item['instance_id'] for item in tx.query(
+        "SELECT PARTICIPANT_SIDE,INSTANCE_ID FROM CX_HANDOFF_INSTANCE_BINDINGS WHERE HANDOFF_ID=:handoff",
+        {'handoff': handoff_id},
+    )}
+    require_replacement_recipient(tx, actor, instances.get('RECIPIENT'), root['security_domain_id'])
+    if not recipient_current(tx, handoff_id, root['security_domain_id']):
+        raise ContinuityConflict('INSTANCE_CHANGED', 'The recipient binding is no longer current')
+    return instances.get('SENDER')
+
+
+def _replacement_checkpoint(tx, handoff_id, revision):
+    from .continuity_contracts import SourceRef
+
+    row = tx.query_one(
+        "SELECT FAMILY,ENTITY_ID,SOURCE_REVISION_ID AS REVISION_ID,CONTENT_DIGEST "
+        "FROM CX_HANDOFF_EVIDENCE WHERE HANDOFF_ID=:handoff AND REVISION_NO=:revision AND ITEM_NO=1",
+        {'handoff': handoff_id, 'revision': revision})
+    if not row:
+        raise ContinuityError('INTEGRITY_ERROR', 'The replacement checkpoint is missing')
+    return SourceRef.model_validate(row)
+
+
+def _read_marker(tx, actor, handoff_id):
+    return tx.query_one(
+        "SELECT EVENT_ID FROM CX_SECURITY_EVENTS WHERE PRINCIPAL_ID=:actor AND RESOURCE_ID=:handoff "
+        "AND RESOURCE_TYPE='HANDOFF' AND ACTION_NAME='REPLACEMENT_CHECKPOINT_READ' AND OUTCOME='ALLOW'",
+        {'actor': actor, 'handoff': handoff_id})
+
+
+def read_replacement_checkpoint(actor, handoff_id):
+    def perform(tx):
+        root, row = _lock_handoff(tx, actor, handoff_id)
+        if not _replacement(tx, handoff_id) or row['status'] != 'OFFERED':
+            raise ContinuityConflict('REPLACEMENT_UNAVAILABLE', 'A pending verified replacement is required')
+        original = _replacement_recipient(tx, actor, root, handoff_id)
+        require_version(int(root['version']), int(row['work_revision_no']))
+        record = _handoff_payload(tx, row, actor=actor, domain=root['security_domain_id'])
+        if record['expired']:
+            raise ContinuityConflict('EXPIRED', 'The replacement offer expired')
+        checkpoint = _replacement_checkpoint(tx, handoff_id, record['revision_no'])
+        note = _checkpoint(tx, actor, root, checkpoint, original)
+        if not _read_marker(tx, actor, handoff_id):
+            identity_api._audit_tx(tx, actor, 'REPLACEMENT_CHECKPOINT_READ', 'HANDOFF', handoff_id, 'ALLOW',
+                                  'Current bound instance read the pinned working-note revision')
+        return {**record, 'checkpoint_content': note['content']}
+
+    return connection.execute_transaction_callback(perform)
+
+
 def offer(actor, work_id, value):
     request = value if isinstance(value,NewHandoff) else NewHandoff.model_validate(value)
+    checkpoint = request.resume_checkpoint
+    operation = 'HANDOFF_REPLACE' if checkpoint else 'HANDOFF_OFFER'
     def perform(tx):
         root = _lock_work(tx,actor,work_id)
-        prior = _receipt(tx,actor,'HANDOFF_OFFER',request,work_id=work_id)
+        prior = _receipt(tx,actor,operation,request,work_id=work_id)
         if prior:
+            if checkpoint:
+                _replacement_recipient(tx, actor, root, prior['handoff_id'])
             return prior
         require_version(int(root['version']),request.expected_work_version)
         if root['owner_principal_id']!=actor or root['status'] not in {'OPEN','IN_PROGRESS','BLOCKED'}:
@@ -201,6 +321,8 @@ def offer(actor, work_id, value):
                 raise ContinuityError('INVALID_KIND','Worker replacement must preserve the Agent principal')
         elif request.kind!=expected_kind or request.recipient_principal_id==actor:
             raise ContinuityError('INVALID_KIND','Handoff kind does not match independent participant types')
+        if checkpoint:
+            _verify_replacement(tx, actor, root, request)
         now = datetime.now(timezone.utc)
         require_not_expired(request.expires_at,now)
         # Reclaim only expired handoffs of this locked work root.
@@ -220,7 +342,7 @@ def offer(actor, work_id, value):
         bind_instances(tx,actor,handoff_id,root['security_domain_id'],request)
         tx.execute("INSERT INTO CX_HANDOFF_ASSIGNMENTS(HANDOFF_ID,RECIPIENT_ID,STATUS,OFFERED_REVISION_NO) VALUES(:handoff_id,:recipient,'OFFERED',1)",
                    {'handoff_id':handoff_id,'recipient':request.recipient_principal_id})
-        return _record(tx,actor,'HANDOFF_OFFER',request,handoff_id,1)
+        return _record(tx,actor,operation,request,handoff_id,1)
     return connection.execute_transaction_callback(perform)
 
 
@@ -230,12 +352,22 @@ def decide(actor,handoff_id,value):
         root,row = _lock_handoff(tx,actor,handoff_id)
         if row['to_principal_id']!=actor:
             raise PermissionError('Only the recipient can decide this handoff')
+        verified = _replacement(tx, handoff_id)
+        if verified:
+            old_instance = _replacement_recipient(tx, actor, root, handoff_id)
+        elif request.expected_checkpoint_digest is not None:
+            raise ContinuityError('INVALID_CHECKPOINT', 'This handoff has no verified replacement checkpoint')
         prior = _receipt(tx,actor,'HANDOFF_DECIDE',request,handoff_id=handoff_id)
         if prior:
             return prior
         require_version(int(row['version']),request.expected_version)
         require_version(int(row['current_revision_no']),request.expected_revision_no)
         require_not_expired(_utc(row['expires_at']),datetime.now(timezone.utc))
+        if verified and request.decision == 'ACKNOWLEDGED':
+            checkpoint = _replacement_checkpoint(tx, handoff_id, request.expected_revision_no)
+            if request.expected_checkpoint_digest != checkpoint.content_digest or not _read_marker(tx, actor, handoff_id):
+                raise ContinuityConflict('CHECKPOINT_READ_REQUIRED', 'Read and acknowledge the original checkpoint digest')
+            _checkpoint(tx, actor, root, checkpoint, old_instance)
         if request.decision!='REJECTED':
             _handoff_payload(tx,row,request.expected_revision_no,actor=actor,domain=root['security_domain_id'])
             from .continuity_bindings import recipient_current
@@ -276,6 +408,8 @@ def revise_handoff(actor,handoff_id,value):
         root,row = _lock_handoff(tx,actor,handoff_id)
         if row['from_principal_id']!=actor:
             raise PermissionError('Only the sender can revise the offer')
+        if _replacement(tx, handoff_id):
+            raise ContinuityConflict('CHECKPOINT_PINNED', 'A verified replacement retains the offered checkpoint')
         prior = _receipt(tx,actor,'HANDOFF_REVISE',request,handoff_id=handoff_id)
         if prior:
             return prior
@@ -303,6 +437,8 @@ def submit_outcome(actor,handoff_id,value):
         root,row = _lock_handoff(tx,actor,handoff_id)
         if row['to_principal_id']!=actor:
             raise PermissionError('Only the recipient can submit the outcome')
+        if _replacement(tx, handoff_id):
+            _replacement_recipient(tx, actor, root, handoff_id)
         prior = _receipt(tx,actor,'HANDOFF_OUTCOME',request,handoff_id=handoff_id)
         if prior:
             return prior
@@ -388,6 +524,8 @@ def _read_outcome(tx,actor,handoff_id):
 
 def _read_handoff(tx,actor,handoff_id,revision=None):
         root,row = _lock_handoff(tx,actor,handoff_id,write=False)
+        if _replacement(tx, handoff_id):
+            _replacement_recipient(tx, actor, root, handoff_id)
         return _handoff_payload(tx,row,revision,actor=actor,domain=root['security_domain_id'])
 
 
@@ -421,10 +559,14 @@ def _handoff_payload(tx,row,revision=None,*,actor,domain):
             content['next_actions'].append(item)
         from .continuity_sources import resolve
         content['evidence']=[]
+        passages=[]
         for item in tx.query("SELECT FAMILY,ENTITY_ID,SOURCE_REVISION_ID,CONTENT_DIGEST,PUBLICATION_ID FROM CX_HANDOFF_EVIDENCE "
                              "WHERE HANDOFF_ID=:handoff_id AND REVISION_NO=:revision ORDER BY ITEM_NO",params):
             source=dict(family=item['family'],entity_id=item['entity_id'],revision_id=item['source_revision_id'],content_digest=item['content_digest'])
-            resolve(tx,actor,domain,source,purpose='HANDOFF_CONTEXT',publication_id=item['publication_id'])
+            resolved=resolve(tx,actor,domain,source,purpose='HANDOFF_CONTEXT',publication_id=item['publication_id'])
+            passage=(resolved.get('source_context') or {}).get('passage')
+            if passage:
+                passages.append(passage)
             content['evidence'].append(source)
         validated=HandoffContent.model_validate(content)
         if content_digest(validated)!=record['content_digest']:
@@ -433,14 +575,18 @@ def _handoff_payload(tx,row,revision=None,*,actor,domain):
             raise ContinuityError('INTEGRITY_ERROR','Stored handoff revision has an invalid work binding')
         from .continuity_bindings import recipient_current
         current_instance=recipient_current(tx,handoff_id,domain)
+        replacement = _replacement(tx,handoff_id)
         instance_bindings=tx.query("SELECT PARTICIPANT_SIDE,PRINCIPAL_ID,INSTANCE_ID,FENCING_TOKEN FROM CX_HANDOFF_INSTANCE_BINDINGS "
                                    "WHERE HANDOFF_ID=:handoff ORDER BY PARTICIPANT_SIDE",{'handoff':handoff_id})
         return {'handoff_id':handoff_id,'work_contract_id':row['work_contract_id'],'version':int(row['version']),
                 'from_principal_id':row['from_principal_id'],'to_principal_id':row['to_principal_id'],
                 'work_revision_no':int(record['work_revision_no']),
                 'revision_no':selected,'status':row['status'],'expired':False,
-                'executable':row['status'] in ACTIVE and selected==int(row['current_revision_no']) and current_instance,
+                'executable':row['status'] in ({'ACKNOWLEDGED', 'IN_PROGRESS'} if replacement else ACTIVE)
+                and selected==int(row['current_revision_no']) and current_instance,
                 'instance_bindings':instance_bindings,
+                **({'source_passages':passages} if passages else {}),
+                **({'resume_checkpoint':content['evidence'][0]} if replacement else {}),
                 'content':validated.model_dump(mode='json'),'content_digest':record['content_digest']}
 
 
