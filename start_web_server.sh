@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# OpenTenBase AgentX v5.0.7 - AI Agent Infra v5.0.7 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
+# Chuanxu v5.0.7 - AI Agent Infra v5.0.7 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
 
 set -euo pipefail
 
@@ -84,7 +84,7 @@ PY
 stop_server() {
   if ! is_running; then
     rm -f "$PID_FILE"
-    echo "OpenTenBase AgentX is stopped."
+    echo "Chuanxu is stopped."
     return 0
   fi
   local pid
@@ -93,25 +93,25 @@ stop_server() {
   for _ in {1..20}; do
     if ! kill -0 "$pid" 2>/dev/null; then
       rm -f "$PID_FILE"
-      echo "OpenTenBase AgentX stopped."
+      echo "Chuanxu stopped."
       return 0
     fi
     sleep 0.25
   done
   kill -KILL "$pid" 2>/dev/null || true
   rm -f "$PID_FILE"
-  echo "OpenTenBase AgentX stopped after forced termination."
+  echo "Chuanxu stopped after forced termination."
 }
 
 start_server() {
   mkdir -p "$(dirname "$PID_FILE")"
   if is_running; then
-    echo "OpenTenBase AgentX is already running (PID $(<"$PID_FILE"))."
+    echo "Chuanxu is already running (PID $(<"$PID_FILE"))."
     return 0
   fi
   rm -f "$PID_FILE"
   if health_ready; then
-    echo "Port $PORT is already serving an untracked process; stop it before starting OpenTenBase AgentX." >&2
+    echo "Port $PORT is already serving an untracked process; stop it before starting Chuanxu." >&2
     return 1
   fi
   if [[ -x "$SCRIPT_DIR/scripts/config_wizard.sh" && ! -f "$SCRIPT_DIR/config.json" && -z "${CX_CONFIG_PATH:-}" ]]; then
@@ -125,7 +125,7 @@ start_server() {
     echo "FastAPI and Uvicorn are not installed for the selected Python. Run scripts/install_offline.sh with the same Python 3.14+ interpreter, then retry." >&2
     exit 1
   fi
-  echo "Starting OpenTenBase AgentX v5.0.7 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
+  echo "Starting Chuanxu v5.0.7 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
   setsid nohup "$PYTHON" -m uvicorn web_app:app --host "$HOST" --port "$PORT" \
     --no-proxy-headers --no-access-log >>"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"
@@ -137,14 +137,14 @@ start_server() {
         # health response before reporting success.
         sleep 0.5
         if is_running; then
-          echo "OpenTenBase AgentX started (PID $(<"$PID_FILE"))."
+          echo "Chuanxu started (PID $(<"$PID_FILE"))."
           return 0
         fi
       fi
     fi
     sleep 0.5
   done
-  echo "OpenTenBase AgentX failed to start; see $LOG_FILE." >&2
+  echo "Chuanxu failed to start; see $LOG_FILE." >&2
   stop_server || true
   exit 1
 }
@@ -155,9 +155,9 @@ case "${1:-status}" in
   restart) stop_server; start_server ;;
   status)
     if is_running; then
-      echo "OpenTenBase AgentX is running (PID $(<"$PID_FILE"), $DB_DIALECT, $PROFILE, $HOST:$PORT)."
+      echo "Chuanxu is running (PID $(<"$PID_FILE"), $DB_DIALECT, $PROFILE, $HOST:$PORT)."
     else
-      echo "OpenTenBase AgentX is stopped ($DB_DIALECT, $HOST:$PORT)."
+      echo "Chuanxu is stopped ($DB_DIALECT, $HOST:$PORT)."
       exit 1
     fi
     ;;

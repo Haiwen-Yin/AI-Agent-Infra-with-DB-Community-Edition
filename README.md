@@ -1,4 +1,4 @@
-# OpenTenBase AgentX v5.0.7
+# Chuanxu Community Edition v5.0.7
 
 [简体中文](README_zh.md)
 
@@ -22,8 +22,10 @@ See [model capacity](docs/model-endpoint-capacity.md),
 [model workflows](docs/model-workflows.md), [processing recovery](docs/processing-recovery.md)
 and [MCP compatibility](docs/mcp-versioned-interoperability.md).
 
-This package is **OpenTenBase-AgentX**, **Community**, licensed under
-**Apache-2.0**. Supported database keys: **pg**. OpenTenBase AgentX is an independent PostgreSQL-only Community product.
+This package is **AI-Agent-Infra-with-DB-Community-Edition**, **Community**, licensed under
+**Apache-2.0**. Supported database keys: **oracle, pg, yashandb**. The unified Community
+package selects one database per running process. OpenTenBase AgentX supports
+PostgreSQL only; the three Enterprise packages remain database-specific.
 
 ## Current release
 
@@ -46,45 +48,57 @@ See [release notes](RELEASE_NOTES_v5.0.7.md) and
 
 ## Install and initialize
 
-Use Python 3.14+ on supported Linux with glibc 2.34+. Extract the complete
-archive, including `vendor/`. Work from its root:
+Use Python 3.14+ on supported Linux with glibc 2.34+. Extract the complete archive,
+including `vendor/`. From the package root:
 
-1. Copy `config.example.json` to private `config.json` with mode `0600`.
-   Keep `database.type=pg` and fill in PostgreSQL connection fields, session
-   secret and optional model settings.
-2. Run `bash scripts/install_offline.sh --database pg`. It installs this
-   product's PostgreSQL dependency profile into a dedicated virtual environment.
-3. Have the DBA prepare an empty dedicated PostgreSQL database, bounded Owner
-   and `scripts/deploy/0_pg_database_prerequisites.sql`. Follow
-   [minimum privileges](docs/minimum-privileges.md); no additional account-status
-   view is required.
-4. Store the initial password in a current-user-owned regular file, mode `0600`
-   or stricter. Run `bash scripts/install_platform.sh initialize --database pg
-   --edition community --version 5.0.7 --config /absolute/path/config.json
-   --admin-password-file /absolute/path/admin.password`. Keep the parameters
-   `pg` and `community`. The initial password must be at least 12 characters.
+1. Copy `config.example.json` to private `config.json`. In the unified package,
+   use `config.oracle.example.json`, `config.pg.example.json` or
+   `config.yashandb.example.json` instead. Keep the explicit `database.type` and
+   enter the connection, session secret and optional model settings.
+2. Run `bash scripts/install_offline.sh --database DB`. For installation before configuration,
+   set `CX_DATABASE_DIALECT` to a supported database key. Only its native driver
+   requirements and client libraries are installed.
+3. Have the DBA prepare the dedicated empty database/PDB, bounded Owner and
+   selected backend's prerequisites. On Oracle and YashanDB, SYS must
+   separately prepare `SYS.CX_AGENT_ACCOUNT_STATUS` in the exact application
+   PDB using the packaged `0_<database>_v5_0_1_native_identity_prerequisites.sql`.
+   This also applies to existing-database upgrades; PostgreSQL does not use
+   this view. Follow [native identity prerequisites](docs/native-identity.md)
+   and [minimum privileges](docs/minimum-privileges.md) before initialization.
+4. Store an initial administrator password in an owner-readable file (mode
+   `0600`). Run `bash scripts/install_platform.sh initialize --database DB
+   --edition EDITION --version 5.0.7 --config /absolute/path/config.json
+   --admin-password-file /absolute/path/password-file`, replacing `DB` with a
+   supported database key and `EDITION` with `community` or `enterprise`.
 5. Run `./start_web_server.sh start`. Dashboard: `/app/`; Portal: `/portal`.
    `/api/health` reports process identity; `/api/ready` checks database readiness.
 
-For an external private configuration, export `CX_CONFIG_PATH` before installing
-and keep the same path for startup; initialization still requires explicit
-`--config`. `CX_DATABASE_DIALECT`, when set, must be `pg`. Missing or conflicting
-selection stops startup before driver import. Retain any selected `CX_VENV_DIR`
-for installation, initialization and startup.
+`CX_CONFIG_PATH` selects an external private configuration file.
+`CX_DATABASE_DIALECT` must agree with the configuration. A conflicting, missing
+or unsupported selection stops startup. Changing the database requires a restart
+and a separately prepared target; it does not move application data.
 
-### PostgreSQL deployment
+### Three deployment choices in the unified Community package
 
-Use `config.example.json` and the root `requirements.txt`. For manual offline
-installation in an activated Python 3.14+ virtual environment:
+Choose one row per installation. Edit the selected configuration before database
+initialization; a single-backend package uses `config.example.json` and accepts
+only its declared backend.
 
-```bash
-python -m pip install --no-index --find-links vendor -r requirements.txt
-python scripts/verify_deps.py --database pg
-```
+| Backend | Configuration example | Offline installation | Complete requirements |
+|---|---|---|---|
+| Oracle | `config.oracle.example.json` | `bash scripts/install_offline.sh --database oracle` | `requirements/oracle.txt` |
+| PostgreSQL | `config.pg.example.json` | `bash scripts/install_offline.sh --database pg` | `requirements/pg.txt` |
+| YashanDB | `config.yashandb.example.json` | `bash scripts/install_offline.sh --database yashandb` | `requirements/yashandb.txt` plus bundled native client |
 
-Use a dedicated installation directory and virtual environment. Follow the
-complete [deployment guide](docs/deployment.md) for prerequisites, initialization,
-upgrade, verification and private recovery state.
+The unified package's root `requirements.txt` contains shared dependencies only:
+`pip install -r requirements.txt` alone does not install a database driver.
+Bundling all three offline drivers in `vendor/` does not install all three.
+Oracle/PG manual pip commands and the YashanDB native installation path are in
+[deployment](docs/deployment.md#separate-backend-installation-paths).
+Use separate installation directories and virtual environments for concurrent
+backends. If setting `CX_VENV_DIR`, retain it for installation, initialization
+and startup. The installer rejects an environment containing another backend's
+driver; switching configuration is not a dependency or data migration.
 
 ## Operate and extend
 

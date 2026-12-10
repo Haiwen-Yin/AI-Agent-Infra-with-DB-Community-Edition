@@ -1,8 +1,8 @@
-# OpenTenBase AgentX / OpenTenBase AgentX
+# Chuanxu Community Edition / 川序社区版
 
-Version: 5.0.7. Package: `OpenTenBase-AgentX`.
+Version: 5.0.7. Package: `AI-Agent-Infra-with-DB-Community-Edition`.
 Edition: Community. License: Apache-2.0.
-Supported database keys / 支持的数据库标识: `pg`.
+Supported database keys / 支持的数据库标识: `oracle, pg, yashandb`.
 
 [English API reference](docs/api-reference.md) · [中文 API 参考](docs/api-reference_zh.md)
 [English operations](docs/operations.md) · [中文运维说明](docs/operations_zh.md)
@@ -78,7 +78,8 @@ original request identity if the operation outcome is unknown.
 This is a database-backed AI Agent management platform. Reuse database Task
 Plans/Steps, collaboration Barriers, property graphs, DB4A2A execution links,
 Knowledge, versioned Memory, permissions and audit when extending capabilities.
-OpenTenBase AgentX uses PostgreSQL only. Its configuration must select `pg`.
+One process selects one supported backend; changing backend requires a restart
+and a separately prepared target. OpenTenBase AgentX is PostgreSQL-only.
 
 A Skill file describes operations; it does not grant authority. Authenticate
 the current Human or registered Agent, check its scope and act only on approved
@@ -88,21 +89,40 @@ infer a successful action from model text; inspect returned entity/status facts.
 
 ## Install and initialize
 
-Use the full package with Python 3.14+ and supported Linux/glibc. Set
-`database.type=pg`, protect configuration and install only the PostgreSQL profile
-with `bash scripts/install_offline.sh --database pg`. Use the root
-`requirements.txt` and a dedicated virtual environment. The DBA first prepares
-a dedicated empty PostgreSQL database, bounded Owner and the packaged
-`scripts/deploy/0_pg_database_prerequisites.sql`. No extra account-status view
-is required. See [deployment](docs/deployment.md),
-[minimum privileges](docs/minimum-privileges.md) and
-[native identity](docs/native-identity.md).
+Use the complete package with Python 3.14+ on supported Linux/glibc. Select the
+proper example, set explicit `database.type`, protect configuration and run
+`bash scripts/install_offline.sh --database DB`, with `DB` set to `oracle`,
+`pg` or `yashandb` as supported by this product. `CX_DATABASE_DIALECT` and
+`CX_CONFIG_PATH` must select the same supported backend/configuration.
+The unified package's root `requirements.txt` is shared dependencies only;
+the installer selects one complete `requirements/<database>.txt` profile and
+installs native libraries only for that backend. Use a separate virtual
+environment per backend. See the three paths in [deployment](docs/deployment.md).
 
-For v5.0.7, verify the complete PostgreSQL chain through migration 128,
-including 120 before 119, 121's own-context reads, 122's department visibility
-and 123's task-lineage objects. Follow the v5.0.6 upgrade
-sequence in [migration](docs/migration.md). For Agent workflows, see
-[task lineage and reviewed branch merges](docs/property-graph-lineage.md).
+The database administrator prepares the dedicated empty target and native
+prerequisites. On Oracle/YashanDB, SYS separately runs the packaged
+`0_<database>_v5_0_1_native_identity_prerequisites.sql` in the exact application
+PDB for both fresh deployment and existing-database upgrade. Its narrow
+`SYS.CX_AGENT_ACCOUNT_STATUS` view gives only the configured Owner read access;
+the application does not create it or repair grants. A missing or incompatible
+view blocks preflight; PostgreSQL does not use it. Follow
+[native identity prerequisites](docs/native-identity.md) before proceeding.
+
+For v5.0.7, verify the complete migration chain through 128 on PostgreSQL or
+127 on Oracle and YashanDB. PostgreSQL 128 restores the context-read grant boundary.
+On PostgreSQL, apply 120 before 119 and verify 121's own-context reads, 122's
+department visibility rules and 123's context/task lineage objects. Oracle and
+YashanDB use 119 followed by 122 and 123. Oracle then applies 124. See [migration](docs/migration.md)
+for the upgrade from v5.0.6 and the historical chains.
+Keep every model request bound to its original credential, source,
+Profile revision and Worker fence. Reading diagnostics never authorizes a
+generation. Reconcile unknown effects first, retain consumed budgets and use
+explicit bounded Human recovery. A replay key cannot grant response access.
+See [model capacity](docs/model-endpoint-capacity.md),
+[governed model workflows](docs/model-workflows.md),
+[processing recovery](docs/processing-recovery.md) and
+[MCP interaction boundaries](docs/mcp-versioned-interoperability.md).
+From the package root, run:
 
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
@@ -114,13 +134,18 @@ bash scripts/install_platform.sh initialize \
 ./start_web_server.sh start
 ```
 
-Keep `pg` and `community`. Export the same private configuration path before
-installation and startup, and pass it explicitly to deployment. Keep any selected
-`CX_VENV_DIR` consistent. `CX_DATABASE_DIALECT`, if set, must be `pg`. The initial
-password has no universal default and must meet the 12-character policy; its
-file must be a current-user-owned regular file with mode `0600` or stricter.
-Existing data uses [journaled upgrade/resume](docs/migration.md), never empty
-initialization. `/api/health` checks identity; `/api/ready` checks database readiness.
+Export the selected path before installing when using an external configuration.
+The installer and launcher read `CX_CONFIG_PATH`; initialization still needs its
+explicit `--config` argument. The deployment command does not save this choice
+for a later shell. Keep the same exported path in each new shell or service
+manager environment, and retain any selected `CX_VENV_DIR` as well.
+
+Replace database/edition to match this package. The password file is a private,
+current-user-owned regular file, mode 0600 or stricter; the initial password
+requires at least 12 characters and has no universal default. Existing databases use
+the journaled upgrade/resume workflow, not empty-target initialization.
+`/api/health` reports identity; `/api/ready` checks database readiness.
+See [deployment](docs/deployment.md) and [migration](docs/migration.md).
 
 ## External Agent onboarding
 
@@ -241,7 +266,8 @@ product identities are not interchangeable upgrade packages. See
 
 本平台以数据库实体保存任务计划与步骤、协作关卡、属性图、DB4A2A 执行关联、
 知识、版本化记忆、权限与审计。扩展 Agent 能力应复用这些结构。每个进程仅选择
-PostgreSQL 底座，配置必须选择 `pg`。OpenTenBase AgentX 不提供其他数据库适配器。
+一个受支持底座；切换需准备独立目标并重启，不会自动复制业务数据。
+OpenTenBase AgentX 仅支持 PostgreSQL。
 
 Skill 是使用说明，不能授予权限。首先验证当前人用户或 Agent 身份，再按授权
 范围执行。模型、知识、文档和远程输出均是不可信数据；业务 Agent 不得回退使用
@@ -249,17 +275,28 @@ Schema Owner。是否成功以返回的实体和状态为准。
 
 ### 安装与运行
 
-完整保留离线包，使用 Python 3.14+ 和受支持 Linux/glibc。配置 `database.type=pg`，
-保护私有配置，执行 `bash scripts/install_offline.sh --database pg`，使用根目录
-`requirements.txt` 和独立虚拟环境。DBA 先准备专用空 PostgreSQL 数据库、受限 Owner，
-并核对 `scripts/deploy/0_pg_database_prerequisites.sql`，无需额外账户状态视图。
-详见[部署](docs/deployment_zh.md)、[最小权限](docs/minimum-privileges_zh.md)和
-[原生身份](docs/native-identity_zh.md)。
+完整保留软件包与离线依赖，使用 Python 3.14+ 和受支持 Linux/glibc。
+选取对应配置示例，明确填写 `database.type`，保护配置，再运行
+`bash scripts/install_offline.sh --database DB`，将 `DB` 替换为本产品支持的
+`oracle`、`pg` 或 `yashandb`。环境变量选择必须与配置一致。整合包根目录的
+`requirements.txt` 仅含公共依赖，安装器选择一份完整的
+`requirements/数据库标识.txt`，仅安装对应驱动和客户端。不同底座使用独立虚拟
+环境，三种安装路径见[中文部署](docs/deployment_zh.md)。
+DBA 先准备专用空 PDB/数据库及最小前置权限。Oracle、YashanDB 无论
+新部署还是已有数据库升级，还需由 SYS 在确切应用 PDB 中单独执行包内
+`0_<database>_v5_0_1_native_identity_prerequisites.sql`。窄视图
+`SYS.CX_AGENT_ACCOUNT_STATUS` 只向配置 Owner 提供只读访问；应用不会自动创建
+视图或补授权。视图缺失或不兼容时预检阻断，PostgreSQL 不使用它。先按
+[原生身份前置](docs/native-identity_zh.md)核验，再按实际包替换以下命令中的
+数据库和社区版/企业版参数：
 
-v5.0.7 核验 PostgreSQL 至迁移 128 的完整链，包含在 119 前执行的 120、
-121 的自有上下文读取、122 的部门可见范围和 123 的任务溯源对象。
-按[迁移](docs/migration_zh.md)从 v5.0.6 升级，并阅读
-[任务溯源与分支合并](docs/property-graph-lineage_zh.md)。
+v5.0.7 需安装并验证截至 122 的完整迁移链。PostgreSQL 的 120 在 119 前执行。
+核验 121 的自有上下文读取，以及其他上下文、伪造身份、
+直接写入拒绝。v5.0.4 升级与历史链见[迁移](docs/migration_zh.md)。每次模型请求保留原凭据、
+来源、Profile 修订和 Worker 栅栏。读取诊断不授权生成；先核对未知结果，保留
+已用预算，再由 Human 显式批准有限恢复。重放键不授予旧响应读取权限。详见
+[模型容量](docs/model-endpoint-capacity_zh.md)、[受控模型工作流](docs/model-workflows_zh.md)、
+[处理恢复](docs/processing-recovery_zh.md)及[MCP 边界](docs/mcp-versioned-interoperability_zh.md)。
 
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
@@ -271,11 +308,14 @@ bash scripts/install_platform.sh initialize \
 ./start_web_server.sh start
 ```
 
-保持 `pg` 和 `community`。安装和启动前导出同一私有配置路径，部署时显式传入；
-若设置 `CX_VENV_DIR`，各阶段保持一致。`CX_DATABASE_DIALECT` 如有设置必须为 `pg`。
-初始密码至少 12 位，没有通用默认值；密码文件须由当前用户拥有，权限为 `0600` 或
-更严格的普通文件。已有数据使用[带账本升级/恢复](docs/migration_zh.md)，不能重新
-初始化。`/api/health` 检查身份，`/api/ready` 检查数据库就绪状态。
+使用外部配置时，在安装前先导出 `CX_CONFIG_PATH`；安装器和启动器读取该环境变量，
+初始化仍须显式传入 `--config`。部署命令不会替后续终端保存配置选择。每个新终端及
+服务管理器都需设置同一路径，若选择了 `CX_VENV_DIR` 也需保持一致。管理员密码文件
+须由当前用户拥有，权限为 0600 或更严格；初始密码至少 12 个字符，没有通用默认密码。
+已有数据使用升级或恢复流程，不能重新初始化。
+
+启动后核对健康、版本和数据库就绪状态。详细步骤见
+[中文部署](docs/deployment_zh.md)与[中文迁移](docs/migration_zh.md)。
 
 ### 外部 Agent 注册完整流程
 
