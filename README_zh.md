@@ -1,4 +1,4 @@
-# 川序社区版 v5.0.6
+# OpenTenBase AgentX v5.0.7
 
 外部 Agent 注册后必须进入持续受管工作：动作前使用相关授权知识与记忆，关键
 节点记录事实，及时保存必要私有记忆，结束提供真实回执。企业运行方必须在可信
@@ -23,68 +23,52 @@ Portal 对话分配平台托管的本地 Agent。
 [模型容量](docs/model-endpoint-capacity_zh.md)、[模型工作流](docs/model-workflows_zh.md)、
 [处理恢复](docs/processing-recovery_zh.md)和[MCP 兼容范围](docs/mcp-versioned-interoperability_zh.md)。
 
-本包名称为 **AI-Agent-Infra-with-DB-Community-Edition**，版本类型为 **Community**，许可证为
-**Apache-2.0**。支持的数据库标识：**oracle, pg, yashandb**。整合社区版的每个运行
-进程选择一种数据库底座；OpenTenBase AgentX 仅支持 PostgreSQL，三个企业版
-仍分别交付。
+本包名称为 **OpenTenBase-AgentX**，版本类型为 **Community**，许可证为
+**Apache-2.0**。支持的数据库标识：**pg**。OpenTenBase AgentX 是独立的 PostgreSQL 社区产品。
 
 ## 当前版本
 
-v5.0.6 改进管理频道流式处理，将检索得分与证据充分性分开，并在共享问答发布前
+v5.0.7 改进管理频道流式处理，将检索得分与证据充分性分开，并在共享问答发布前
 检查有限的引用与表达规则。这些检查不提供校准正确概率，也不逐句证明事实正确。
 知识/记忆页面采用独立、有界加载，Portal 策略和 Agent 资产导航统一布局，并兼容
 普通 HTTP 下的请求标识生成。配置化来源采集及故障报告草稿仍需独立审核和晋升。
-已验证边界见[发布说明](RELEASE_NOTES_v5.0.6.md)和
+已验证边界见[发布说明](RELEASE_NOTES_v5.0.7.md)和
 [回答质量](docs/answer-quality_zh.md)。
 
 ## 安装与初始化
 
-使用 Python 3.14 及以上版本，Linux 的 glibc 不低于 2.34。完整解压软件包并保留
-`vendor/`，在软件包根目录执行以下步骤：
+使用 Python 3.14+ 和 glibc 2.34+ 的受支持 Linux。完整解压并保留 `vendor/`，从包根操作：
 
-1. 将 `config.example.json` 复制为仅属主可读写的 `config.json`。整合版应分别
-   选择 `config.oracle.example.json`、`config.pg.example.json` 或
-   `config.yashandb.example.json`。保留明确的 `database.type`，填写数据库连接、
-   会话签名密钥及可选的模型配置。
-2. 执行 `bash scripts/install_offline.sh --database DB`。若先安装、后配置，设置
-   `CX_DATABASE_DIALECT` 为受支持的数据库标识。安装器只安装所选底座的驱动
-   依赖和原生客户端。
-3. 由 DBA 准备专用空数据库/PDB、受限 Owner 和所选底座前置。Oracle、
-   YashanDB 还需由 SYS 在确切应用 PDB 中，单独执行包内
-   `0_<database>_v5_0_1_native_identity_prerequisites.sql`，准备
-   `SYS.CX_AGENT_ACCOUNT_STATUS`。已有数据库升级也需要此前置；PostgreSQL
-   不使用该视图。初始化前按[原生身份前置](docs/native-identity_zh.md)和
-   [最小权限](docs/minimum-privileges_zh.md)完成核验。
-4. 将初始管理员密码存入权限为 `0600` 的文件。执行
-   `bash scripts/install_platform.sh initialize --database DB --edition EDITION
-   --version 5.0.6 --config /绝对路径/config.json --admin-password-file
-   /绝对路径/password-file`。将 `DB` 替换为支持的数据库标识，将 `EDITION`
-   替换为 `community` 或 `enterprise`。
-5. 执行 `./start_web_server.sh start`。Dashboard 入口为 `/app/`，Portal 入口
-   为 `/portal`；`/api/health` 返回进程和产品标识，`/api/ready` 检查数据库就绪状态。
+1. 将 `config.example.json` 复制为权限 `0600` 的私有 `config.json`，保持
+   `database.type=pg`，填写 PostgreSQL 连接、会话密钥及可选模型配置。
+2. 执行 `bash scripts/install_offline.sh --database pg`，将本产品 PostgreSQL 依赖
+   安装到独立虚拟环境。
+3. 由 DBA 准备专用空 PostgreSQL 数据库、受限 Owner，并核对
+   `scripts/deploy/0_pg_database_prerequisites.sql` 和[最小权限](docs/minimum-privileges_zh.md)。
+   无需额外账户状态视图。
+4. 将初始密码写入当前用户拥有、权限 `0600` 或更严格的普通文件，执行
+   `bash scripts/install_platform.sh initialize --database pg --edition community
+   --version 5.0.7 --config /absolute/path/config.json --admin-password-file
+   /absolute/path/admin.password`。保持 `pg` 和 `community`，初始密码至少 12 位。
+5. 执行 `./start_web_server.sh start`。Dashboard 为 `/app/`，Portal 为 `/portal`。
+   `/api/health` 返回进程身份，`/api/ready` 检查数据库就绪状态。
 
-可用 `CX_CONFIG_PATH` 指定外部私有配置文件。`CX_DATABASE_DIALECT` 必须与配置
-一致；缺少选择、选择冲突或数据库不受产品支持时，启动会停止。更换底座需要重启
-并准备独立目标数据库，不会自动搬迁业务数据。
+外部私有配置须在安装前导出 `CX_CONFIG_PATH`，启动保持同一路径；初始化仍须显式传入
+`--config`。设置 `CX_DATABASE_DIALECT` 时必须为 `pg`，缺失或冲突的选择在加载驱动前
+停止。若设置 `CX_VENV_DIR`，安装、初始化和启动时都需保持一致。
 
-### 整合社区版的三种部署方式
+### PostgreSQL 部署
 
-每个安装目录选择下表中的一种方式。初始化前完善对应配置；单库包使用自己的
-`config.example.json`，只能选择该包声明支持的数据库。
+使用 `config.example.json` 和根目录 `requirements.txt`。手工离线安装时，在已激活的
+Python 3.14+ 独立虚拟环境中执行：
 
-| 数据库 | 配置示例 | 离线安装命令 | 完整依赖 |
-|---|---|---|---|
-| Oracle | `config.oracle.example.json` | `bash scripts/install_offline.sh --database oracle` | `requirements/oracle.txt` |
-| PostgreSQL | `config.pg.example.json` | `bash scripts/install_offline.sh --database pg` | `requirements/pg.txt` |
-| YashanDB | `config.yashandb.example.json` | `bash scripts/install_offline.sh --database yashandb` | `requirements/yashandb.txt` 及配套原生客户端 |
+```bash
+python -m pip install --no-index --find-links vendor -r requirements.txt
+python scripts/verify_deps.py --database pg
+```
 
-整合包根目录的 `requirements.txt` 仅包含公共依赖，单独执行
-`pip install -r requirements.txt` 不会安装数据库驱动。`vendor/` 同时携带三库
-离线文件，安装时只选择其中一种。Oracle、PG 的手工 pip 安装及 YashanDB 原生
-安装方式见[部署说明](docs/deployment_zh.md#各数据库独立安装路径)。
-同时运行多个底座时，使用独立安装目录和虚拟环境。若设置 `CX_VENV_DIR`，
-安装、初始化和启动时都需保持相同设置。安装器会拒绝复用含有其他底座驱动的
-环境；修改配置不会自动迁移依赖或业务数据。
+使用独立安装目录和虚拟环境。完整前置、初始化、升级、验证及私有恢复状态见
+[部署指南](docs/deployment_zh.md)。
 
 ## 使用与扩展
 
@@ -101,7 +85,7 @@ v5.0.6 改进管理频道流式处理，将检索得分与证据充分性分开�
 - [安全说明](docs/security_zh.md)与[交付验证](docs/release-signing_zh.md)
 - [原生 Agent 退役与账户状态前置](docs/native-identity_zh.md)
 - [访问 IP 配置与本机恢复](docs/source-ip-access_zh.md)
-- [版本说明](RELEASE_NOTES_v5.0.6.md)
+- [版本说明](RELEASE_NOTES_v5.0.7.md)
 
 模型能力按供应商与模型逐项验证。受控集成继续执行授权、隔离、运行限额及数据库
 审计检查。社区包不包含企业版专属代码和 SQL。人用户自助注册与外部 Agent 注册

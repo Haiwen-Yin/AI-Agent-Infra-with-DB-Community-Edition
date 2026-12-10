@@ -5,7 +5,7 @@
     "host": "<DB_HOST>",
     "port": 5432,
     "dbname": "<DB_NAME>",
-    "type": "<DATABASE_TYPE>"
+    "type": "pg"
   },
   "server": {
     "host": "0.0.0.0",
