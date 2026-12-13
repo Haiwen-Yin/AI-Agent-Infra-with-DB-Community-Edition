@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.7 - Community Edition - Monitoring & Observability
+"""AI Agent Infra v5.0.8 - Community Edition - Monitoring & Observability
 
 Agent health dashboard, system overview, stalled detection,
 performance metrics, and drift detection.
@@ -15,6 +15,17 @@ from .connection import execute, execute_query, execute_query_one, sanitize_row
 from . import cursor_pagination
 
 logger = logging.getLogger(__name__)
+
+# Use the database clock for both sides of a page boundary and for totals.
+HEALTH_SQL = """CASE WHEN a.STATUS='POOL' THEN 'IDLE'
+    WHEN a.STATUS <> 'ACTIVE' THEN 'OFFLINE'
+    WHEN EXISTS (SELECT 1 FROM CX_AGENT_INSTANCES i JOIN CX_PRINCIPALS hp
+                 ON hp.PRINCIPAL_ID=i.AGENT_ID AND hp.STATUS='ACTIVE' AND hp.PRINCIPAL_TYPE='AGENT'
+                 WHERE i.AGENT_ID=a.AGENT_ID AND i.STATUS='ACTIVE'
+                 AND i.REVOKED_AT IS NULL AND i.LEASE_EXPIRES_AT>CURRENT_TIMESTAMP) THEN 'ONLINE'
+    WHEN a.AGENT_TYPE='external-skill' OR a.LAST_ACTIVE_AT IS NULL THEN 'OFFLINE'
+    WHEN a.LAST_ACTIVE_AT < CURRENT_TIMESTAMP - INTERVAL '10' MINUTE THEN 'STALLED'
+    ELSE 'ONLINE' END"""
 
 
 def _agent_health_rows(agents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -55,7 +66,7 @@ def _agent_health_rows(agents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         status = "ONLINE"
         if agent.get("status") == "POOL":
             status = "IDLE"
-        elif agent.get("status") in ("INACTIVE", "SUSPENDED", "DECOMMISSIONED"):
+        elif agent.get("status") != "ACTIVE" or last_active is None:
             status = "OFFLINE"
         elif stale_seconds and stale_seconds > 600:
             status = "STALLED"
@@ -63,7 +74,7 @@ def _agent_health_rows(agents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         result.append({
             "agent_id": agent_id,
             "agent_name": agent.get("agent_name"),
-            "status": status,
+            "status": agent.get("health_status") or status,
             "db_status": agent.get("status"),
             "current_session_id": facts.get("current_session_id"),
             "active_plan_count": facts.get("active_plan_count", 0),
@@ -77,7 +88,7 @@ def _agent_health_rows(agents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def get_agent_health(agent_id: Optional[str] = None) -> Dict[str, Any]:
     if agent_id:
         agent = execute_query_one(
-            "SELECT AGENT_ID, AGENT_NAME, STATUS, LAST_ACTIVE_AT FROM AGENT_REGISTRY WHERE AGENT_ID = :aid",
+            f"SELECT AGENT_ID, AGENT_NAME, STATUS, LAST_ACTIVE_AT, {HEALTH_SQL} AS HEALTH_STATUS FROM AGENT_REGISTRY a WHERE AGENT_ID = :aid",
             {"aid": agent_id},
         )
         if not agent:
@@ -85,20 +96,26 @@ def get_agent_health(agent_id: Optional[str] = None) -> Dict[str, Any]:
         return _agent_health_rows([agent])[0]
     else:
         agents = execute_query(
-            "SELECT AGENT_ID, AGENT_NAME, STATUS, LAST_ACTIVE_AT FROM AGENT_REGISTRY ORDER BY AGENT_NAME",
+            f"SELECT AGENT_ID, AGENT_NAME, STATUS, LAST_ACTIVE_AT, {HEALTH_SQL} AS HEALTH_STATUS FROM AGENT_REGISTRY a ORDER BY AGENT_NAME",
         )
         return {"agents": _agent_health_rows(agents)}
 
 
-def get_agent_health_cursor(principal_id: str, *, page_size: int = 20, cursor: str = "") -> Dict[str, Any]:
+def get_agent_health_cursor(principal_id: str, *, page_size: int = 20, cursor: str = "", status: str = "ALL") -> Dict[str, Any]:
     """Return a bounded monitoring inventory without an unbounded registry scan."""
+    if status not in {"ALL", "ONLINE", "OFFLINE", "IDLE", "STALLED"}:
+        raise cursor_pagination.CursorError("Invalid Agent health filter")
+    filters = {} if status == "ALL" else {"status": status}
     context = cursor_pagination.resolve(
-        principal_id, "monitor_agents", {}, "agent_id:asc", page_size, cursor,
+        principal_id, "monitor_agents", filters, "agent_id:asc", page_size, cursor,
     )
     context.update({"principal_id": principal_id, "resource_key": "monitor_agents", "sort_key": "agent_id:asc"})
     after = str(context["position"].get("agent_id") or "")
     params: Dict[str, Any] = {"row_limit": int(context["page_size"]) + 1}
     conditions = []
+    if filters:
+        conditions.append(f"({HEALTH_SQL}) = :health_filter")
+        params["health_filter"] = status
     if after:
         conditions.append("a.AGENT_ID > :after")
         params["after"] = after
@@ -118,7 +135,7 @@ def get_agent_health_cursor(principal_id: str, *, page_size: int = 20, cursor: s
         conditions.append("1=0")
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     rows = execute_query(
-        "SELECT a.AGENT_ID, a.AGENT_NAME, a.STATUS, a.LAST_ACTIVE_AT FROM AGENT_REGISTRY a"
+        f"SELECT a.AGENT_ID, a.AGENT_NAME, a.STATUS, a.LAST_ACTIVE_AT, {HEALTH_SQL} AS HEALTH_STATUS FROM AGENT_REGISTRY a"
         + where + " ORDER BY a.AGENT_ID FETCH FIRST :row_limit ROWS ONLY",
         params,
     )
@@ -141,8 +158,9 @@ def _overview_agent_scope(principal_id: Optional[str], alias: str = "a", resourc
         return "", {}
     try:
         from . import identity_api
-        visibility = identity_api._agent_visibility_clause(principal_id)
-        clause = (
+        all_access = identity_api.effective_access(principal_id, "agents.read.all").get("decision") == "ALLOW"
+        visibility = "" if all_access else identity_api._agent_visibility_clause(principal_id)
+        clause = "1=1" if all_access else (
             "EXISTS (SELECT 1 FROM CX_PRINCIPALS p WHERE p.PRINCIPAL_ID="
             + alias + ".AGENT_ID AND p.PRINCIPAL_TYPE='AGENT' AND " + visibility + ")"
         )
@@ -172,11 +190,9 @@ def get_system_overview(principal_id: Optional[str] = None, resource_scope: Opti
     where = " WHERE " + scope if scope else ""
     and_scope = " AND " + scope if scope else ""
     total = execute_query_one("SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a" + where, params)
-    online = execute_query_one("SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE a.STATUS = 'ACTIVE'" + and_scope, params)
-    try:
-        busy = execute_query_one("SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE a.STATUS = 'ACTIVE' AND a.LAST_ACTIVE_AT > CURRENT_TIMESTAMP - INTERVAL '5 minutes'" + and_scope, params)
-    except Exception:
-        busy = execute_query_one("SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE a.STATUS = 'ACTIVE' AND a.LAST_ACTIVE_AT > CURRENT_TIMESTAMP - INTERVAL '5' MINUTE" + and_scope, params)
+    online = execute_query_one(f"SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE ({HEALTH_SQL})='ONLINE'" + and_scope, params)
+    busy = execute_query_one(f"SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE ({HEALTH_SQL})='ONLINE' "
+                             "AND a.LAST_ACTIVE_AT > CURRENT_TIMESTAMP - INTERVAL '5' MINUTE" + and_scope, params)
     pool = execute_query_one("SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE a.STATUS = 'POOL'" + and_scope, params)
     dormant = execute_query_one("SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE a.STATUS = 'DORMANT'" + and_scope, params)
     # Native platform Agents live in CX_NATIVE_AGENTS and are not required to
@@ -203,19 +219,14 @@ def get_system_overview(principal_id: Optional[str] = None, resource_scope: Opti
         "SELECT COUNT(*) AS CNT FROM LOOP_RUNS l WHERE l.STATUS = 'RUNNING'"
         + (" AND EXISTS (SELECT 1 FROM AGENT_REGISTRY a WHERE a.AGENT_ID=l.AGENT_ID AND " + scope + ")" if scope else ""), params,
     )
-    try:
-        stalled = execute_query_one(
-            "SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE a.STATUS='ACTIVE' "
-            "AND a.LAST_ACTIVE_AT < CURRENT_TIMESTAMP - INTERVAL '10 minutes'" + and_scope, params,
-        )
-    except Exception:
-        stalled = execute_query_one(
-            "SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE a.STATUS='ACTIVE' "
-            "AND a.LAST_ACTIVE_AT < CURRENT_TIMESTAMP - INTERVAL '10' MINUTE" + and_scope, params,
-        )
+    stalled = execute_query_one(f"SELECT COUNT(*) AS CNT FROM AGENT_REGISTRY a WHERE ({HEALTH_SQL})='STALLED'" + and_scope, params)
 
     return {
         "agents": {
+            "registry_total": (total or {}).get("cnt", 0),
+            "registry_online": (online or {}).get("cnt", 0),
+            "platform_total": (native_total or {}).get("cnt", 0),
+            "platform_active": (native_online or {}).get("cnt", 0),
             "total": (total.get("cnt", 0) if total else 0) + (native_total.get("cnt", 0) if native_total else 0),
             "online": (online.get("cnt", 0) if online else 0) + (native_online.get("cnt", 0) if native_online else 0),
             "busy": (busy.get("cnt", 0) if busy else 0) + (native_busy.get("cnt", 0) if native_busy else 0),

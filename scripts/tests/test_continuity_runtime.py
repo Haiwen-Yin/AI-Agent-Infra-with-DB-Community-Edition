@@ -202,6 +202,8 @@ def test_product_worker_calls_model_with_bound_context(runtime_db,monkeypatch,re
     receipt=runtime.enqueue('owner',request(wid))
     current=claimed(db,receipt)
     current['input_json']=db.execute('SELECT INPUT_JSON FROM CX_RUNTIME_EXECUTIONS').fetchone()[0]
+    # This fixture supplies a single claimed execution and no expired leases.
+    monkeypatch.setattr(native_runtime.native_agent_api,'reconcile_expired_runtime',lambda *,limit: 0)
     monkeypatch.setattr(native_runtime.native_agent_api,'claim_runtime',lambda *args,**kwargs:[current])
     monkeypatch.setattr(native_runtime,'_admit_execution',lambda *_:None)
     monkeypatch.setattr(native_runtime,'_llm_profile',lambda *_:{'profile_id':'profile'})

@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.0.7 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.0.8 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -49,7 +49,7 @@ except ModuleNotFoundError as exc:
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.0.7"
+VERSION = "5.0.8"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -3243,19 +3243,20 @@ def change_workspace_context_reader(workspace_id: str, context_id: str, agent_id
         raise _identity_http_error(exc, "Context reader change denied") from exc
 
 
+def _db4a2a_operator(request: Request) -> tuple[str, str | None]:
+    if "authorization" in request.headers:
+        context = _gateway_context(request, "agents.operate", operation="agents.operate",
+                                   attach_agent_database_context=False)
+        return str(context["agent_id"]), str(context["security_domain_id"])
+    session = require_csrf(request, principal(request))
+    return str(require_action("agents.operate")(session)["principal_id"]), None
+
+
 @app.post("/api/db4a2a/dispatches")
 def db4a2a_dispatch(
     body: DB4A2ADispatchBody, request: Request,
 ) -> Dict[str, Any]:
-    domain = None
-    if "authorization" in request.headers:
-        context = _gateway_context(request, "agents.operate", operation="agents.operate",
-                                   attach_agent_database_context=False)
-        actor = str(context["agent_id"])
-        domain = str(context["security_domain_id"])
-    else:
-        session = require_csrf(request, principal(request))
-        actor = str(require_action("agents.operate")(session)["principal_id"])
+    actor, domain = _db4a2a_operator(request)
     try:
         reference = db4a2a.ContextReference(
             body.context_ref, body.snapshot_digest, body.expected_version,
@@ -3287,11 +3288,12 @@ def db4a2a_dispatches(
 def db4a2a_dispatch_branch(
     dispatch_id: str,
     body: DB4A2ABranchBody,
-    session: Dict[str, Any] = Depends(require_action("agents.operate")),
+    request: Request,
 ) -> Dict[str, Any]:
+    actor, domain = _db4a2a_operator(request)
     try:
         return db4a2a.create_dispatch_branch(
-            str(session["principal_id"]), dispatch_id, body.branch_name, body.purpose,
+            actor, dispatch_id, body.branch_name, body.purpose, gateway_domain=domain,
         )
     except Exception as exc:
         raise _identity_http_error(exc, "DB4A2A branch was denied") from exc
@@ -3507,10 +3509,12 @@ def task_attempts(plan_id: str, after: str | None = Query(None, pattern=r"^[A-Za
 
 
 @app.get("/api/tasks/{plan_id}/attempts/{attempt_id}/timeline")
-def task_attempt_timeline(plan_id: str, attempt_id: str, session=Depends(require_action("tasks.read"))):
+def task_attempt_timeline(plan_id: str, attempt_id: str, session=Depends(require_action("tasks.read")),
+                          recovery_after: str = ""):
     try:
         with _schema_owner_context():
-            return task_attempt_evidence.read_timeline(str(session["principal_id"]), plan_id, attempt_id)
+            return task_attempt_evidence.read_timeline(str(session["principal_id"]), plan_id, attempt_id,
+                                                       recovery_after=recovery_after)
     except Exception as exc:
         raise _identity_http_error(exc, "Task attempt timeline is unavailable") from exc
 
@@ -5751,12 +5755,12 @@ def agent_permissions_set(agent_id: str, body: AgentPermissionBody,
 
 
 @app.get("/api/monitor/agents-page")
-def monitor_agents_page(page_size: int = 20, cursor: str = "", session: Dict[str, Any] = Depends(require_action("agents.read"))) -> Dict[str, Any]:
+def monitor_agents_page(page_size: int = 20, cursor: str = "", session: Dict[str, Any] = Depends(require_action("agents.read")), status: str = "ALL") -> Dict[str, Any]:
     module = _optional_module("monitor_api")
     if module is None:
         raise HTTPException(status_code=404, detail="Monitoring is unavailable")
     try:
-        return module.get_agent_health_cursor(str(session["principal_id"]), page_size=page_size, cursor=cursor)
+        return module.get_agent_health_cursor(str(session["principal_id"]), page_size=page_size, cursor=cursor, status=status)
     except cursor_pagination.CursorError as exc:
         raise HTTPException(status_code=422, detail="Monitor cursor is invalid") from exc
     except Exception as exc:

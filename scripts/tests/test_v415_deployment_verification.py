@@ -42,6 +42,8 @@ class Connection:
     (1, 1, False, False), (1, 0, True, False),
 ])
 def test_postflight_requires_real_step_evidence(monkeypatch, database, terminal, failed, missing, passed):
+    # Pin the historical ledger-only contract independently of the installed package.
+    monkeypatch.setattr(deployment, "release_baseline", lambda *_: {"version": "4.4.14", "database": database})
     monkeypatch.setattr(deployment, "_connect", lambda *_: Connection(Cursor(terminal, failed, missing)))
     result = deployment.postflight(database, "community", {}, "82_v4_4_14_governed_model_capabilities.sql")
     assert result["passed"] is passed

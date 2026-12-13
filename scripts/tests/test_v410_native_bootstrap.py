@@ -166,8 +166,15 @@ def test_baseline_declares_packaged_version_and_terminal():
         if version in {"5.0.4", "5.0.5"}:
             terminal = ("120_v5_0_4_pg_source_kind_repair.sql" if database == "pg"
                         else "119_v5_0_4_incident_sources.sql")
-        if version == "5.0.6":
-            terminal = "127_v5_0_6_legacy_session_checkpoints.sql"
+        if version == "5.0.5" and database == "pg":
+            terminal = "121_v5_0_5_pg_context_self_read.sql"
+        if tuple(map(int, version.split("."))) >= (5, 0, 6):
+            import migration_runner
+            scripts = migration_runner.release_script_names(
+                version, database, root / "config.example.json", package["edition"].lower())
+            terminal = scripts[-1]
+            from lib.package_layout import deployment_dir
+            assert (deployment_dir(root, database) / terminal).is_file()
         baseline = deployment_orchestrator.release_baseline(database, root)
         assert baseline["version"] == version
         assert baseline["deployment"] == "bootstrap-deployment-agent"

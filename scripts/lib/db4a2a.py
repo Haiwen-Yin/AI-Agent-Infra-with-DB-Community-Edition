@@ -457,7 +457,8 @@ def list_dispatches(actor: str, limit: int = 100) -> dict[str, Any]:
     return {"items": items, "count": len(items)}
 
 
-def create_dispatch_branch(actor: str, dispatch_id: str, branch_name: str, purpose: str) -> dict[str, Any]:
+def create_dispatch_branch(actor: str, dispatch_id: str, branch_name: str, purpose: str, *,
+                           gateway_domain: str | None = None) -> dict[str, Any]:
     """Lock, verify and fork a reference in one database transaction."""
     from . import branch_api, connection, identity_api, task_continuity
 
@@ -475,6 +476,18 @@ def create_dispatch_branch(actor: str, dispatch_id: str, branch_name: str, purpo
         item = {str(key).lower(): value for key, value in dict(row or {}).items()}
         if not item or actor not in (item.get("sender_principal_id"), item.get("receiver_agent_id")):
             raise DB4A2AError("DB4A2A dispatch is unavailable")
+        if gateway_domain is not None:
+            from . import task_origins
+            if actor != item["receiver_agent_id"] or not gateway_domain:
+                raise PermissionError("Only the receiving Agent can accept a dispatch")
+            link = tx.query_one(
+                "SELECT CONTINUITY_ID FROM CX_TASK_CONTINUITY_LINKS "
+                "WHERE LINK_KIND='DB4A2A' AND LINK_ID=:id AND SECURITY_DOMAIN_ID=:domain",
+                {"id": dispatch_id, "domain": gateway_domain},
+            )
+            if not link or not all(task_origins._domain_member(tx, participant, gateway_domain)
+                                   for participant in (actor, item["sender_principal_id"])):
+                raise PermissionError("DB4A2A dispatch is outside the current participant domain")
         if str(item.get("status") or "").upper() not in {"DISPATCHED", "BRANCHED"}:
             raise DB4A2AError("DB4A2A dispatch is not active")
         if item.get("branch_policy") != "CHILD_BRANCH_WRITE":
@@ -523,7 +536,8 @@ def create_dispatch_branch(actor: str, dispatch_id: str, branch_name: str, purpo
             from .processing_db4a2a import finish_branch
             finish_branch(tx, processing)
         identity_api._audit_tx(tx, actor, "DB4A2A_BRANCH", "DB4A2A_DISPATCH", dispatch_id,
-                               "ALLOW", "verified reference branch")
+                               "ALLOW", "verified reference branch",
+                               **({"actor_type": "AGENT"} if gateway_domain is not None else {}))
         return {"dispatch_id": dispatch_id, "branch_id": branch_id,
                 "provenance": child_branch_provenance(item, branch_id), "idempotent": False}
 

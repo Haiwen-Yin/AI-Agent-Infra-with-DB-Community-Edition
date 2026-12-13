@@ -731,6 +731,7 @@ def test_wallboard_marks_runtime_failure_as_partial_not_zero(monkeypatch):
 
 
 def test_wallboard_organization_scope_follows_primary_owner_membership(monkeypatch):
+    monkeypatch.setattr(identity_api, "effective_access", lambda *_: {"decision": "DENY"})
     monkeypatch.setattr(identity_api, "_agent_visibility_clause", lambda _actor: "1=1")
 
     sql, params = monitor_api._overview_agent_scope(

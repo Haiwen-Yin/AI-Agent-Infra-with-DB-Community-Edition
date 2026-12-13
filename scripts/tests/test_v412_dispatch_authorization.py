@@ -36,6 +36,35 @@ def dispatch(monkeypatch):
     return item, query, fork, write
 
 
+@pytest.mark.parametrize("existing", [None, "B1"])
+@pytest.mark.parametrize("operator,domain,removed", [
+    ("receiver", "D", None), ("sender", "D", None), ("receiver", "other", None),
+    ("receiver", "D", "sender"), ("receiver", "D", "receiver"),
+])
+def test_gateway_branch_checks_participants_on_every_call(dispatch, existing, operator, domain, removed):
+    item, query, fork, write = dispatch
+    item["child_branch_id"] = existing
+    fallback = query.side_effect
+
+    def lookup(sql, params):
+        if "CX_DOMAIN_MEMBERS" in sql:
+            return None if params["actor"] == removed else {"principal_id": params["actor"]}
+        if "CX_TASK_CONTINUITY_LINKS" in sql and "domain" in params:
+            return {"continuity_id": "C"} if params["domain"] == "D" else None
+        return fallback(sql, params)
+
+    query.side_effect = lookup
+    if operator == "receiver" and domain == "D" and removed is None:
+        result = db4a2a.create_dispatch_branch(operator, "D1", "child", "review", gateway_domain=domain)
+        assert result["branch_id"] == "B1" and result["idempotent"] == bool(existing)
+        assert fork.call_count == write.call_count == int(not existing)
+    else:
+        with pytest.raises(PermissionError):
+            db4a2a.create_dispatch_branch(operator, "D1", "child", "review", gateway_domain=domain)
+        fork.assert_not_called()
+        write.assert_not_called()
+
+
 @pytest.mark.parametrize("existing", [None, "secret-branch"])
 def test_unrelated_operator_cannot_read_or_create_branch(dispatch, existing):
     item, query, fork, write = dispatch

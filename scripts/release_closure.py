@@ -15,7 +15,7 @@ from typing import Any, Iterable
 
 
 SCHEMA = "ai-agent-infra-release-closure/v2"
-VERSION = "5.0.7"
+VERSION = "5.0.8"
 PROFILE = "production"
 DEPENDENCY_ORDER = [
     "contracts",

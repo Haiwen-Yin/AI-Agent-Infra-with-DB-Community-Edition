@@ -124,7 +124,39 @@ def _native_stages(tx, actor, attempt_id):
     return result
 
 
-def read_timeline(actor, plan_id, attempt_id):
+def _recovery_stage(tx, actor, attempt_id, after):
+    params = {"attempt": attempt_id}
+    boundary = ""
+    if after:
+        boundary = (
+            " AND EXISTS (SELECT 1 FROM CX_PROCESSING_RECOVERIES anchor "
+            "WHERE anchor.RECOVERY_ID=:after AND anchor.ORIGINAL_ATTEMPT_ID=:attempt "
+            "AND (r.CREATED_AT>anchor.CREATED_AT OR "
+            "(r.CREATED_AT=anchor.CREATED_AT AND r.RECOVERY_ID>anchor.RECOVERY_ID)))"
+        )
+        params["after"] = after
+    candidates = lineage_execution.relation_pages(
+        tx,
+        "SELECT r.RECOVERY_ID,r.BLOCK_ID,r.CREATED_AT,s.STATUS FROM CX_PROCESSING_RECOVERIES r "
+        "JOIN CX_PROCESSING_RECOVERY_STATES s ON s.RECOVERY_ID=r.RECOVERY_ID "
+        "JOIN CX_PROCESSING_BLOCKS b ON b.BLOCK_ID=r.BLOCK_ID AND b.ATTEMPT_ID=:attempt "
+        "WHERE r.ORIGINAL_ATTEMPT_ID=:attempt" + boundary + " ORDER BY r.CREATED_AT,r.RECOVERY_ID",
+        params, MAX_STAGE_RECORDS + 1,
+    )
+    visible = []
+    for row in candidates:
+        try:
+            lineage_execution.read(tx, actor, "RECOVERY_BLOCK", row["block_id"],
+                                   read_task=lineage_api._read_task)
+        except (PermissionError, ContinuityError):
+            continue
+        if len(visible) == MAX_STAGE_RECORDS:
+            return dict(_stage(visible, limited=True), next_cursor=visible[-1]["recovery_id"])
+        visible.append(row)
+    return dict(_stage(visible), next_cursor=None)
+
+
+def read_timeline(actor, plan_id, attempt_id, *, recovery_after=None):
     def read(tx):
         task = lineage_api._read_task(tx, actor, plan_id)
         attempt, _ = lineage_execution.read(tx, actor, "ATTEMPT", attempt_id, read_task=lineage_api._read_task)
@@ -153,16 +185,8 @@ def read_timeline(actor, plan_id, attempt_id):
             allowed.add(block["block_id"])
             if block["retrieval_path"] != "NOT_APPLICABLE":
                 retrieval.append(block)
-        recoveries, recoveries_limited = _page(tx,
-            "SELECT r.RECOVERY_ID,r.BLOCK_ID,r.CREATED_AT,s.STATUS FROM CX_PROCESSING_RECOVERIES r "
-            "JOIN CX_PROCESSING_RECOVERY_STATES s ON s.RECOVERY_ID=r.RECOVERY_ID "
-            "JOIN CX_PROCESSING_BLOCKS b ON b.BLOCK_ID=r.BLOCK_ID AND b.ATTEMPT_ID=:attempt "
-            "WHERE r.ORIGINAL_ATTEMPT_ID=:attempt ORDER BY r.CREATED_AT,r.RECOVERY_ID",
-            {"attempt": attempt_id},
-        )
         stages["retrieval"] = _stage(retrieval, limited=blocks_limited and bool(allowed))
-        stages["recovery"] = _stage([row for row in recoveries if row["block_id"] in allowed],
-                                    limited=recoveries_limited and bool(allowed))
+        stages["recovery"] = _recovery_stage(tx, actor, attempt_id, recovery_after)
         if observed["link_kind"] == "RUNTIME":
             native = _native_stages(tx, actor, attempt_id)
             if "retrieval" in native:

@@ -1,5 +1,5 @@
 {
-  "version": "5.0.7",
+  "version": "5.0.8",
   "database": "oracle",
   "fresh_install": true,
   "deployment": "bootstrap-deployment-agent",

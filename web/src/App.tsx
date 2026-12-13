@@ -3506,12 +3506,18 @@ function SearchLineage({ lang, text }: {
 
 function TaskAttemptEvidence({ planId, lang, text }: { planId: string; lang: Lang; text: (zh: string, en: string) => string }) {
   const [cursor, setCursor] = useState("");
-  const [attempt, setAttempt] = useState("");
+  const [attempt, selectAttempt] = useState("");
+  const [recoveryAfter, setRecoveryAfter] = useState("");
+  function setAttempt(id: string) {
+    selectAttempt(id);
+    setRecoveryAfter("");
+  }
   const [showDefect, setShowDefect] = useState(false);
   const taskPath = `/api/tasks/${encodeURIComponent(planId)}`;
   const endpoint = `${taskPath}/attempts`;
   const page = usePageResource<Row>(endpoint + (cursor ? `?after=${encodeURIComponent(cursor)}` : ""), api, {});
-  const timeline = usePageResource<Row>(attempt ? `${endpoint}/${encodeURIComponent(attempt)}/timeline` : null, api, {});
+  const recoveryQuery = recoveryAfter ? `?recovery_after=${encodeURIComponent(recoveryAfter)}` : "";
+  const timeline = usePageResource<Row>(attempt ? `${endpoint}/${encodeURIComponent(attempt)}/timeline${recoveryQuery}` : null, api, {});
   const defect = usePageResource<Row>(showDefect ? `${taskPath}/defect-evidence` : null, api, {});
   const titles: Record<string, [string, string]> = {
     retrieval: ["知识检索", "Retrieval"], assembly: ["上下文组装", "Context preparation"],
@@ -3534,10 +3540,12 @@ function TaskAttemptEvidence({ planId, lang, text }: { planId: string; lang: Lan
     {timeline.data.stages && Object.entries(titles).map(([stage, label]) => {
       const value = timeline.data.stages[stage];
       if (!value) return null;
-      return <details key={stage} open={stage === "outcome"}>
+      return <details key={stage} open={stage === "outcome" || (stage === "recovery" && !!recoveryAfter)}>
         <summary>{text(...label)} · {value.status === "OBSERVED" ? text("有记录", "Observed") : text("未观测", "Unobserved")}</summary>
         {value.records.map((record: Row, index: number) => <RecordDetails key={index} value={record} text={text} raw={false} />)}
-        {value.limit_reached && <p>{text("已达到本阶段的显示上限。", "This stage reached its display limit.")}</p>}
+        {stage === "recovery" && recoveryAfter && <button type="button" className="small-button" onClick={() => setRecoveryAfter("")}>{text("恢复记录首页", "First recovery page")}</button>}
+        {stage === "recovery" && value.next_cursor && <button type="button" className="small-button" onClick={() => setRecoveryAfter(value.next_cursor)}>{text("下一页恢复记录", "Next recovery page")}</button>}
+        {value.limit_reached && !value.next_cursor && <p>{text("已达到本阶段的显示上限。", "This stage reached its display limit.")}</p>}
       </details>;
     })}
     <details onToggle={event => setShowDefect(event.currentTarget.open)}>
@@ -6024,7 +6032,9 @@ function MonitorPage({
   };
   const metrics = [
     [text("智能体总数", "Total Agents"), data.agents?.total ?? "-"],
-    [text("在线智能体", "Online Agents"), data.agents?.online ?? "-"],
+    [text("注册智能体", "Registry Agents"), data.agents?.registry_total ?? "-"],
+    [text("在线注册智能体", "Online registry Agents"), data.agents?.registry_online ?? "-"],
+    [text("平台智能体（启用 / 总数）", "Platform Agents (active / total)"), data.agents?.platform_total == null ? "-" : `${data.agents.platform_active} / ${data.agents.platform_total}`],
     [text("空闲智能体", "Idle Agents"), data.agents?.idle ?? "-"],
     [text("活动会话", "Active Sessions"), data.sessions?.active ?? "-"],
     [
@@ -9514,49 +9524,45 @@ function MonitorDetails({
   const [nextCursor, setNextCursor] = useState("");
   const [totalItems, setTotalItems] = useState<number | undefined>(undefined);
   const currentCursor = useRef("");
+  const healthRequest = useRef(0);
   useEffect(() => {
     currentCursor.current = cursorHistory[cursorHistory.length - 1] || "";
   }, [cursorHistory]);
   const load = async (cursor = currentCursor.current) => {
+    const request = ++healthRequest.current;
     setLoading(true);
     try {
       const [agentData, metricData] = await Promise.all([
-        api<Row>(`/api/monitor/agents-page?page_size=${pageSize}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+        api<Row>(`/api/monitor/agents-page?page_size=${pageSize}&status=${filter}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
         api<Row>("/api/monitor/metrics"),
       ]);
+      if (request !== healthRequest.current) return;
       setAgents(listPayload(agentData, ["agents"]));
       setNextCursor(String(agentData.next_cursor || ""));
       setTotalItems(typeof agentData.total_items === "number" ? agentData.total_items : undefined);
       setMetrics(metricData);
     } catch (error) {
+      if (request !== healthRequest.current) return;
+      setAgents([]); setNextCursor(""); setTotalItems(undefined);
       onNotice(
         error instanceof Error
           ? error.message
           : text("监控明细加载失败", "Monitor details loading failed"),
       );
     } finally {
-      setLoading(false);
+      if (request === healthRequest.current) setLoading(false);
     }
   };
   useEffect(() => {
-    setCursorHistory([""]); setNextCursor(""); void load("");
+    setCursorHistory([""]); setNextCursor(""); setTotalItems(undefined); void load("");
     const timer = window.setInterval(() => void load(), 30000);
-    return () => window.clearInterval(timer);
-  }, [pageSize]);
+    return () => { window.clearInterval(timer); healthRequest.current++; };
+  }, [pageSize, filter]);
   const setPage = (value: number) => { setPageSize(value); setCursorHistory([""]); setNextCursor(""); };
   const nextPage = () => { if (!nextCursor) return; const history = [...cursorHistory, nextCursor]; setCursorHistory(history); void load(nextCursor); };
   const previousPage = () => { if (cursorHistory.length <= 1) return; const history = cursorHistory.slice(0, -1); setCursorHistory(history); void load(history[history.length - 1]); };
-  const statuses = Array.from(
-    new Set(
-      agents.map((item) => String(item.status || "UNKNOWN").toUpperCase()),
-    ),
-  ).sort();
-  const visible =
-    filter === "ALL"
-      ? agents
-      : agents.filter(
-          (item) => String(item.status || "").toUpperCase() === filter,
-        );
+  const statuses = ["ONLINE", "OFFLINE", "IDLE", "STALLED"];
+  const visible = agents;
   const duration = (value: any) =>
     value === null || value === undefined
       ? text("无样本", "No samples")
@@ -9596,14 +9602,15 @@ function MonitorDetails({
           </div>
         </div>
       </InfoPanel>
-      <InfoPanel title={text("智能体列表", "Agent inventory")} text={text}>
+      <InfoPanel title={text("注册智能体列表", "Registry Agent inventory")} text={text}>
+        <p>{text("筛选覆盖全部可见注册记录。外部智能体以有效实例租约判断在线，其他启用的注册智能体也可按最近 10 分钟的活动判断。平台智能体单独统计。", "Filters cover all visible registry records. External Agents need a live instance lease. Other active registry Agents can also qualify through activity in the last 10 minutes. Platform Agents are counted separately.")}</p>
         <CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={setPage} onPrevious={previousPage} onNext={nextPage} text={text} />
         <div className="filter-row">
           <button
             className={`filter-button ${filter === "ALL" ? "active" : ""}`}
             onClick={() => setFilter("ALL")}
           >
-            {text("全部", "All")} · {agents.length}
+            {text("全部", "All")}
           </button>
           {statuses.map((status) => (
             <button
@@ -9611,12 +9618,7 @@ function MonitorDetails({
               key={status}
               onClick={() => setFilter(status)}
             >
-              {displayRowValue(lang, status)} ·{" "}
-              {
-                agents.filter(
-                  (item) => String(item.status).toUpperCase() === status,
-                ).length
-              }
+              {displayRowValue(lang, status)}
             </button>
           ))}
           <button

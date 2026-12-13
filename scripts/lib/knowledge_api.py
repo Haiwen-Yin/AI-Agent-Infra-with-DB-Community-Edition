@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.7 - Community Edition - Knowledge API
+"""AI Agent Infra v5.0.8 - Community Edition - Knowledge API
 
 Knowledge CRUD, graph edges, spaced-review, and tagging.
 Operates on ENTITIES (ENTITY_TYPE='KNOWLEDGE') + KNOWLEDGE_META + ENTITY_EDGES.
@@ -514,6 +514,7 @@ def search_knowledge(
 
     where = " AND ".join(conditions)
     order = "e.CREATED_AT DESC, e.ENTITY_ID"
+    ranking_cte = ranking_join = ""
     if connected_first and principal_id:
         # Rank by visible neighbours only; hidden relationships must not alter
         # the graph window or leak through ordering.
@@ -528,8 +529,24 @@ def search_knowledge(
         incoming = ("EXISTS (SELECT 1 FROM ENTITY_EDGES link JOIN ENTITIES neighbour "
                     "ON neighbour.ENTITY_ID=link.SOURCE_ID WHERE link.TARGET_ID=e.ENTITY_ID "
                     "AND neighbour.ENTITY_TYPE='KNOWLEDGE' AND " + neighbour_access + ")")
-        order = "CASE WHEN " + outgoing + " OR " + incoming + " THEN 0 ELSE 1 END, " + order
+        if DATABASE_DIALECT == "oracle":
+            # Compute each endpoint once. UNION keeps the page cardinality
+            # stable when several visible edges refer to the same node.
+            ranking_cte = (
+                "WITH connected AS ("
+                "SELECT link.SOURCE_ID AS NODE_ID FROM ENTITY_EDGES link JOIN ENTITIES neighbour "
+                "ON neighbour.ENTITY_ID=link.TARGET_ID WHERE neighbour.ENTITY_TYPE='KNOWLEDGE' AND "
+                + neighbour_access +
+                " UNION SELECT link.TARGET_ID FROM ENTITY_EDGES link JOIN ENTITIES neighbour "
+                "ON neighbour.ENTITY_ID=link.SOURCE_ID WHERE neighbour.ENTITY_TYPE='KNOWLEDGE' AND "
+                + neighbour_access + ")"
+            )
+            ranking_join = "LEFT JOIN connected ON connected.NODE_ID=e.ENTITY_ID"
+            order = "CASE WHEN connected.NODE_ID IS NULL THEN 1 ELSE 0 END, " + order
+        else:
+            order = "CASE WHEN " + outgoing + " OR " + incoming + " THEN 0 ELSE 1 END, " + order
     sql = f"""
+        {ranking_cte}
         SELECT e.ENTITY_ID, e.ENTITY_TYPE, e.TITLE, e.CONTENT, e.SUMMARY, e.CATEGORY,
                e.IMPORTANCE, e.STATUS, e.OWNED_BY_AGENT, e.SOURCE_AGENT, e.VISIBILITY,
                e.RETRIEVAL_COUNT,
@@ -541,6 +558,7 @@ def search_knowledge(
         FROM ENTITIES e
         JOIN KNOWLEDGE_META km ON km.ENTITY_ID = e.ENTITY_ID
                                AND km.ENTITY_TYPE = 'KNOWLEDGE'
+        {ranking_join}
         WHERE {where}
         ORDER BY {order}
         OFFSET :off ROWS FETCH NEXT :lim ROWS ONLY

@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.7 - Community Edition - Agent API
+"""AI Agent Infra v5.0.8 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, pool management, and Admin/Agent separation support.
@@ -25,6 +25,9 @@ _RUNTIME_ROLE = "ai_agent_runtime"
 
 _RUNTIME_DENY_TABLES = (
     "cx_context_read_grants",
+    "cx_task_origins", "cx_business_receipts", "cx_task_sdd_links",
+    "cx_task_migration_control", "cx_task_business_links",
+    "cx_dept_leader_org_scope", "cx_context_merges",
     "cx_platform_commands", "cx_platform_command_executors",
     "cx_platform_maintenance_tasks", "cx_platform_maintenance_attempts",
     "cx_platform_safe_autonomy_policies", "cx_platform_knowledge",

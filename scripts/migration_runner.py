@@ -154,7 +154,7 @@ IDENTITY_PORTAL_GRAPH_MIGRATION_VERSIONS = frozenset({"4.4.6"})
 PLATFORM_AGENT_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.8"})
 RELEASE_SECURITY_REPAIR_MIGRATION_VERSIONS = frozenset({"4.4.9"})
 MODEL_USAGE_WALLBOARD_MIGRATION_VERSIONS = frozenset({"4.4.10"})
-RUNTIME_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7"})
+RUNTIME_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8"})
 # Only these retained releases share migration 94's checksum-bound successor
 # contract. Never infer a trusted predecessor from a version string alone.
 HANDOFF_POLICY_RELEASE_CHAIN = (
@@ -749,7 +749,7 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
             )
         elif MIGRATION_VERSION in {"4.4.10"} | RUNTIME_ISOLATION_MIGRATION_VERSIONS:
             deploy_dir = scripts[0].parent if scripts else _deployment_script(database, "55_v4_4_10_model_usage_wallboard.sql").parent
-            if MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6', '5.0.7'}:
+            if MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6', '5.0.7', '5.0.8'}:
                 release_scripts = v504_migration_scripts(database)
             elif MIGRATION_VERSION == "5.0.3":
                 release_scripts = v503_migration_scripts(database)
@@ -774,7 +774,7 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
                 missing = [str(path.name) for path in full_scripts if not path.is_file()]
                 if missing:
                     raise RuntimeError("v4.4.11 migration contract is incomplete: " + ",".join(missing))
-                if MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6', '5.0.7'}:
+                if MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6', '5.0.7', '5.0.8'}:
                     v43_static_contract = validate_v504_static_contract(database, full_scripts, MIGRATION_EDITION)
                 elif MIGRATION_VERSION == "5.0.3":
                     v43_static_contract = validate_v503_static_contract(database, full_scripts, MIGRATION_EDITION)
@@ -805,6 +805,8 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
             predecessor_contract = _v506_predecessor_contract(cursor, database, source_version=MIGRATION_FROM_VERSION)
         if (MIGRATION_FROM_VERSION, MIGRATION_VERSION) == ('5.0.6', '5.0.7'):
             predecessor_contract = v507_schema_contract(cursor, database, ledger_version='5.0.6', allow_pending=True)
+        if (MIGRATION_FROM_VERSION, MIGRATION_VERSION) == ('5.0.7', '5.0.8'):
+            predecessor_contract = v508_schema_contract(cursor, database, predecessor=True)
     passed = bool(identity) and capabilities.get("apache_age_available", True)
     if predecessor_contract is not None and not predecessor_contract["passed"]:
         passed = False
@@ -1727,7 +1729,7 @@ def _v506_predecessor_contract(cursor: Any, database: str, *, source_version: st
             steps[name] = {'passed': False, 'ledger_status': 'MISSING_SCRIPT'}
             continue
         row = None
-        for version in ('5.0.7', '5.0.6', '5.0.5', '5.0.4', '5.0.3', '5.0.2', '5.0.1'):
+        for version in ('5.0.8', '5.0.7', '5.0.6', '5.0.5', '5.0.4', '5.0.3', '5.0.2', '5.0.1'):
             if version > source_version:
                 continue
             if version < introduced:
@@ -1752,6 +1754,12 @@ BRANCH_PARENT_SCRIPT = "125_v5_0_6_checkpoint_branch_parent.sql"
 LEGACY_CHECKPOINT_SCRIPT = "127_v5_0_6_legacy_session_checkpoints.sql"
 DELEGATION_UTC_SCRIPT = "126_v5_0_6_delegation_deadline_utc.sql"
 PG_CONTEXT_GRANT_BOUNDARY_SCRIPT = "128_v5_0_7_context_read_grant_boundary.sql"
+PG_RUNTIME_CONTROL_SCRIPT = "129_v5_0_8_runtime_control_tables.sql"
+PG_RUNTIME_CONTROL_TABLES = (
+    "cx_task_origins", "cx_business_receipts", "cx_task_sdd_links",
+    "cx_task_migration_control", "cx_task_business_links",
+    "cx_dept_leader_org_scope", "cx_context_merges",
+)
 
 
 def v506_release_tail(database):
@@ -1787,7 +1795,7 @@ def v507_schema_contract(cursor, database, *, ledger_version, allow_pending=Fals
                               and existing_repair['status'] in {'FAILED', 'RUNNING'}))
     for index, name in enumerate(v507_release_tail(database)):
         path = _deployment_script(database, name)
-        recorded_version = '5.0.7' if name == PG_CONTEXT_GRANT_BOUNDARY_SCRIPT else ledger_version
+        recorded_version = max('5.0.7', ledger_version) if name == PG_CONTEXT_GRANT_BOUNDARY_SCRIPT else ledger_version
         row = None
         if path.is_file():
             row = _step_row(cursor, database, path, version=recorded_version)
@@ -1814,8 +1822,39 @@ def v507_schema_contract(cursor, database, *, ledger_version, allow_pending=Fals
                 passed=all(step['passed'] for step in steps.values()))
 
 
+def v508_schema_contract(cursor, database, *, predecessor=False):
+    """Accept clean installs and mixed 506/507 ledgers without replaying old steps."""
+    first = _deployment_script(database, DEPARTMENT_LEADER_SCOPE_SCRIPT)
+    versions = ('5.0.7', '5.0.6') if predecessor else ('5.0.8', '5.0.7', '5.0.6')
+    origin = next((v for v in versions if _step_row(cursor, database, first, version=v)), None)
+    if not origin:
+        return dict(version=None, steps={}, passed=False)
+    contract = v507_schema_contract(cursor, database, ledger_version=origin)
+    if database == 'pg' and not predecessor:
+        path = _deployment_script(database, PG_RUNTIME_CONTROL_SCRIPT)
+        row = _step_row(cursor, database, path, version='5.0.8') if path.is_file() else None
+        checksum = bool(row and row['checksum'] == _checksum(path))
+        objects = bool(row and _step_objects_complete(cursor, database, path, version='5.0.8'))
+        status = row['status'] if row else 'MISSING'
+        passed = status == 'APPLIED' and checksum and objects
+        contract['steps'][path.name] = dict(version='5.0.8', ledger_status=status, checksum_matches=checksum,
+                                           objects_complete=objects, passed=passed)
+        contract['passed'] = contract['passed'] and passed
+    return contract
+
+
 def _step_objects_complete(cursor: Any, database: str, script: Path, *, version: str | None = None) -> bool:
     version = MIGRATION_VERSION if version is None else version
+    if script.name == PG_RUNTIME_CONTROL_SCRIPT:
+        if database != 'pg':
+            return False
+        cursor.execute(
+            "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname='public' AND c.relname=ANY(%s) AND c.relkind IN ('r','p') "
+            "AND NOT has_table_privilege('ai_agent_runtime',c.oid,"
+            "'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')",
+            (list(PG_RUNTIME_CONTROL_TABLES),))
+        return cursor.fetchone()[0] == len(PG_RUNTIME_CONTROL_TABLES)
     if script.name == PG_CONTEXT_GRANT_BOUNDARY_SCRIPT:
         if database != 'pg' or not _pg_context_read_grant_objects(cursor):
             return False
@@ -2704,6 +2743,8 @@ def release_script_names(version: str, database: str, config_path: Path, edition
     # objects in preflight, then execute only the additive release steps. Do
     # not replay historical seeds or DDL under the new release's journal.
     if from_version is not None:
+        if (from_version, version) == ('5.0.7', '5.0.8'):
+            return [PG_RUNTIME_CONTROL_SCRIPT] if database == 'pg' else []
         if version == '5.0.6' and from_version in {'5.0.5', '5.0.6'}:
             return list(v506_release_tail(database))
         if (from_version, version) == ('5.0.6', '5.0.7'):
@@ -2720,6 +2761,9 @@ def release_script_names(version: str, database: str, config_path: Path, edition
     # Application-only releases retain the reviewed schema chain.
     # v4.5.0 starts with the complete reviewed continuity schema. New schema
     # changes must extend this selection rather than mutate historical SQL.
+    if version == '5.0.8':
+        return (release_script_names('5.0.7', database, config_path, edition)
+                + ([PG_RUNTIME_CONTROL_SCRIPT] if database == 'pg' else []))
     if version == '5.0.7':
         return release_script_names('5.0.5', database, config_path, edition) + list(v507_release_tail(database))
     if version == '5.0.6':
@@ -3363,9 +3407,9 @@ def _order_successor_recovery(database: str, config: dict[str, Any], scripts: li
     first; the normal chain still runs afterwards, including successor checks.
     """
     version = MIGRATION_VERSION if version is None else version
-    if database=='pg' and version in {'5.0.4', '5.0.5', '5.0.6', '5.0.7'}:
-        if version in {'5.0.5', '5.0.6', '5.0.7'} and all(
-            path.name in {'121_v5_0_5_pg_context_self_read.sql', *v507_release_tail('pg')}
+    if database=='pg' and version in {'5.0.4', '5.0.5', '5.0.6', '5.0.7', '5.0.8'}:
+        if version in {'5.0.5', '5.0.6', '5.0.7', '5.0.8'} and all(
+            path.name in {'121_v5_0_5_pg_context_self_read.sql', *v507_release_tail('pg'), PG_RUNTIME_CONTROL_SCRIPT}
             for path in scripts
         ):
             return scripts
@@ -3422,8 +3466,8 @@ def _connect_for_preflight(database: str, config: dict[str, Any]) -> Any:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", choices=("all", "oracle", "pg", "yashandb"), default="all")
-    parser.add_argument("--version", choices=("4.0.1", "4.1.0", "4.2.0", "4.2.1", "4.3.0", "4.3.1", "4.3.2", "4.3.3", "4.3.4", "4.3.5", "4.3.6", "4.3.7", "4.4.0", "4.4.1", "4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.4.6", "4.4.8", "4.4.9", "4.4.10", "4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7"), default="4.1.0")
-    parser.add_argument("--from-version", choices=("5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6"),
+    parser.add_argument("--version", choices=("4.0.1", "4.1.0", "4.2.0", "4.2.1", "4.3.0", "4.3.1", "4.3.2", "4.3.3", "4.3.4", "4.3.5", "4.3.6", "4.3.7", "4.4.0", "4.4.1", "4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.4.6", "4.4.8", "4.4.9", "4.4.10", "4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8"), default="4.1.0")
+    parser.add_argument("--from-version", choices=("5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7"),
                         help="declare a supported stable transition and require exact applied predecessor evidence")
     parser.add_argument("--edition", choices=("community", "enterprise"), default="community",
                         help="v4.2 scheduler scope; Community excludes Enterprise HA objects")
@@ -3441,7 +3485,7 @@ def main() -> int:
         help="confirm database-side backup/recovery responsibility before applying migrations",
     )
     args = parser.parse_args()
-    if args.from_version and (args.from_version, args.version) not in {('5.0.1','5.0.2'),('5.0.2','5.0.3'),('5.0.3','5.0.4'),('5.0.4','5.0.5'),('5.0.5','5.0.6'),('5.0.6','5.0.6'),('5.0.6','5.0.7')}:
+    if args.from_version and (args.from_version, args.version) not in {('5.0.1','5.0.2'),('5.0.2','5.0.3'),('5.0.3','5.0.4'),('5.0.4','5.0.5'),('5.0.5','5.0.6'),('5.0.6','5.0.6'),('5.0.6','5.0.7'),('5.0.7','5.0.8')}:
         parser.error('--from-version requires a declared supported stable transition')
 
     global MIGRATION_VERSION, MIGRATION_EDITION, MIGRATION_FROM_VERSION
@@ -3594,7 +3638,7 @@ def main() -> int:
                 if not result.passed:
                     break
             if not per_script:
-                if (MIGRATION_FROM_VERSION, MIGRATION_VERSION) not in {('5.0.4', '5.0.5'), ('5.0.5', '5.0.6'), ('5.0.6', '5.0.7')}:
+                if (MIGRATION_FROM_VERSION, MIGRATION_VERSION) not in {('5.0.4', '5.0.5'), ('5.0.5', '5.0.6'), ('5.0.6', '5.0.7'), ('5.0.7', '5.0.8')}:
                     raise ValueError('No-op apply requires the reviewed application-only transition')
                 aggregate = MigrationResult(database=database, passed=True, script='application-only',
                     mode='apply', checksum=hashlib.sha256(b'').hexdigest(), ledger_status='already_applied',

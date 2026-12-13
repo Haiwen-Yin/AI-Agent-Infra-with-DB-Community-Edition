@@ -28,7 +28,7 @@ def probe():
         from pathlib import Path
         from version_validation_runtime import selected
         package, target, _state, version = selected()
-        assert version in {'5.0.5', '5.0.6'} and read_manifest()['version'] == version
+        assert version in {'5.0.5', '5.0.6', '5.0.8'} and read_manifest()['version'] == version
         assert target['classification'] == 'temporary'
         assert Path(connection.__file__).resolve().is_relative_to(package/'scripts')
     else:
@@ -36,7 +36,7 @@ def probe():
         assert read_manifest()['version'] == '5.0.2'
     table = 'CX502_B_' + secrets.token_hex(6).upper()
     pg = connection.DATABASE_DIALECT in {'pg', 'postgresql'}
-    connection.execute('CREATE TABLE ' + table + '(ITEM_ID VARCHAR(40) PRIMARY KEY,BODY_TEXT ' +
+    connection.execute('CREATE TABLE ' + table + '(ITEM_ID VARCHAR(40) CONSTRAINT PK_' + table + ' PRIMARY KEY,BODY_TEXT ' +
         ('TEXT' if pg else 'CLOB') + ',STAMP TIMESTAMP,AMOUNT NUMERIC(32,12),OPTIONAL_VALUE VARCHAR(80))')
     statement = 'INSERT INTO ' + table + '(ITEM_ID,BODY_TEXT,STAMP,AMOUNT,OPTIONAL_VALUE) VALUES(:item_id,:body,:stamp,:amount,:optional_value)'
     try:

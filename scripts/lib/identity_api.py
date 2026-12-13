@@ -4217,12 +4217,33 @@ def enqueue_instance_backlog(agent_id: str, instance_id: str, channel_id: str, l
     return inserted
 
 
+def _channel_history_before(alias: str, *, single_channel: bool) -> str:
+    """Compare in the database to preserve native timestamp precision and ID collation."""
+    if alias not in {"m", "msg"}:
+        raise ValueError("Unexpected message alias")
+    channel_filter = "anchor.CHANNEL_ID=:channel_id" if single_channel else (
+        "EXISTS (SELECT 1 FROM CX_CHANNEL_MEMBERS am WHERE am.CHANNEL_ID=anchor.CHANNEL_ID "
+        "AND am.PRINCIPAL_ID=:principal_id AND am.STATUS='ACTIVE' "
+        "AND (am.VALID_UNTIL IS NULL OR am.VALID_UNTIL>CURRENT_TIMESTAMP))"
+    )
+    return (
+        " AND EXISTS (SELECT 1 FROM CX_CHANNEL_MESSAGES anchor WHERE anchor.MESSAGE_ID=:before "
+        f"AND {channel_filter} AND anchor.REDACTED_AT IS NULL "
+        "AND (anchor.THREAD_TYPE NOT IN ('PRIVATE','DIRECT') OR EXISTS ("
+        "SELECT 1 FROM CX_CHANNEL_THREAD_MEMBERS atm WHERE atm.THREAD_ID=anchor.THREAD_ID "
+        "AND atm.PRINCIPAL_ID=:principal_id AND atm.STATUS='ACTIVE' "
+        "AND (atm.VALID_UNTIL IS NULL OR atm.VALID_UNTIL>CURRENT_TIMESTAMP))) "
+        f"AND ({alias}.CREATED_AT < anchor.CREATED_AT OR "
+        f"({alias}.CREATED_AT = anchor.CREATED_AT AND {alias}.MESSAGE_ID < anchor.MESSAGE_ID)))"
+    )
+
+
 def list_channel_messages(principal_id: str, channel_id: str, limit: int = 100, before: str = "", after: str = "") -> List[Dict[str, Any]]:
     _assert_channel_member(principal_id, channel_id)
     params: Dict[str, Any] = {"channel_id": channel_id, "principal_id": principal_id, "limit": max(1, min(int(limit), 500))}
     cursor = ""
     if before:
-        cursor = " AND m.MESSAGE_ID < :before"
+        cursor = _channel_history_before("m", single_channel=True)
         params["before"] = before
     if after:
         cursor += " AND m.CREATED_AT > :after"
