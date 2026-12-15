@@ -1,6 +1,7 @@
 """No fallback, user/Agent scope intersection and fresh citation checks."""
 from unittest.mock import Mock
 from decimal import Decimal
+import json
 import pytest
 from lib import portal_grounding as portal, knowledge_grounding as knowledge
 from lib import knowledge_candidates
@@ -56,6 +57,116 @@ def flow(monkeypatch):
 
 def call(**kwargs):
     return portal.answer({"principal_id": "human", "agent_id": "agent"}, "政策是什么", {"profile_id": "model"}, **kwargs)
+
+
+@pytest.mark.parametrize("key", ["writing-v1", "analysis-v1", "office-v1"])
+def test_portal_expert_reaches_model_without_changing_retrieval(flow, monkeypatch, key):
+    policy, _, _, model = flow
+    policy["allow_model_supplement"] = "Y"
+    expert = portal.resolve_expert("human", key)
+    monkeypatch.setattr(portal, "workspace_expert", lambda *args: expert)
+    result = call(supplement=True, expert=expert)
+    assert result["answer_source"] == "MODEL_SUPPLEMENT"
+    system, user = model.call_args.args[1]
+    assert expert["guidance"] not in system["content"]
+    assert json.loads(user["content"]) == {"question": "政策是什么", "expert_preferences": expert["guidance"]}
+
+
+def test_expert_cannot_enable_supplement(flow, monkeypatch):
+    expert = portal.resolve_expert("human", "office-v1")
+    monkeypatch.setattr(portal, "workspace_expert", lambda *args: expert)
+    assert call(supplement=True, expert=expert)["answer_source"] == "INSUFFICIENT_KNOWLEDGE"
+    flow[3].assert_not_called()
+
+
+def test_no_expert_keeps_original_messages(flow, monkeypatch):
+    flow[0]["allow_model_supplement"] = "Y"
+    call(supplement=True)
+    original = flow[3].call_args.args[1]
+    expert = portal.resolve_expert("human", "general")
+    monkeypatch.setattr(portal, "workspace_expert", lambda *args: expert)
+    call(supplement=True, expert=expert)
+    assert flow[3].call_args.args[1] == original
+
+
+def test_workspace_version_pin_recheck_and_language(flow, monkeypatch):
+    session = dict(user_id="u", principal_id="human", workspace_id="w", agent_id="agent")
+    version = dict(status="SUPERSEDED", version_no=1, display_name="Finance",
+                   content_json={"guidance_zh": "核对依据", "guidance_en": "Check evidence"})
+    def query(sql, params):
+        if "FROM WORKSPACES" in sql:
+            assert params == {"wid": "w", "v_owner": "u"}
+            return {"metadata": '{"portal_expert":"v1"}'}
+        assert params == {"vid": "v1"}
+        if "t.TEMPLATE_KIND ='EXPERT'" in sql:
+            return None
+        assert "t.TEMPLATE_KIND IN ('EXPERT','BUSINESS')" in sql
+        return version
+    monkeypatch.setattr(portal.connection, "execute_query_one", query)
+    access = Mock()
+    monkeypatch.setattr(portal.identity_api, "_require", access)
+    with pytest.raises(portal.ExpertUnavailable):
+        portal.resolve_expert("human", "v1")
+    expert = portal.workspace_expert(session)
+    assert expert["version"] == 1
+    flow[0]["allow_model_supplement"] = "Y"
+    portal.answer(session, "政策是什么", {"profile_id": "model"}, supplement=True, expert=expert)
+    assert json.loads(flow[3].call_args.args[1][1]["content"])["expert_preferences"] == "核对依据"
+    access.assert_called_with("human", "agents.read")
+    access.side_effect = PermissionError()
+    with pytest.raises(portal.ExpertUnavailable):
+        portal.workspace_expert(session)
+    access.side_effect = None
+    version.clear()
+    with pytest.raises(portal.ExpertUnavailable):
+        portal.workspace_expert(session)
+
+
+def test_old_workspace_defaults_to_general_and_invalid_metadata_is_rejected():
+    assert portal.expert_key(None) == portal.expert_key("{}") == "general"
+    with pytest.raises(portal.ExpertUnavailable):
+        portal.expert_key("{")
+    with pytest.raises(portal.ExpertUnavailable):
+        portal.resolve_expert("human", {"guidance": "override"})
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({}, None), ({"expert": "general"}, None),
+    ({"expert": "writing-v1"}, {"portal_expert": "writing-v1"}),
+])
+def test_new_chat_uses_only_current_selection(monkeypatch, payload, expected):
+    from visualization import server
+    session = dict(user_id="u", principal_id="human", workspace_id="previous", agent_id="platform",
+                   agent_session_id="previous-session", branch_id="old")
+    handler = Mock()
+    handler._read_body.return_value = json.dumps(payload)
+    monkeypatch.setattr(server, "_get_session", lambda _: ("s", session))
+    monkeypatch.setattr(server.connection, "set_agent_context", Mock())
+    monkeypatch.setattr(server.agent_api, "end_session", Mock())
+    monkeypatch.setattr(server.agent_api, "create_session", Mock(return_value="session"))
+    create = Mock(return_value="new")
+    monkeypatch.setattr(server.workspace_api, "create_workspace", create)
+    server.VisHandler._handle_portal_chat_new(handler)
+    handler._send_json.assert_called_once_with({"success": True, "workspace_id": "new"})
+    assert create.call_args.kwargs["metadata"] == expected
+    assert session["agent_id"] == "platform" and "branch_id" not in session
+
+
+def test_explicit_revision_cannot_fall_back_to_an_unrelated_answer(flow, monkeypatch):
+    policy, _, source, model = flow
+    policy["allow_model_supplement"] = "Y"
+    digest = "a" * 64
+    selection = dict(entity_ids=["K1"], selected_digest=digest, supplement=True)
+    source.side_effect = knowledge.GroundingError("changed")
+    with pytest.raises(PermissionError):
+        call(**selection)
+    source.assert_called_once_with("human", "agent", "K1", digest)
+    source.side_effect = None
+    for items in ([], [{"entity_id": "K1", "digest": "b" * 64}], [{"entity_id": "K2", "digest": digest}]):
+        monkeypatch.setattr(portal.answer_planning, "retrieve", Mock(return_value={"items": items}))
+        with pytest.raises(PermissionError):
+            call(**selection)
+    model.assert_not_called()
 
 
 def test_no_match_does_not_silently_use_model(flow):

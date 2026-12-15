@@ -34,7 +34,7 @@ class EvidenceRejected(ModelGovernanceError):
 ALLOWED_SCOPE_TYPES = {"GLOBAL", "CREDENTIAL", "PRINCIPAL", "AGENT", "HUMAN", "ORGANIZATION", "SECURITY_DOMAIN", "PROFILE", "MODEL", "COST_CENTER"}
 ALLOWED_WIDGETS = {
     "agent_overview", "runtime", "usage_trend", "model_usage", "coverage",
-    "budget_risk", "compliance", "approvals", "graph_runs", "provider_health",
+    "budget_risk", "compliance", "approvals", "graph_runs", "provider_health", "knowledge",
 }
 ALLOWED_DIMENSIONS = {"day", "provider", "model", "provenance", "status", "organization", "security_domain"}
 DEFAULT_WIDGETS = ["agent_overview", "runtime", "usage_trend", "model_usage", "coverage", "budget_risk"]
@@ -683,8 +683,8 @@ def filter_wallboard_projection(payload: Dict[str, Any], definition: Dict[str, A
         "agent_overview": {"agents"}, "runtime": {"runtime"}, "usage_trend": {"usage_trend"},
         "model_usage": {"model_usage"}, "coverage": {"coverage"}, "budget_risk": {"budget"},
         "compliance": {"compliance"}, "approvals": {"approvals"}, "graph_runs": {"graph_runs"},
-        "provider_health": {"provider_health"},
+        "provider_health": {"provider_health"}, "knowledge": {"knowledge"},
     }
     allowed = set().union(*(widget_keys[item] for item in definition["config"]["widgets"]))
     always = {"definition_id", "definition_version", "definition_name", "generated_at", "freshness", "scope", "partial", "sources", "widgets", "refresh_seconds"}
-    return {key: value for key, value in payload.items() if key in allowed | always}
+    return {key: value for key, value in payload.items() if key in allowed | always | {"population"}}

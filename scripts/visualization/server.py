@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Community Edition - Web Visualization Server
+"""AI Agent Infra v5.1.0 - Community Edition - Web Visualization Server
 
 Lightweight HTTP server providing session-based auth, page routing,
 and JSON API endpoints for knowledge, memory, agents, tasks, workspaces,
@@ -58,7 +58,7 @@ if edition_features.has_feature('governance'):
 else:
     governance_api = None
 
-VERSION = "5.0.8"
+VERSION = "5.1.0"
 
 TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), 'templates')
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'static')
@@ -3952,21 +3952,24 @@ class VisHandler(BaseHTTPRequestHandler):
             sessions.pop(session_id, None)
             self._send_json({'success': False, 'error': 'Portal connection service unavailable'}, 503)
             return
+        assignment_error = False
         try:
             portal_agent = _get_or_assign_portal_agent(str(user['user_id']))
         except Exception:
             logger.exception('Portal Agent assignment unavailable')
             portal_agent = None
-        if not portal_agent:
-            # Admission is incomplete. Do not strand a connection slot behind a
-            # login screen that has no usable Agent and cannot send heartbeats.
-            identity_api.release_portal_connection(session_id, 'portal agent unavailable')
-            identity_api.revoke_session(session_id, 'portal agent unavailable')
-            sessions.pop(session_id, None)
-            self._send_json({'success': False, 'error': 'No agent available, please try again later'}, 503)
-            return
+            assignment_error = True
         if portal_agent:
             sess['agent_id'] = portal_agent['agent_id']
+            assignment_state = 'ASSIGNED'
+        else:
+            # Template requests are an onboarding path for users who do not
+            # yet have a managed Agent. Keep the authorized Portal session so
+            # they can browse templates and submit a request. The Portal UI
+            # keeps conversation actions disabled until an Agent is assigned.
+            sess['portal_agent_unavailable'] = True
+            assignment_state = 'ASSIGNMENT_ERROR' if assignment_error else 'NO_ELIGIBLE_AGENT'
+            sess['portal_agent_assignment_state'] = assignment_state
         # Auto-load most recent conversation workspace, or create one if none exists
         try:
             recent_ws = connection.execute_query_one(
@@ -3997,6 +4000,7 @@ class VisHandler(BaseHTTPRequestHandler):
             'user_id': str(user['user_id']),
             'username': user['username'],
             'has_agent': bool(portal_agent),
+            'agent_assignment_state': assignment_state,
             'mfa_level': mfa_level,
             'mfa_setup_required': False,
             'csrf_token': sess.get('csrf_token', ''),
@@ -4381,6 +4385,15 @@ class VisHandler(BaseHTTPRequestHandler):
             workspace_id = sess.get('workspace_id', '')
             use_stream = data.get('stream', False)
 
+            sess = dict(sess)
+            if data.get('workspace_id') and data['workspace_id'] != workspace_id:
+                raise portal_grounding.ExpertUnavailable()
+            previous = connection.get_current_agent_id()
+            try:
+                connection.set_agent_context(None)
+                expert = portal_grounding.workspace_expert(sess)
+            finally:
+                connection.set_agent_context(previous)
             ctx_id = None
             if workspace_id:
                 _clear_portal_agent_context()
@@ -4415,9 +4428,10 @@ class VisHandler(BaseHTTPRequestHandler):
                 # The server-side Portal policy is authoritative.  When the
                 # policy permits model supplementation, clients need not opt
                 # in with a fragile transport flag; knowledge remains first.
-                answer = portal_grounding.answer(sess, message, selected_profile,
+                answer = portal_grounding.answer(sess, message, selected_profile, expert=expert,
                     supplement=True, entity_ids=data.get('knowledge_ids'),
-                    applicability=data.get('knowledge_scope'))
+                    applicability=data.get('knowledge_scope'),
+                    **({'selected_digest': data['knowledge_digest']} if 'knowledge_digest' in data else {}))
                 if workspace_id:
                     workspace_api.save_context(
                         workspace_id=workspace_id, agent_id=agent_id or user_id,
@@ -4433,6 +4447,8 @@ class VisHandler(BaseHTTPRequestHandler):
                 self._handle_chat_stream(response)
             else:
                 self._send_json(response)
+        except portal_grounding.ExpertUnavailable:
+            self._send_json({'success': False, 'error': 'Choose an available expert', 'code': 'EXPERT_UNAVAILABLE'}, 409)
         except PermissionError:
             self._send_json({'success': False, 'error': 'Knowledge or Agent access is unavailable', 'code': 'ACCESS_DENIED'}, 403)
         except content_security.ContentDenied as exc:
@@ -4477,12 +4493,18 @@ class VisHandler(BaseHTTPRequestHandler):
             fork_context_id = data.get('fork_context_id', '')
             agent_session_id = sess.get('agent_session_id', '')
             connection.set_agent_context(None)
+            if fork_context_id:
+                expert = portal_grounding.workspace_expert(sess)
+            else:
+                expert = portal_grounding.resolve_expert(sess.get('principal_id'), data.get('expert', 'general'))
+            ws = workspace_api.create_workspace(owner_user_id=user_id, name='New Chat', workspace_type='CONVERSATION',
+                                                metadata=None if expert['key'] == 'general' else {'portal_expert': expert['key']})
             if agent_session_id:
                 agent_api.end_session(agent_session_id)
             new_session = agent_api.create_session(agent_id, owner_user_id=user_id)
             sess['agent_session_id'] = new_session
-            ws = workspace_api.create_workspace(owner_user_id=user_id, name='New Chat', workspace_type='CONVERSATION')
             sess['workspace_id'] = ws
+            sess.pop('branch_id', None)
             if fork_context_id:
                 branch = branch_api.fork_branch(
                     workspace_id=ws,
@@ -4492,7 +4514,10 @@ class VisHandler(BaseHTTPRequestHandler):
                 )
                 sess['branch_id'] = branch.get('branch_id', '')
             _set_portal_agent_context(sess)
-            self._send_json({'success': True})
+            self._send_json({'success': True, 'workspace_id': ws})
+        except portal_grounding.ExpertUnavailable:
+            _set_portal_agent_context(sess)
+            self._send_json({'success': False, 'code': 'EXPERT_UNAVAILABLE'}, 409)
         except Exception as e:
             self._send_json({'success': False, 'error': str(e)}, 500)
 
@@ -4701,14 +4726,22 @@ class VisHandler(BaseHTTPRequestHandler):
                     connection.set_agent_context(None)
                     actor, agent = str(sess.get('principal_id') or ''), str(sess.get('agent_id') or '')
                     if path == '/portal/api/knowledge':
-                        result = knowledge_grounding.search(actor, agent, str(qs.get('q', [''])[0]), limit=20)
-                        self._send_json({**result, 'items': [{k: v for k, v in item.items() if k != 'content'} for item in result['items']]})
+                        strategy = str(qs.get('strategy', ['hybrid'])[0]).lower()
+                        result = knowledge_grounding.search(
+                            actor, agent, str(qs.get('q', [''])[0]), limit=20, strategy=strategy,
+                        )
+                        self._send_json(knowledge_grounding.search_cards(result, str(qs.get('q', [''])[0])))
                     else:
                         from urllib.parse import unquote
                         item = knowledge_grounding.citation(actor, agent, unquote(path.rsplit('/', 1)[1]), str(qs.get('digest', [''])[0]))
                         self._send_json({'item': item})
                 except PermissionError:
                     self._send_json({'error': 'Knowledge is unavailable'}, 403)
+                except knowledge_grounding.GroundingError:
+                    if path == '/portal/api/knowledge':
+                        self._send_json({'error': 'Invalid knowledge query'}, 400)
+                    else:
+                        self._send_json({'error': 'Knowledge revision changed'}, 409)
                 except Exception:
                     self._send_json({'error': 'Knowledge service unavailable'}, 503)
                 finally:
@@ -4760,11 +4793,18 @@ class VisHandler(BaseHTTPRequestHandler):
                     workspace_id = session_data[1].get('workspace_id', '')
                     if workspace_id:
                         connection.set_agent_context(None)
+                        try:
+                            selected = portal_grounding.workspace_expert(session_data[1])
+                            expert_info = {k: selected[k] for k in ('key', 'name', 'version') if k in selected}
+                        except portal_grounding.ExpertUnavailable:
+                            expert_info = {'unavailable': True}
                         rows = connection.execute_query("""
                             SELECT CONTEXT_ID, CONTEXT_DATA FROM WORKSPACE_CONTEXT
                             WHERE CONTEXT_TYPE = 'CHAT_MESSAGE' AND WORKSPACE_ID = :v_wid
+                            AND EXISTS (SELECT 1 FROM WORKSPACES WHERE WORKSPACE_ID=:v_wid
+                                        AND OWNER_USER_ID=:v_owner AND STATUS='ACTIVE' AND WORKSPACE_TYPE='CONVERSATION')
                             ORDER BY CREATED_AT ASC
-                        """, {"v_wid": workspace_id})
+                        """, {"v_wid": workspace_id, "v_owner": user_id})
                         messages = []
                         for r in rows:
                             try:
@@ -4776,7 +4816,7 @@ class VisHandler(BaseHTTPRequestHandler):
                                 pass
                         if session_data[1].get('agent_id'):
                             connection.set_agent_context(session_data[1]['agent_id'])
-                        self._send_json({'messages': messages, 'workspace_id': workspace_id})
+                        self._send_json({'messages': messages, 'workspace_id': workspace_id, 'expert': expert_info})
                     else:
                         self._send_json({'messages': []})
                 else:
@@ -5100,8 +5140,8 @@ class VisHandler(BaseHTTPRequestHandler):
             with open(filepath, 'r', encoding='utf-8') as f:
                 html = f.read()
             timeout = _session_timeout()
-            html = html.replace('5.0.8', VERSION)
-            html = html.replace('2026-12-13', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
+            html = html.replace('5.1.0', VERSION)
+            html = html.replace('2026-12-15', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
             html = html.replace('{{DB_DISPLAY}}', _product_database_display())
             html = html.replace('{{EDITION_TIER}}', _product_tier())
             html = html.replace(

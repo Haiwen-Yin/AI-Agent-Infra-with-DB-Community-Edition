@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Community Edition - Monitoring & Observability
+"""AI Agent Infra v5.1.0 - Community Edition - Monitoring & Observability
 
 Agent health dashboard, system overview, stalled detection,
 performance metrics, and drift detection.
@@ -101,11 +101,14 @@ def get_agent_health(agent_id: Optional[str] = None) -> Dict[str, Any]:
         return {"agents": _agent_health_rows(agents)}
 
 
-def get_agent_health_cursor(principal_id: str, *, page_size: int = 20, cursor: str = "", status: str = "ALL") -> Dict[str, Any]:
+def get_agent_health_cursor(principal_id: str, *, page_size: int = 20, cursor: str = "", status: str = "ALL",
+                            resource_scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return a bounded monitoring inventory without an unbounded registry scan."""
     if status not in {"ALL", "ONLINE", "OFFLINE", "IDLE", "STALLED"}:
         raise cursor_pagination.CursorError("Invalid Agent health filter")
-    filters = {} if status == "ALL" else {"status": status}
+    filters = {"resource_scope": resource_scope} if resource_scope else {}
+    if status != "ALL":
+        filters["status"] = status
     context = cursor_pagination.resolve(
         principal_id, "monitor_agents", filters, "agent_id:asc", page_size, cursor,
     )
@@ -113,26 +116,20 @@ def get_agent_health_cursor(principal_id: str, *, page_size: int = 20, cursor: s
     after = str(context["position"].get("agent_id") or "")
     params: Dict[str, Any] = {"row_limit": int(context["page_size"]) + 1}
     conditions = []
-    if filters:
+    if status != "ALL":
         conditions.append(f"({HEALTH_SQL}) = :health_filter")
         params["health_filter"] = status
     if after:
         conditions.append("a.AGENT_ID > :after")
         params["after"] = after
-    try:
-        from . import identity_api
-        all_access = identity_api.effective_access(principal_id, "agents.read.all").get("decision") == "ALLOW"
-        if not all_access:
-            visibility = identity_api._agent_visibility_clause(principal_id)
-            conditions.append(
-                "EXISTS (SELECT 1 FROM CX_PRINCIPALS p WHERE p.PRINCIPAL_ID=a.AGENT_ID "
-                "AND p.PRINCIPAL_TYPE='AGENT' AND " + visibility + ")"
-            )
-            if ":principal_id" in visibility:
-                params["principal_id"] = principal_id
-    except Exception:
-        # A scope-service error must fail closed for delegated users.
-        conditions.append("1=0")
+    # Reuse the same fail-closed visibility and optional organization/domain
+    # scope used by aggregate monitoring. Drill-down rows must never exceed
+    # the population represented by the parent aggregate.
+    scope_clause, scope_params = _overview_agent_scope(
+        principal_id, alias="a", resource_scope=resource_scope,
+    )
+    conditions.append(scope_clause or "1=0")
+    params.update(scope_params)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     rows = execute_query(
         f"SELECT a.AGENT_ID, a.AGENT_NAME, a.STATUS, a.LAST_ACTIVE_AT, {HEALTH_SQL} AS HEALTH_STATUS FROM AGENT_REGISTRY a"
@@ -198,15 +195,14 @@ def get_system_overview(principal_id: Optional[str] = None, resource_scope: Opti
     # Native platform Agents live in CX_NATIVE_AGENTS and are not required to
     # have a legacy AGENT_REGISTRY row. Include them in the same counters while
     # preserving the authorization and organization scope predicate.
-    # Platform Agents are control-plane resources, so they are visible in the
-    # platform-wide overview even when the viewer's business-agent scope is
-    # limited to organization or security-domain members.
-    native_total = execute_query_one("SELECT COUNT(*) AS CNT FROM CX_NATIVE_AGENTS n", {})
-    native_online = execute_query_one("SELECT COUNT(*) AS CNT FROM CX_NATIVE_AGENTS n WHERE n.STATUS = 'ACTIVE'", {})
+    native_scope, native_params = _overview_agent_scope(principal_id, "n", resource_scope)
+    native_filter = " WHERE " + (native_scope or "1=1")
+    native_total = execute_query_one("SELECT COUNT(*) AS CNT FROM CX_NATIVE_AGENTS n" + native_filter, native_params)
+    native_online = execute_query_one("SELECT COUNT(*) AS CNT FROM CX_NATIVE_AGENTS n" + native_filter + " AND n.STATUS = 'ACTIVE'", native_params)
     # Native Agent records do not expose a last-activity timestamp; do not
     # mislabel every active platform Agent as busy.
     native_busy = {"cnt": 0}
-    native_dormant = execute_query_one("SELECT COUNT(*) AS CNT FROM CX_NATIVE_AGENTS n WHERE n.STATUS IN ('DORMANT','DISABLED')", {})
+    native_dormant = execute_query_one("SELECT COUNT(*) AS CNT FROM CX_NATIVE_AGENTS n" + native_filter + " AND n.STATUS IN ('DORMANT','DISABLED')", native_params)
     active_sessions = execute_query_one(
         "SELECT COUNT(*) AS CNT FROM AGENT_SESSION s WHERE s.IS_ACTIVE = 'Y'"
         + (" AND EXISTS (SELECT 1 FROM AGENT_REGISTRY a WHERE a.AGENT_ID=s.AGENT_ID AND " + scope + ")" if scope else ""), params,

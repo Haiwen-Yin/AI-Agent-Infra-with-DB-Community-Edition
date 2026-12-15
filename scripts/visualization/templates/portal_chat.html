@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.0.8">
+<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.0">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chuanxu v5.0.8 - Portal Chat</title>
+<title>Chuanxu v5.1.0 - Portal Chat</title>
 <link rel="stylesheet" href="/static/pages/portal_chat.css">
 <script src="/static/chuanxu-prepaint.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
-<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.0.8", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
+<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.0", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
 </head>
 <body class="cx-ui">
 <div class="top-bar">
@@ -18,12 +18,17 @@
     <!-- cx-selected-database -->
   </div>
   <div class="actions">
-    <a class="action-btn" href="/portal/continuity"><span data-zh>工作交接</span><span data-en>Work continuity</span></a>
     <button class="action-btn" onclick="openKnowledge()"><span data-zh>我的知识</span><span data-en>My knowledge</span></button>
+    <button class="action-btn" id="currentExpert" onclick="newChat()"><span data-zh>选择专家</span><span data-en>Choose expert</span></button>
     <label class="portal-llm-switch"><span data-zh>LLM</span><span data-en>LLM</span><select id="portalLlmSelect" onchange="switchPortalLlm(this.value)" aria-label="LLM"><option value="">--</option></select></label>
     <button class="action-btn" onclick="window.open('/portal/login','_self')"><span data-zh>切换用户</span><span data-en>Switch User</span></button>
     <button class="action-btn danger" onclick="openExitConfirm()"><span data-zh>退出</span><span data-en>Exit</span></button>
   </div>
+</div>
+
+<div id="portalAgentUnavailable" class="cx-form-hint" role="status" aria-live="polite" hidden style="margin:12px 20px 0">
+  <span id="portalAgentUnavailableEmpty"><span data-zh>对话服务暂不可用，请稍后重新登录。你仍可浏览专家方向。</span><span data-en>Chat is unavailable. Sign in again later. You can still browse experts.</span></span>
+  <span id="portalAgentUnavailableError" hidden><span data-zh>暂时无法确认对话服务状态，请稍后重新登录。</span><span data-en>Chat availability could not be confirmed. Sign in again later.</span></span>
 </div>
 
 <div class="main-layout">
@@ -43,14 +48,15 @@
   <div class="chat-area">
     <div class="messages" id="messages">
       <div class="welcome-msg">
-        <h4><span data-zh>欢迎使用 AI Agent</span><span data-en>Welcome to AI Agent</span></h4>
-        <p><span data-zh>输入消息开始与你的 Agent 对话</span><span data-en>Type a message to start chatting with your Agent</span></p>
+        <h4><span data-zh>开始新对话</span><span data-en>Start a conversation</span></h4>
+        <p><span data-zh>直接提问，或新建会话选择专家方向</span><span data-en>Ask a question or start a new chat to choose an expert</span></p>
       </div>
     </div>
     <div class="typing-indicator" id="typingIndicator" style="display:none">
-      <span data-zh>Agent 正在输入...</span><span data-en>Agent is typing...</span>
+      <span data-zh>正在回复…</span><span data-en>Preparing a reply…</span>
     </div>
     <div class="input-area">
+      <button type="button" hidden id="selectedKnowledge" onclick="selectKnowledge(null)"></button>
       <div class="input-row">
         <textarea id="msgInput" placeholder="Type a message..." rows="1" onkeydown="handleKey(event)"></textarea>
         <button class="send-btn" id="sendBtn" onclick="sendMessage()"><span data-zh>发送</span><span data-en>Send</span></button>
@@ -60,9 +66,23 @@
 </div>
 <dialog id="knowledgeDialog" aria-labelledby="knowledgeTitle">
   <form method="dialog"><h3 id="knowledgeTitle"><span data-zh>我的知识</span><span data-en>My knowledge</span></h3><button aria-label="Close" title="Close">×</button></form>
-  <form onsubmit="event.preventDefault();searchKnowledge()"><input id="knowledgeQuery" aria-label="Search knowledge" type="search"><button><span data-zh>搜索</span><span data-en>Search</span></button></form>
+  <form onsubmit="event.preventDefault();searchKnowledge()"><input id="knowledgeQuery" aria-label="Search knowledge" type="search"><select id="knowledgeStrategy" aria-label="Retrieval strategy"><option value="hybrid">复合检索 / Hybrid</option><option value="keyword">关键词 / Keyword</option><option value="fulltext">全文 / Full text</option><option value="vector">向量 / Vector</option></select><button><span data-zh>搜索</span><span data-en>Search</span></button></form>
+  <div id="knowledgeExplanation" role="status" aria-live="polite"></div>
   <div id="knowledgeResults" role="status"></div>
   <pre id="knowledgeContent"></pre>
+</dialog>
+<dialog id="agentTemplateDialog" aria-labelledby="agentTemplateTitle">
+  <form method="dialog"><h3 id="agentTemplateTitle"><span data-zh>选择会话专家</span><span data-en>Choose a conversation expert</span></h3><button aria-label="Close" title="Close">×</button></form>
+  <p class="cx-form-hint"><span data-zh>选择本次会话的工作方式。知识、工具和访问范围沿用平台授权。</span><span data-en>Choose how to approach this conversation. Existing access to knowledge and tools stays the same.</span></p>
+  <form id="expertForm" onsubmit="startConversation(event)">
+    <div id="expertChoices"></div>
+    <label id="customLabel" hidden><span data-zh>更多企业专家</span><span data-en>More enterprise experts</span>
+      <select id="customExpert" onchange="chooseExpert(this.value)"></select>
+    </label>
+    <div id="agentTemplateSummary" role="status"></div>
+    <div id="agentTemplateFeedback" role="status" aria-live="polite"></div>
+    <button id="startExpertChat" class="primary-button" type="submit"><span data-zh>开始新会话</span><span data-en>Start new chat</span></button>
+  </form>
 </dialog>
 <div class="portal-detail-backdrop" id="exitConfirm" role="presentation" hidden onclick="if(event.target===this)closeExitConfirm()">
   <aside class="portal-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="exitConfirmTitle">
@@ -138,6 +158,57 @@ function switchPortalLlm(profileId){
   portalFetch('/portal/api/llm-profile/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile_id:profileId})}).then(function(r){return r.json()}).then(function(d){if(!d.success){alert(d.error||'LLM switch failed')}}).catch(function(){alert('LLM switch failed')});
 }
 
+function localText(zh,en){return document.documentElement.dataset.lang==='zh'?zh:en}
+var directions=[
+  ['general','不选择专家','No expert','普通对话，不添加专家指导','Standard chat without expert guidance','帮我比较这两个方案。','Compare these two options.'],
+  ['writing-v1','写作专家','Writing','起草、润色与改写','Drafting and editing','将这段材料改写成一封客户邮件。','Turn these notes into a client email.'],
+  ['analysis-v1','数据分析专家','Data analysis','核对口径与指标变化','Metrics and comparisons','对比两季度的费用并标出异常。','Compare quarterly costs and flag outliers.'],
+  ['office-v1','办公助手','Office','会议纪要与任务跟进','Meeting notes and tasks','整理会议决议、负责人和截止日期。','List decisions, owners and deadlines.']
+];
+var selectedExpert='general', customDirections=[], activeWorkspace='', historySequence=0;
+function expertTitle(expert){
+  if(expert.unavailable)return localText('专家不可用 · 重新选择','Expert unavailable · Choose again');
+  var item=directions.find(x=>x[0]===expert.key);
+  return item?localText(item[1],item[2]):expert.name+' · v'+expert.version;
+}
+function chooseExpert(key){
+  selectedExpert=key||'general';
+  document.querySelectorAll('#expertChoices button').forEach(b=>b.setAttribute('aria-pressed',String(b.value===selectedExpert)));
+  var item=directions.concat(customDirections).find(x=>x[0]===selectedExpert);
+  document.getElementById('customExpert').value=customDirections.includes(item)?selectedExpert:'';
+  document.getElementById('agentTemplateSummary').textContent=localText(item[3],item[4])+' · '+localText('试着问：'+item[5],'Try asking: '+item[6]);
+}
+async function newChat(){
+  var dialog=document.getElementById('agentTemplateDialog'), choices=document.getElementById('expertChoices');
+  var select=document.getElementById('customExpert'), feedback=document.getElementById('agentTemplateFeedback');
+  choices.replaceChildren();customDirections=[];select.replaceChildren(new Option(localText('选择已发布的专家','Select published expert'),''));
+  document.getElementById('customLabel').hidden=true;
+  directions.forEach(function(item){
+    var b=document.createElement('button');b.type='button';b.value=item[0];b.textContent=localText(item[1],item[2]);
+    var hint=document.createElement('small');hint.textContent=localText(item[3],item[4]);b.appendChild(hint);
+    b.onclick=()=>chooseExpert(item[0]);choices.appendChild(b);
+  });
+  chooseExpert('general');feedback.textContent='';
+  document.getElementById('startExpertChat').disabled=document.getElementById('msgInput').disabled;
+  dialog.showModal();
+  try{
+    var response=await portalFetch('/portal/api/agent-templates');
+    if(response.status===403)return;
+    if(!response.ok)throw Error();
+    var data=await response.json();
+    (data.items||[]).forEach(function(t){
+      if(t.status!=='PUBLISHED')return;
+      var c=typeof t.content_json==='string'?JSON.parse(t.content_json):t.content_json||{};
+      if(!c.summary_zh&&!c.summary_en)return;
+      var label=localText(c.display_name_zh,c.display_name_en)||t.display_name;
+      select.add(new Option(label+' · v'+t.version_no,t.template_version_id));
+      customDirections.push([t.template_version_id,label,label,c.summary_zh||c.summary_en,c.summary_en||c.summary_zh,
+        '请按你的专业方向梳理这份材料，列出待确认项。','Review this material and list open questions.']);
+    });
+    document.getElementById('customLabel').hidden=!customDirections.length;
+  }catch(e){feedback.textContent=localText('企业专家目录暂不可用。','Enterprise directory temporarily unavailable.')}
+}
+
 function loadSessions(){
   portalFetch('/portal/api/chat/sessions').then(function(r){return r.json()}).then(function(d){
     var el=document.getElementById('sessionList');
@@ -175,7 +246,12 @@ function deleteSelectedSessions(){
 }
 
 function loadHistory(){
+  var seq=++historySequence;
   portalFetch('/portal/api/chat/history').then(function(r){return r.json()}).then(function(d){
+    if(seq!==historySequence)return;
+    activeWorkspace=d.workspace_id||'';
+    var selected=d.expert||{key:'general'};
+    document.getElementById('currentExpert').textContent=selected.key==='general'?localText('选择专家','Choose expert'):expertTitle(selected);
     var container=document.getElementById('messages');
     container.innerHTML='';
     if(d.messages&&d.messages.length){
@@ -184,7 +260,7 @@ function loadHistory(){
         if(m.role==='agent')renderCitations(bubble,m.citations||[],m.answer_source);
       });
     }else{
-      container.innerHTML='<div class="welcome-msg"><h4><span data-zh>开始新对话</span><span data-en>Start a conversation</span></h4><p><span data-zh>输入消息开始与你的 Agent 对话</span><span data-en>Type a message to start chatting with your Agent</span></p></div>';
+      container.innerHTML='<div class="welcome-msg"><h4><span data-zh>开始新对话</span><span data-en>Start a conversation</span></h4><p><span data-zh>直接提问，或新建会话选择专家方向</span><span data-en>Ask a question or start a new chat to choose an expert</span></p></div>';
     }
   }).catch(function(){});
   loadSessions();
@@ -209,6 +285,17 @@ function appendMessage(role,content,ts,messageId){
   return div.querySelector('.bubble');
 }
 
+var selectedSource=null;
+function selectKnowledge(item){
+  var button=document.getElementById('selectedKnowledge');
+  selectedSource=item?{knowledge_ids:[item.entity_id],knowledge_digest:item.digest}:null;
+  button.hidden=!item;
+  button.textContent=item?((document.documentElement.getAttribute('data-lang')==='zh'?'下次提问仅检索此修订 · 点击移除':'Next question limited to this revision · Click to remove')+' · '+item.title+' · '+item.digest.slice(0,12)+' ×'):'';
+  if(item){
+    document.getElementById('knowledgeDialog').close();
+    document.getElementById('msgInput').focus();
+  }
+}
 function sendMessage(){
   if(document.getElementById('sendBtn').disabled)return;
   var input=document.getElementById('msgInput');
@@ -220,7 +307,9 @@ function sendMessage(){
   document.getElementById('sendBtn').disabled=true;
   document.getElementById('typingIndicator').style.display='block';
 
-  portalFetch('/portal/api/chat/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,stream:true})})
+  var selection=selectedSource;
+  selectKnowledge(null);
+  portalFetch('/portal/api/chat/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({message:msg,stream:true,workspace_id:activeWorkspace},selection))})
   .then(function(response){
     var contentType=response.headers.get('Content-Type')||'';
     if(contentType.indexOf('text/event-stream')>=0){
@@ -262,7 +351,9 @@ function sendMessage(){
           var bubble=appendMessage('agent',d.reply,d.timestamp);renderCitations(bubble,d.citations||[],d.answer_source);
           loadSessions();
         }else{
-          appendMessage('agent','Error: '+(d.error||'Unknown error'),new Date().toISOString());
+          if(d.code==='EXPERT_UNAVAILABLE'){input.value=msg;loadHistory();alert(localText('会话或专家已变更，请重新选择。','The chat or expert changed. Please select again.'));return}
+          var denied=selection&&response.status===403;
+          appendMessage('agent',denied?(document.documentElement.getAttribute('data-lang')==='zh'?'所选修订无权读取、已变更或无法支持本次提问，请重新检索。':'Selected revision denied, changed or insufficient for this question. Search again.'):'Error: '+(d.error||'Unknown error'),new Date().toISOString());
         }
       });
     }
@@ -274,29 +365,92 @@ function sendMessage(){
   });
 }
 
+var knowledgeRequest=0;
+function clearKnowledge(){
+  knowledgeRequest++;
+  ['knowledgeResults','knowledgeContent','knowledgeExplanation'].forEach(function(id){
+    document.getElementById(id).textContent='';
+  });
+}
+document.getElementById('knowledgeQuery').addEventListener('input', clearKnowledge);
+document.getElementById('knowledgeStrategy').addEventListener('change', clearKnowledge);
+document.getElementById('knowledgeDialog').addEventListener('close', function(){
+  if(!this.open)clearKnowledge();
+});
 function openKnowledge(){
   document.getElementById('knowledgeDialog').showModal();
   searchKnowledge();
 }
+function knowledgeFailure(response){
+  var zh=document.documentElement.getAttribute('data-lang')==='zh';
+  if(response.status===401||response.status===403)return zh?'无权访问或来源已不可用，请重新检索。':'Access denied or source unavailable. Search again.';
+  if(response.status===409)return zh?'来源版本已更新，请重新检索。':'Source revision changed. Search again.';
+  if(response.status===400)return zh?'请检查检索条件。':'Check the search criteria.';
+  return zh?'知识服务暂时不可用。':'Knowledge service unavailable.';
+}
+function knowledgeMetadata(item){
+  var zh=document.documentElement.getAttribute('data-lang')==='zh';
+  var lines=[(zh?'来源 ':'Source ')+item.entity_id,
+    (zh?'修订 ':'Revision ')+(item.digest||'—'),
+    (zh?'更新 ':'Updated ')+(item.updated_at||'—'),
+    (zh?'到期 ':'Expires ')+(item.expires_at||(zh?'未注明':'Unspecified'))];
+  if(item.incomplete_evidence)lines.push(zh?'证据不完整，请核对来源':'Incomplete evidence. Check the source.');
+  if(item.conflict_observed)lines.push(zh?'存在冲突，请核对关系双方':'Conflicting evidence. Review both sources.');
+  return lines.join(' · ');
+}
 async function searchKnowledge(){
+  var request=++knowledgeRequest;
   var container=document.getElementById('knowledgeResults');container.textContent='...';
   document.getElementById('knowledgeContent').textContent='';
+  document.getElementById('knowledgeExplanation').textContent='';
   try{
-    var response=await portalFetch('/portal/api/knowledge?q='+encodeURIComponent(document.getElementById('knowledgeQuery').value));
-    var result=await response.json();if(!response.ok)throw new Error(result.error||'Knowledge unavailable');
+    var response=await portalFetch('/portal/api/knowledge?q='+encodeURIComponent(document.getElementById('knowledgeQuery').value)+'&strategy='+encodeURIComponent(document.getElementById('knowledgeStrategy').value));
+    if(!response.ok)throw new Error(knowledgeFailure(response));
+    var result=await response.json();
+    if(request!==knowledgeRequest)return;
     container.textContent='';
-    (result.items||[]).forEach(function(item){var button=document.createElement('button');button.type='button';button.textContent=item.title;button.onclick=function(){showKnowledge(item)};container.appendChild(button);});
+    renderKnowledgeExplanation(result);
+    (result.items||[]).forEach(function(item){
+      var button=document.createElement('button');button.type='button';
+      var channels=Object.keys((item.retrieval_rank||{}).channel_ranks||{});
+      button.textContent=item.title+(channels.length?' · '+channels.join(' / '):'');
+      var metadata=document.createElement('small');
+      metadata.textContent=knowledgeMetadata(item);
+      button.appendChild(metadata);
+      button.onclick=function(){showKnowledge(item)};
+      container.appendChild(button);
+    });
     if(!result.items||!result.items.length)container.textContent=document.documentElement.getAttribute('data-lang')==='zh'?'暂无匹配知识':'No matching knowledge';
-  }catch(error){container.textContent=error.message;}
+  }catch(error){if(request===knowledgeRequest)container.textContent=error.message;}
+}
+function renderKnowledgeExplanation(result){
+  var target=document.getElementById('knowledgeExplanation');var retrieval=result.retrieval||{};var isZh=document.documentElement.getAttribute('data-lang')==='zh';
+  var actual=retrieval.actual_strategy||result.retrieval_mode||'UNKNOWN';var channels=retrieval.available_channels||[];var failures=retrieval.degradations||[];var items=result.items||[];
+  var matched=[...new Set(items.flatMap(function(item){return Object.keys((item.retrieval_rank||{}).channel_ranks||{})}))];
+  var lines=[(isZh?'实际检索方式：':'Actual retrieval: ')+actual,(isZh?'命中结果的信号：':'Signals with matching results: ')+(matched.length?matched.join(', '):(isZh?'无':'none')),(isZh?'本次查询的信号：':'Signals queried: ')+(channels.length?channels.join(', '):(isZh?'无':'none')),(isZh?'候选 / 读取：':'Candidates / loaded: ')+(retrieval.candidate_count??result.count??0)+' / '+(retrieval.loaded_count??result.count??0),(isZh?'额外生成调用：':'Additional generation calls: ')+(retrieval.ranking_generation_calls??0),(isZh?'耗时：':'Elapsed: ')+(retrieval.elapsed_ms??'-')+' ms'];
+  if(failures.length)lines.push((isZh?'降级或不可用：':'Unavailable or degraded: ')+failures.map(function(value){return value.channel+' ('+value.reason+')'}).join(', '));
+  if(items.length)lines.push(isZh?'仅检查可见的矛盾关系和明确属性差异，其他结论仍需核实。':'Only visible contradictory links and explicit attribute differences are checked. Verify conclusions independently.');
+  target.textContent=lines.join(' · ');var relationships=result.relationships||[];
+  if(relationships.length){var path=document.createElement('p');path.className='knowledge-graph-evidence';path.textContent=(isZh?'Graph 证据关系（当前结果中的授权边）：':'Graph evidence links (authorized edges among current results): ')+relationships.map(function(edge){return (edge.source_entity_id||edge.SOURCE_ENTITY_ID||'-')+' —'+(edge.edge_type||edge.EDGE_TYPE||'-')+'→ '+(edge.target_entity_id||edge.TARGET_ENTITY_ID||'-')}).join('；');target.appendChild(path)}
 }
 async function showKnowledge(item){
-  var dialog=document.getElementById('knowledgeDialog');if(!dialog.open)dialog.showModal();
+  var dialog=document.getElementById('knowledgeDialog');
+  if(!dialog.open){clearKnowledge();dialog.showModal();}
+  var request=++knowledgeRequest;
   var content=document.getElementById('knowledgeContent');content.textContent='...';
   try{
     var response=await portalFetch('/portal/api/knowledge/'+encodeURIComponent(item.entity_id)+'?digest='+encodeURIComponent(item.digest||''));
-    var result=await response.json();if(!response.ok)throw new Error(result.error||'Knowledge unavailable');
-    content.textContent=result.item.title+'\n\n'+result.item.content;
-  }catch(error){content.textContent=error.message;}
+    if(!response.ok)throw new Error(knowledgeFailure(response));
+    var result=await response.json();
+    if(request!==knowledgeRequest)return;
+    content.textContent=result.item.title+'\n'+knowledgeMetadata(result.item)+'\n\n'+result.item.content;
+    if(result.item.digest&&document.getElementById('selectedKnowledge')){
+      var use=document.createElement('button');use.type='button';
+      use.textContent=document.documentElement.getAttribute('data-lang')==='zh'?'用于下次提问':'Use for next question';
+      use.onclick=function(){selectKnowledge(result.item)};
+      content.appendChild(document.createElement('br'));content.appendChild(use);
+    }
+  }catch(error){if(request===knowledgeRequest){clearKnowledge();if(document.getElementById('selectedKnowledge'))selectKnowledge(null);content.textContent=error.message;}}
 }
 function renderCitations(bubble,items,source){
   if(!bubble)return;
@@ -320,17 +474,23 @@ function handleKey(e){
   input.style.height=Math.min(input.scrollHeight,120)+'px';
 }
 
-function newChat(){
-  portalFetch('/portal/api/chat/new',{method:'POST'}).then(function(r){return r.json()}).then(function(d){
-    if(d.success){
-      document.getElementById('messages').innerHTML='<div class="welcome-msg"><h4><span data-zh>新会话已创建</span><span data-en>New Chat Started</span></h4><p><span data-zh>输入消息开始对话</span><span data-en>Type a message to start</span></p></div>';
-      document.getElementById('msgInput').focus();
-      loadSessions();
-    }
-  }).catch(function(){});
+async function startConversation(event){
+  event.preventDefault();
+  var button=document.getElementById('startExpertChat');button.disabled=true;
+  try{
+    var response=await portalFetch('/portal/api/chat/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expert:selectedExpert})});
+    var data=await response.json();
+    if(!data.success)throw Error();
+    activeWorkspace=data.workspace_id;
+    document.getElementById('agentTemplateDialog').close();
+    selectKnowledge(null);loadHistory();document.getElementById('msgInput').focus();
+  }catch(e){
+    document.getElementById('agentTemplateFeedback').textContent=localText('未能创建会话，请重新选择可用专家。','Could not start chat. Choose an available expert.');
+  }finally{button.disabled=false}
 }
 
 function forkFromMessage(contextId){
+  selectKnowledge(null);
   var isZh=document.documentElement.getAttribute('data-lang')==='zh';
   if(!confirm(isZh?'从此处开始新的探索分支？':'Start a new exploration branch from this point?'))return;
   portalFetch('/portal/api/chat/new',{
@@ -346,6 +506,7 @@ function forkFromMessage(contextId){
 }
 
 function switchSession(wsId){
+  selectKnowledge(null);
   portalFetch('/portal/api/chat/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workspace_id:wsId})})
   .then(function(r){return r.json()})
   .then(function(d){
@@ -412,10 +573,22 @@ async function releaseAgent(){
 (function(){
   var saved=localStorage.getItem('lang');
   if(saved)document.documentElement.setAttribute('data-lang',saved);
+  var agentUnavailable=localStorage.getItem('cxPortalAgentUnavailable')==='1';
+  if(agentUnavailable){
+    document.getElementById('portalAgentUnavailable').hidden=false;
+    if(localStorage.getItem('cxPortalAgentAssignmentState')==='ASSIGNMENT_ERROR'){
+      document.getElementById('portalAgentUnavailableEmpty').hidden=true;
+      document.getElementById('portalAgentUnavailableError').hidden=false;
+    }
+    document.getElementById('msgInput').disabled=true;
+    document.getElementById('msgInput').placeholder=document.documentElement.getAttribute('data-lang')==='zh'?'对话服务暂不可用':'Chat temporarily unavailable';
+    document.getElementById('sendBtn').disabled=true;
+    document.querySelector('.new-chat-btn').disabled=true;
+  }
   loadUserInfo();
   loadPortalLlmProfiles();
   loadHistory();
-  document.getElementById('msgInput').focus();
+  if(!agentUnavailable)document.getElementById('msgInput').focus();
 })();
 </script>
 </body>

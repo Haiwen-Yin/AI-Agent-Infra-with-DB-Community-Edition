@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Property Graph API
+"""AI Agent Infra v5.1.0 - Property Graph API
 
 Database-neutral relational edge traversal, path finding, community detection,
 and graph analytics over the shared entity graph contract.

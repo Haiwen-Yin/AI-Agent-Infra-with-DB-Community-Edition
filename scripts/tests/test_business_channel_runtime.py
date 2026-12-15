@@ -23,8 +23,9 @@ def store(monkeypatch):
       CREATE TABLE CX_CHANNEL_THREADS(THREAD_ID TEXT,CHANNEL_ID TEXT,THREAD_TYPE TEXT,STATUS TEXT);
       CREATE TABLE CX_CHANNEL_THREAD_MEMBERS(THREAD_MEMBER_ID TEXT,THREAD_ID TEXT,PRINCIPAL_ID TEXT,STATUS TEXT,VALID_UNTIL TEXT);
       CREATE TABLE CX_CHANNEL_MESSAGES(MESSAGE_ID TEXT,CHANNEL_ID TEXT,PRINCIPAL_ID TEXT,BODY_TEXT TEXT,THREAD_TYPE TEXT,THREAD_ID TEXT,REFERENCE_JSON TEXT,REDACTED_AT TEXT,MESSAGE_TYPE TEXT);
-      CREATE TABLE CX_NATIVE_AGENTS(AGENT_ID TEXT,SOURCE TEXT,AGENT_KIND TEXT,IS_PROTECTED TEXT,STATUS TEXT,ACTIVATION_STATE TEXT,LLM_PROFILE_ID TEXT,DEPLOYMENT_TARGET_ID TEXT,TEMPLATE_ID TEXT);
+      CREATE TABLE CX_NATIVE_AGENTS(AGENT_ID TEXT,SOURCE TEXT,AGENT_KIND TEXT,IS_PROTECTED TEXT,STATUS TEXT,ACTIVATION_STATE TEXT,LLM_PROFILE_ID TEXT,DEPLOYMENT_TARGET_ID TEXT,TEMPLATE_ID TEXT,TEMPLATE_VERSION_ID TEXT);
       CREATE TABLE CX_AGENT_TEMPLATES(TEMPLATE_ID TEXT,STATUS TEXT,CONTENT_JSON TEXT);
+      CREATE TABLE CX_AGENT_TEMPLATE_VERSIONS(TEMPLATE_VERSION_ID TEXT,TEMPLATE_ID TEXT,CONTENT_JSON TEXT,STATUS TEXT);
       CREATE TABLE CX_RUNTIME_EXECUTIONS(EXECUTION_ID TEXT PRIMARY KEY,AGENT_ID TEXT,TARGET_ID TEXT,ISOLATION_LEVEL TEXT,STATUS TEXT,INPUT_JSON TEXT,CONTEXT_DIGEST TEXT,CREATED_AT TIMESTAMP,STARTED_AT TIMESTAMP);
       CREATE TABLE CX_PORTAL_KNOWLEDGE_POLICY(POLICY_ID TEXT,MODE TEXT,ALLOW_MODEL_SUPPLEMENT TEXT,DISCLOSURE_PROFILES_JSON TEXT,VERSION INTEGER);
       INSERT INTO CX_PORTAL_KNOWLEDGE_POLICY VALUES ('DEFAULT','KNOWLEDGE_FIRST','Y','["model"]',1);
@@ -32,7 +33,7 @@ def store(monkeypatch):
       INSERT INTO CX_CHANNELS VALUES ('channel','domain','INTERNAL','ACTIVE');
       INSERT INTO CX_CHANNEL_MEMBERS VALUES ('cm1','channel','human','MEMBER','ACTIVE',NULL),('cm2','channel','agent','MEMBER','ACTIVE',NULL);
       INSERT INTO CX_DOMAIN_MEMBERS VALUES ('dm1','domain','human','ACTIVE',NULL),('dm2','domain','agent','ACTIVE',NULL);
-      INSERT INTO CX_NATIVE_AGENTS VALUES ('agent','PLATFORM_CREATED','BUSINESS','N','ACTIVE','ACTIVE','model','target','template');
+          INSERT INTO CX_NATIVE_AGENTS VALUES ('agent','PLATFORM_CREATED','BUSINESS','N','ACTIVE','ACTIVE','model','target','template',NULL);
       INSERT INTO CX_AGENT_TEMPLATES VALUES ('template','PUBLISHED','{"isolation_level":"DOMAIN_ISOLATED"}');
       INSERT INTO CX_CHANNEL_MESSAGES VALUES ('message','channel','human','Please answer','CHANNEL',NULL,'{"mentions":["agent"]}',NULL,'TEXT');
     ''')
@@ -245,6 +246,42 @@ def test_private_thread_requires_agent_membership(store):
 def test_stronger_template_isolation_is_not_downgraded(store):
     store.execute('UPDATE CX_AGENT_TEMPLATES SET CONTENT_JSON=?', (json.dumps({'isolation_level': 'DEDICATED_RUNTIME'}),))
     enqueue()
+    assert store.execute('SELECT ISOLATION_LEVEL FROM CX_RUNTIME_EXECUTIONS').fetchone()[0] == 'DEDICATED_RUNTIME'
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_guidance_uses_pinned_language_and_preserves_long_body(store, language):
+    body = "sample\n" * 300 + "final sentence"
+    config = {"guidance_" + language: body, "summary_en": "catalog only",
+              "summary_zh": "catalog only", "isolation_level": "DOMAIN_ISOLATED"}
+    store.execute("INSERT INTO CX_AGENT_TEMPLATE_VERSIONS VALUES ('v1','template',?,'SUPERSEDED')",
+                  (json.dumps(config),))
+    store.execute("UPDATE CX_NATIVE_AGENTS SET TEMPLATE_VERSION_ID='v1'")
+    business.enqueue('human', 'channel', 'message', 'agent', 'CHANNEL', '', language)
+    payload = json.loads(store.execute('SELECT INPUT_JSON FROM CX_RUNTIME_EXECUTIONS').fetchone()[0])
+    assert body in payload["messages"][0]["content"]
+    assert "catalog only" not in payload["messages"][0]["content"]
+    assert payload["messages"][-1]["content"] == "Please answer"
+
+
+def test_missing_guidance_uses_matching_summary(store):
+    data = {"guidance_zh": "另一个语言", "summary_en": "original description"}
+    store.execute('UPDATE CX_AGENT_TEMPLATES SET CONTENT_JSON=?', (json.dumps(data),))
+    enqueue()
+    prompt = json.loads(store.execute('SELECT INPUT_JSON FROM CX_RUNTIME_EXECUTIONS').fetchone()[0])["messages"][0]["content"]
+    assert "original description" in prompt and "另一个语言" not in prompt
+
+
+def test_agent_uses_its_exact_superseded_template_snapshot(store):
+    store.execute("INSERT INTO CX_AGENT_TEMPLATE_VERSIONS VALUES ('version-1','template',?,'SUPERSEDED')",
+                  (json.dumps({'isolation_level': 'DEDICATED_RUNTIME', 'summary_en': 'Pinned revision'}),))
+    store.execute("UPDATE CX_NATIVE_AGENTS SET TEMPLATE_VERSION_ID='version-1'")
+    # The parent currently publishes a weaker, newer definition. Runtime must
+    # follow the Agent's bound snapshot while still accepting its superseded state.
+    store.execute("UPDATE CX_AGENT_TEMPLATES SET CONTENT_JSON=?", (json.dumps({'isolation_level': 'DOMAIN_ISOLATED'}),))
+
+    enqueue()
+
     assert store.execute('SELECT ISOLATION_LEVEL FROM CX_RUNTIME_EXECUTIONS').fetchone()[0] == 'DEDICATED_RUNTIME'
 
 

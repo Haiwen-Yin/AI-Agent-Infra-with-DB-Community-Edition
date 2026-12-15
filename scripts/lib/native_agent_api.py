@@ -27,6 +27,17 @@ COMPLIANCE_ADMIN_AGENT_ID = "SYSTEM_COMPLIANCE_ADMIN_AGENT"
 BOOTSTRAP_VERSION = "4.3.6"
 MANAGEMENT_KNOWLEDGE_VERSION = 2
 EXTERNAL_REGISTRATION_KEY = "external_agent_registration"
+TEMPLATE_CATEGORIES = frozenset({"ENTERPRISE_OFFICE", "KNOWLEDGE", "CUSTOMER_SERVICE",
+                                 "IT_OPERATIONS", "RESEARCH_DEVELOPMENT", "DATA_ANALYSIS",
+                                 "SECURITY_COMPLIANCE", "MULTI_AGENT", "GENERAL"})
+TEMPLATE_RISK_LEVELS = frozenset({"LOW", "MEDIUM", "HIGH"})
+TEMPLATE_CONTENT_FIELDS = frozenset({
+    "category", "display_name_zh", "display_name_en", "summary_zh", "summary_en",
+    "guidance_zh", "guidance_en",
+    "data_scope", "suggested_actions", "external_side_effects",
+    "human_confirmation_required", "locked_fields", "scopes", "isolation_level",
+    "read_only", "approval_required", "tools", "skills", "classification",
+})
 AGENT_SOURCES = frozenset({"PLATFORM_BUILTIN", "PLATFORM_CREATED", "EXTERNAL_SKILL"})
 AGENT_STATES = frozenset({
     "INITIALIZED", "ACTIVATION_PENDING", "ACTIVE", "DEGRADED", "RESTRICTED",
@@ -176,6 +187,116 @@ BUILTIN_TEMPLATES = (
         "scopes": ["APPROVED_PRODUCTION_SCOPE"], "isolation_level": "DEDICATED_RUNTIME",
         "approval_required": True,
     }),
+    ("office-meeting-follow-up", "会议与待办助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "会议纪要与待办助手",
+        "display_name_en": "Meeting Notes and Follow-up Assistant",
+        "summary_zh": "整理获准会议记录，提取决策、责任人和待办，生成待确认摘要。",
+        "summary_en": "Summarizes authorized meeting records and drafts decisions, owners, and follow-up items for review.",
+        "data_scope": ["ASSIGNED_MEETING_RECORDS"], "suggested_actions": ["summarize", "extract_decisions", "draft_tasks"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "external_side_effects", "approval_required"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-email-drafting", "邮件起草助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "邮件起草与归档助手",
+        "display_name_en": "Email Drafting and Filing Assistant",
+        "summary_zh": "根据授权材料起草邮件和归档摘要，不会代替用户发送。",
+        "summary_en": "Drafts email and filing summaries from authorized materials and never sends on the user's behalf.",
+        "data_scope": ["ASSIGNED_DOCUMENTS"], "suggested_actions": ["draft_email", "summarize_correspondence"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "external_side_effects", "approval_required"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-policy-guide", "制度流程助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "制度查询与流程指引助手",
+        "display_name_en": "Policy and Process Guide",
+        "summary_zh": "基于当前获准制度版本回答问题，并指出适用范围和缺失依据。",
+        "summary_en": "Answers from currently authorized policy revisions and identifies applicability and missing evidence.",
+        "data_scope": ["AUTHORIZED_POLICY_KNOWLEDGE"], "suggested_actions": ["answer_with_sources", "identify_gaps"],
+        "external_side_effects": False, "human_confirmation_required": False,
+        "locked_fields": ["data_scope", "source_revision", "external_side_effects"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-schedule-coordinator", "日程协调助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "日程安排与会议协调助手",
+        "display_name_en": "Scheduling and Meeting Coordinator",
+        "summary_zh": "比较获准日程并提出可选时段；不会创建、修改或取消日程。",
+        "summary_en": "Compares authorized availability and suggests times without creating, changing, or cancelling events.",
+        "data_scope": ["ASSIGNED_CALENDAR_AVAILABILITY"], "suggested_actions": ["compare_availability", "suggest_times"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "external_side_effects", "approval_required"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-procurement-intake", "采购报销助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "采购与报销材料整理助手",
+        "display_name_en": "Procurement and Expense Intake Assistant",
+        "summary_zh": "整理申请材料并提示缺项，不提交报销、采购或付款操作。",
+        "summary_en": "Organizes request evidence and identifies missing fields without submitting expenses, purchases, or payments.",
+        "data_scope": ["ASSIGNED_REQUESTS"], "suggested_actions": ["classify_request", "check_required_evidence", "draft_summary"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "external_side_effects", "approval_required"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-hr-policy", "人力资源政策助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "人力资源政策问答助手",
+        "display_name_en": "Human Resources Policy Assistant",
+        "summary_zh": "回答获准的人事制度问题，不对个人作出招聘或用工决策。",
+        "summary_en": "Answers from authorized HR policies and does not make hiring or employment decisions about individuals.",
+        "data_scope": ["AUTHORIZED_HR_POLICIES"], "suggested_actions": ["answer_with_sources", "route_to_human"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "external_side_effects", "decision_authority"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-project-status", "项目进展助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "项目周报与进度跟踪助手",
+        "display_name_en": "Project Status and Reporting Assistant",
+        "summary_zh": "汇总获准项目任务、决策和风险，输出可核对的周报草稿。",
+        "summary_en": "Summarizes authorized project tasks, decisions, and risks into a reviewable status report.",
+        "data_scope": ["ASSIGNED_PROJECTS"], "suggested_actions": ["summarize_progress", "trace_dependencies", "draft_report"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "source_revision", "external_side_effects"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-contract-review", "合同审阅助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "合同条款审阅助手",
+        "display_name_en": "Contract Review Assistant",
+        "summary_zh": "按获准的合同规范标记差异供人工审阅，不提供法律意见或自动审批。",
+        "summary_en": "Flags differences against authorized contract standards for human review, without legal advice or automatic approval.",
+        "data_scope": ["ASSIGNED_CONTRACTS", "AUTHORIZED_STANDARDS"], "suggested_actions": ["compare_clauses", "cite_sources", "identify_unknowns"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "decision_authority", "external_side_effects"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-cross-department", "跨部门事项协调助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "跨部门事项协调助手",
+        "display_name_en": "Cross-Department Coordination Assistant",
+        "summary_zh": "整理获准跨部门任务的责任、依赖和状态；各部门数据仍按各自权限读取。",
+        "summary_en": "Organizes authorized owners, dependencies, and status while each department's data remains separately authorized.",
+        "data_scope": ["ASSIGNED_CROSS_DEPARTMENT_TASKS"], "suggested_actions": ["trace_dependencies", "summarize_blockers", "draft_handoff"],
+        "external_side_effects": False, "human_confirmation_required": True,
+        "locked_fields": ["data_scope", "domain_scope", "external_side_effects"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
+    ("office-long-task-tracker", "长任务追查助手", "BUSINESS", {
+        "category": "ENTERPRISE_OFFICE", "display_name_zh": "长任务与跨会话追查助手",
+        "display_name_en": "Long-Running Task and Cross-Session Tracker",
+        "summary_zh": "沿授权 Graph 关联初始意图、会话、决策、阻塞和结果，保留版本及来源。",
+        "summary_en": "Follows authorized Graph links across intent, sessions, decisions, blockers, and outcomes while retaining revisions and sources.",
+        "data_scope": ["ASSIGNED_TASK_LINEAGE"], "suggested_actions": ["trace_task_lineage", "summarize_open_items", "surface_evidence_gaps"],
+        "external_side_effects": False, "human_confirmation_required": False,
+        "locked_fields": ["data_scope", "lineage_authority", "external_side_effects"],
+        "scopes": ["ASSIGNED"], "isolation_level": "DOMAIN_ISOLATED", "read_only": True,
+        "approval_required": True,
+    }),
 )
 
 BUILTIN_MANIFESTS = (
@@ -281,6 +402,227 @@ def _ensure_template(tx: Any, key: str, display_name: str, kind: str,
          "digest": digest, "locked": _json(content.get("locked_fields", []))},
     )
     return True
+
+
+def _seed_template_version(tx: Any, template: Dict[str, Any], *, actor: str = "SYSTEM_BOOTSTRAP",
+                           reason: str = "Initial immutable template definition") -> str:
+    """Ensure a newly seeded template has an exact, immutable published version."""
+    row = _row(tx.query_one(
+        "SELECT TEMPLATE_VERSION_ID FROM CX_AGENT_TEMPLATE_VERSIONS "
+        "WHERE TEMPLATE_ID=:template AND STATUS='PUBLISHED' ORDER BY VERSION_NO DESC",
+        {"template": template["template_id"]},
+    ))
+    if row:
+        return str(row["template_version_id"])
+    maximum = _row(tx.query_one(
+        "SELECT COALESCE(MAX(VERSION_NO),0) AS MAX_VERSION FROM CX_AGENT_TEMPLATE_VERSIONS "
+        "WHERE TEMPLATE_ID=:template", {"template": template["template_id"]},
+    ))
+    version = int((maximum or {}).get("max_version") or 0) + 1
+    content = _parse(template.get("content_json"), {})
+    category = str(content.get("category") or ("ENTERPRISE_OFFICE" if str(template.get("template_key", "")).startswith("office-") else "GENERAL")).upper()
+    risk = str(content.get("risk_level") or "LOW").upper()
+    version_id = _id("ATV")
+    tx.execute(
+        "INSERT INTO CX_AGENT_TEMPLATE_VERSIONS(TEMPLATE_VERSION_ID,TEMPLATE_ID,VERSION_NO,DISPLAY_NAME,"
+        "CATEGORY,RISK_LEVEL,CONTENT_JSON,CONTENT_DIGEST,STATUS,CHANGE_REASON,CREATED_BY,PUBLISHED_BY,PUBLISHED_AT) "
+        "VALUES (:version_id,:template,:version,:display,:category,:risk,:content,:digest,'PUBLISHED',:reason,:actor,:actor,CURRENT_TIMESTAMP)",
+        {"version_id": version_id, "template": template["template_id"], "version": version,
+         "display": template.get("display_name") or template.get("template_key"), "category": category,
+         "risk": risk, "content": _json(content), "digest": str(template.get("content_digest") or _digest(content)),
+         "reason": reason, "actor": actor},
+    )
+    return version_id
+
+
+def _validate_template_definition(display_name: str, category: str, risk_level: str,
+                                  content: Any, reason: str) -> Dict[str, Any]:
+    display_name = _text(display_name, 256)
+    category = _text(category, 64).upper()
+    risk_level = _text(risk_level, 32).upper()
+    reason = _text(reason, 2000)
+    if not display_name or category not in TEMPLATE_CATEGORIES or risk_level not in TEMPLATE_RISK_LEVELS or len(reason) < 3:
+        raise NativeAgentError("template name, supported category, risk level, and change reason are required")
+    if not isinstance(content, dict) or set(content) - TEMPLATE_CONTENT_FIELDS:
+        raise NativeAgentError("template content contains unsupported fields")
+    normalized = dict(content)
+    for name in ("guidance_zh", "guidance_en"):
+        if name in normalized:
+            value = normalized[name]
+            if (not isinstance(value, str) or "\x00" in value or len(value) > 4000
+                    or any(0xD800 <= ord(c) <= 0xDFFF for c in value)):
+                raise NativeAgentError("template guidance must be plain text up to 4000 characters")
+            normalized[name] = value.strip()
+    normalized["category"] = category
+    normalized["risk_level"] = risk_level
+    for name in ("data_scope", "suggested_actions", "locked_fields", "scopes", "tools", "skills"):
+        value = normalized.get(name, [])
+        if not isinstance(value, list) or len(value) > 64 or any(not isinstance(item, str) or len(item) > 128 for item in value):
+            raise NativeAgentError("template list fields must contain bounded strings")
+    isolation = str(normalized.get("isolation_level") or "DOMAIN_ISOLATED").upper()
+    if isolation not in ISOLATION_LEVELS:
+        raise NativeAgentError("template isolation requirement is invalid")
+    normalized["isolation_level"] = isolation
+    normalized["read_only"] = bool(normalized.get("read_only", True))
+    normalized["approval_required"] = True
+    normalized["external_side_effects"] = False
+    normalized["human_confirmation_required"] = bool(normalized.get("human_confirmation_required", True))
+    for name in ("display_name_zh", "display_name_en", "summary_zh", "summary_en"):
+        if name in normalized:
+            normalized[name] = _text(normalized[name], 2000)
+    return normalized
+
+
+def create_template_draft(actor: str, *, template_key: str, display_name: str,
+                          category: str, risk_level: str, content: Dict[str, Any],
+                          reason: str, template_kind: str = "BUSINESS") -> Dict[str, Any]:
+    """Create a new template or immutable draft revision. No permissions are granted."""
+    identity_api._require(actor, "agents.manage")
+    template_key = _text(template_key, 128).lower()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{1,126}", template_key):
+        raise NativeAgentError("template key must be a lowercase stable identifier")
+    normalized = _validate_template_definition(display_name, category, risk_level, content, reason)
+    if template_kind not in ("BUSINESS", "EXPERT"):
+        raise NativeAgentError("unsupported template kind")
+    if template_kind == "EXPERT":
+        if set(content) - {"summary_zh", "summary_en", "guidance_zh", "guidance_en", "category"}:
+            raise NativeAgentError("expert templates only define summaries and guidance")
+        if not (normalized.get("summary_zh") or normalized.get("summary_en")):
+            raise NativeAgentError("expert summary is required")
+    digest = _digest(normalized)
+    version_id = _id("ATV")
+    template_id = ""
+    def work(tx: Any) -> Dict[str, Any]:
+        nonlocal template_id
+        existing = _row(tx.query_one(
+            "SELECT TEMPLATE_ID,TEMPLATE_KIND,STATUS,MANAGED FROM CX_AGENT_TEMPLATES "
+            "WHERE TEMPLATE_KEY=:key FOR UPDATE", {"key": template_key},
+        ))
+        if existing:
+            if str(existing.get("template_kind") or "").upper() != template_kind or str(existing.get("status") or "").upper() == "RETIRED":
+                raise PermissionError("protected or retired template cannot be revised")
+            template_id = str(existing["template_id"])
+        else:
+            template_id = _id("AT")
+            tx.execute(
+                "INSERT INTO CX_AGENT_TEMPLATES(TEMPLATE_ID,TEMPLATE_KEY,DISPLAY_NAME,TEMPLATE_KIND,CONTENT_JSON,"
+                "CONTENT_DIGEST,LOCKED_FIELDS_JSON,STATUS,MANAGED,CREATED_BY) VALUES "
+                "(:id,:key,:display,:kind,:content,:digest,:locked,'DRAFT','N',:actor)",
+                {"kind": template_kind, "id": template_id, "key": template_key, "display": display_name,
+                 "content": _json(normalized), "digest": digest,
+                 "locked": _json(normalized.get("locked_fields", [])), "actor": actor},
+            )
+        current = _row(tx.query_one(
+            "SELECT COALESCE(MAX(VERSION_NO),0) AS MAX_VERSION FROM CX_AGENT_TEMPLATE_VERSIONS "
+            "WHERE TEMPLATE_ID=:template", {"template": template_id},
+        ))
+        version = int((current or {}).get("max_version") or 0) + 1
+        tx.execute(
+            "INSERT INTO CX_AGENT_TEMPLATE_VERSIONS(TEMPLATE_VERSION_ID,TEMPLATE_ID,VERSION_NO,DISPLAY_NAME,"
+            "CATEGORY,RISK_LEVEL,CONTENT_JSON,CONTENT_DIGEST,STATUS,CHANGE_REASON,CREATED_BY) VALUES "
+            "(:version_id,:template,:version,:display,:category,:risk,:content,:digest,'DRAFT',:reason,:actor)",
+            {"version_id": version_id, "template": template_id, "version": version,
+             "display": display_name, "category": category.upper(), "risk": risk_level.upper(),
+             "content": _json(normalized), "digest": digest, "reason": reason[:2000], "actor": actor},
+        )
+        _audit(tx, actor, "AGENT_TEMPLATE_DRAFT_CREATED", "AGENT_TEMPLATE_VERSION", version_id, "ALLOW", reason)
+        return {"template_id": template_id, "template_version_id": version_id,
+                "template_key": template_key, "version_no": version, "status": "DRAFT",
+                "content_digest": digest}
+    return connection.execute_transaction_callback(work)
+
+
+def list_template_versions(actor: str, limit: int = 100, template_kind: str = "BUSINESS", *, published_only: bool = False) -> List[Dict[str, Any]]:
+    identity_api._require(actor, "agents.read")
+    suffix, params = _limit(limit)
+    if template_kind not in ("BUSINESS", "EXPERT"):
+        raise NativeAgentError("unsupported template kind")
+    params["kind"] = template_kind
+    can_manage = identity_api.effective_access(actor, "agents.manage").get("decision") == "ALLOW"
+    where = " WHERE t.TEMPLATE_KIND=:kind"
+    if published_only or not can_manage:
+        where += " AND v.STATUS='PUBLISHED' AND t.STATUS='PUBLISHED'"
+    rows = connection.execute_query(
+        "SELECT v.TEMPLATE_VERSION_ID,v.TEMPLATE_ID,t.TEMPLATE_KEY,v.VERSION_NO,v.DISPLAY_NAME,"
+        "v.CATEGORY,v.RISK_LEVEL,v.CONTENT_JSON,v.CONTENT_DIGEST,v.STATUS,v.CHANGE_REASON,"
+        "v.CREATED_BY,v.CREATED_AT,v.PUBLISHED_BY,v.PUBLISHED_AT,t.TEMPLATE_KIND,t.STATUS AS TEMPLATE_STATUS "
+        "FROM CX_AGENT_TEMPLATE_VERSIONS v JOIN CX_AGENT_TEMPLATES t ON t.TEMPLATE_ID=v.TEMPLATE_ID" +
+        where + " ORDER BY t.TEMPLATE_KEY,v.VERSION_NO DESC" + suffix, params,
+    )
+    return _rows(rows)
+
+
+def publish_template_version(actor: str, version_id: str, reason: str) -> Dict[str, Any]:
+    identity_api._require(actor, "agents.manage")
+    reason = _text(reason, 2000)
+    if len(reason) < 3:
+        raise NativeAgentError("a publication or rollback reason is required")
+    def work(tx: Any) -> Dict[str, Any]:
+        # Lock the parent first, as retirement does. Recheck the chosen revision
+        # after waiting for any concurrent release of the same template.
+        ref = _row(tx.query_one(
+            "SELECT TEMPLATE_ID FROM CX_AGENT_TEMPLATE_VERSIONS WHERE TEMPLATE_VERSION_ID=:id",
+            {"id": version_id},
+        ))
+        if not ref:
+            raise NativeAgentError("template version is not publishable")
+        template = _row(tx.query_one(
+            "SELECT * FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_ID=:id FOR UPDATE",
+            {"id": ref["template_id"]},
+        ))
+        if not template or str(template.get("template_kind") or "").upper() not in ("BUSINESS", "EXPERT"):
+            raise PermissionError("protected platform template cannot be published through this workflow")
+        if template.get("status") not in {"DRAFT", "PUBLISHED"}:
+            raise NativeAgentError("inactive template cannot be published or rolled back")
+        version = _row(tx.query_one(
+            "SELECT * FROM CX_AGENT_TEMPLATE_VERSIONS WHERE TEMPLATE_VERSION_ID=:id AND TEMPLATE_ID=:parent FOR UPDATE",
+            {"id": version_id, "parent": ref["template_id"]},
+        ))
+        if not version or version.get("status") not in {"DRAFT", "SUPERSEDED"}:
+            raise NativeAgentError("template version is not publishable")
+        tx.execute(
+            "UPDATE CX_AGENT_TEMPLATE_VERSIONS SET STATUS='SUPERSEDED' WHERE TEMPLATE_ID=:template "
+            "AND STATUS='PUBLISHED' AND TEMPLATE_VERSION_ID<>:version",
+            {"template": version["template_id"], "version": version_id},
+        )
+        tx.execute(
+            "UPDATE CX_AGENT_TEMPLATE_VERSIONS SET STATUS='PUBLISHED',PUBLISHED_BY=:actor,"
+            "PUBLISHED_AT=CURRENT_TIMESTAMP,CHANGE_REASON=:reason WHERE TEMPLATE_VERSION_ID=:id",
+            {"actor": actor, "reason": reason[:2000], "id": version_id},
+        )
+        tx.execute(
+            "UPDATE CX_AGENT_TEMPLATES SET DISPLAY_NAME=:display,CONTENT_JSON=:content,CONTENT_DIGEST=:digest,"
+            "LOCKED_FIELDS_JSON=:locked,STATUS='PUBLISHED',UPDATED_AT=CURRENT_TIMESTAMP WHERE TEMPLATE_ID=:id",
+            {"display": version["display_name"], "content": version["content_json"],
+             "digest": version["content_digest"],
+             "locked": _json(_parse(version.get("content_json"), {}).get("locked_fields", [])),
+             "id": version["template_id"]},
+        )
+        _audit(tx, actor, "AGENT_TEMPLATE_VERSION_PUBLISHED", "AGENT_TEMPLATE_VERSION", version_id, "ALLOW", reason)
+        return {"template_version_id": version_id, "template_id": version["template_id"],
+                "version_no": int(version["version_no"]), "status": "PUBLISHED",
+                "rollback": str(version.get("status") or "").upper() == "SUPERSEDED"}
+    return connection.execute_transaction_callback(work)
+
+
+def retire_template(actor: str, template_id: str, reason: str) -> Dict[str, Any]:
+    identity_api._require(actor, "agents.manage")
+    reason = _text(reason, 2000)
+    if len(reason) < 3:
+        raise NativeAgentError("a retirement reason is required")
+    def work(tx: Any) -> Dict[str, Any]:
+        template = _row(tx.query_one("SELECT * FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_ID=:id FOR UPDATE",
+                                     {"id": _text(template_id, 128)}))
+        if not template or str(template.get("template_kind") or "").upper() not in ("BUSINESS", "EXPERT"):
+            raise PermissionError("protected platform template cannot be retired through this workflow")
+        # Retirement blocks new requests through the parent template status.
+        # Keep already published snapshots usable by Agents pinned to them.
+        tx.execute("UPDATE CX_AGENT_TEMPLATE_VERSIONS SET STATUS='RETIRED' WHERE TEMPLATE_ID=:id AND STATUS='DRAFT'", {"id": template_id})
+        tx.execute("UPDATE CX_AGENT_TEMPLATE_VERSIONS SET STATUS='SUPERSEDED' WHERE TEMPLATE_ID=:id AND STATUS='PUBLISHED'", {"id": template_id})
+        tx.execute("UPDATE CX_AGENT_TEMPLATES SET STATUS='RETIRED',UPDATED_AT=CURRENT_TIMESTAMP WHERE TEMPLATE_ID=:id", {"id": template_id})
+        _audit(tx, actor, "AGENT_TEMPLATE_RETIRED", "AGENT_TEMPLATE", template_id, "ALLOW", reason)
+        return {"template_id": template_id, "status": "RETIRED"}
+    return connection.execute_transaction_callback(work)
 
 
 def _ensure_target(tx: Any, target_key: str = "local-managed") -> str:
@@ -478,17 +820,20 @@ def _ensure_native_agent(tx: Any, agent_id: str, kind: str, template_key: str,
     if existing:
         return False
     template = _row(tx.query_one(
-        "SELECT TEMPLATE_ID FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_KEY=:key AND STATUS='PUBLISHED'",
+        "SELECT t.TEMPLATE_ID,v.TEMPLATE_VERSION_ID FROM CX_AGENT_TEMPLATES t "
+        "JOIN CX_AGENT_TEMPLATE_VERSIONS v ON v.TEMPLATE_ID=t.TEMPLATE_ID AND v.STATUS='PUBLISHED' "
+        "WHERE t.TEMPLATE_KIND<>'EXPERT' AND t.TEMPLATE_KEY=:key AND t.STATUS='PUBLISHED' ORDER BY v.VERSION_NO DESC",
         {"key": template_key},
     ))
     if not template:
         raise NativeAgentError("native Agent template is unavailable")
     tx.execute(
-        "INSERT INTO CX_NATIVE_AGENTS(AGENT_ID,SOURCE,AGENT_KIND,TEMPLATE_ID,OWNER_PRINCIPAL_ID,STATUS,"
+        "INSERT INTO CX_NATIVE_AGENTS(AGENT_ID,SOURCE,AGENT_KIND,TEMPLATE_ID,TEMPLATE_VERSION_ID,OWNER_PRINCIPAL_ID,STATUS,"
         "ACTIVATION_STATE,DEPLOYMENT_TARGET_ID,SECURITY_DOMAIN_ID,IS_PROTECTED,CREATED_BY) VALUES "
-        "(:agent,:source,:kind,:template,:owner,'INITIALIZED','ACTIVATION_PENDING',:target,'DEFAULT','Y','SYSTEM_BOOTSTRAP')",
+        "(:agent,:source,:kind,:template,:template_version,:owner,'INITIALIZED','ACTIVATION_PENDING',:target,'DEFAULT','Y','SYSTEM_BOOTSTRAP')",
         {"agent": agent_id, "source": "PLATFORM_BUILTIN", "kind": kind,
-         "template": template["template_id"], "owner": owner_id or None,
+         "template": template["template_id"], "template_version": template["template_version_id"],
+         "owner": owner_id or None,
          "target": target_id},
     )
     _audit(tx, "SYSTEM_BOOTSTRAP", "NATIVE_AGENT_BOOTSTRAP", "AGENT",
@@ -509,6 +854,17 @@ def bootstrap_native_agents() -> Dict[str, Any]:
             _ensure_principal(tx, PLATFORM_ADMIN_AGENT_ID)
             if _enterprise():
                 _ensure_principal(tx, COMPLIANCE_ADMIN_AGENT_ID)
+            # A later release may add versioned business templates without
+            # replaying the original bootstrap or changing existing rows.
+            for key, display, kind, content in BUILTIN_TEMPLATES:
+                if kind != "COMPLIANCE_ADMIN" or _enterprise():
+                    _ensure_template(tx, key, display, kind, content)
+                    template = _row(tx.query_one(
+                        "SELECT TEMPLATE_ID,TEMPLATE_KEY,DISPLAY_NAME,CONTENT_JSON,CONTENT_DIGEST,STATUS "
+                        "FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_KEY=:key", {"key": key},
+                    ))
+                    if template and str(template.get("status") or "").upper() == "PUBLISHED":
+                        _seed_template_version(tx, template)
             # Later releases may add immutable built-in knowledge without
             # rerunning the original bootstrap or changing published seeds.
             for key, kind, content in BUILTIN_MANIFESTS:
@@ -529,6 +885,12 @@ def bootstrap_native_agents() -> Dict[str, Any]:
         for key, display, kind, content in BUILTIN_TEMPLATES:
             if kind != "COMPLIANCE_ADMIN" or _enterprise():
                 _ensure_template(tx, key, display, kind, content)
+                template = _row(tx.query_one(
+                    "SELECT TEMPLATE_ID,TEMPLATE_KEY,DISPLAY_NAME,CONTENT_JSON,CONTENT_DIGEST,STATUS "
+                    "FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_KEY=:key", {"key": key},
+                ))
+                if template and str(template.get("status") or "").upper() == "PUBLISHED":
+                    _seed_template_version(tx, template)
         for key, kind, content in BUILTIN_MANIFESTS:
             if kind != "TOOL" or _enterprise() or key == "restricted-agent-skills":
                 _ensure_manifest(tx, key, kind, content)
@@ -685,9 +1047,13 @@ def list_native_agents_cursor(actor: str, *, page_size: int = 20, cursor: str = 
 def list_templates(actor: str, limit: int = 100) -> List[Dict[str, Any]]:
     suffix, params = _limit(limit)
     return _rows(connection.execute_query(
-        "SELECT TEMPLATE_ID,TEMPLATE_KEY,DISPLAY_NAME,TEMPLATE_KIND,CONTENT_JSON,CONTENT_DIGEST,"
-        "LOCKED_FIELDS_JSON,STATUS,MANAGED,CREATED_AT,UPDATED_AT FROM CX_AGENT_TEMPLATES "
-        "WHERE STATUS='PUBLISHED' ORDER BY DISPLAY_NAME" + suffix, params,
+        "SELECT t.TEMPLATE_ID,t.TEMPLATE_KEY,v.DISPLAY_NAME,t.TEMPLATE_KIND,v.CONTENT_JSON,v.CONTENT_DIGEST,"
+        "t.LOCKED_FIELDS_JSON,t.STATUS,t.MANAGED,t.CREATED_AT,t.UPDATED_AT,v.TEMPLATE_VERSION_ID,"
+        "v.VERSION_NO,v.CATEGORY,v.RISK_LEVEL FROM CX_AGENT_TEMPLATES t JOIN CX_AGENT_TEMPLATE_VERSIONS v "
+        "ON v.TEMPLATE_ID=t.TEMPLATE_ID AND v.STATUS='PUBLISHED' "
+        "WHERE t.TEMPLATE_KIND<>'EXPERT' AND t.STATUS='PUBLISHED' AND v.VERSION_NO=(SELECT MAX(v2.VERSION_NO) "
+        "FROM CX_AGENT_TEMPLATE_VERSIONS v2 WHERE v2.TEMPLATE_ID=t.TEMPLATE_ID AND v2.STATUS='PUBLISHED') "
+        "ORDER BY v.DISPLAY_NAME" + suffix, params,
     ))
 
 
@@ -1118,7 +1484,7 @@ def set_external_registration_policy(actor: str, state: str, reason: str,
 def create_request(actor: str, *, agent_name: str, owner_principal_id: str,
                    template_key: str, provider_profile_id: str, target_id: str,
                    isolation_level: str, classification: str, purpose: str,
-                   reason: str) -> Dict[str, Any]:
+                   reason: str, template_version_id: str = "") -> Dict[str, Any]:
     if not all((_text(agent_name, 256), _text(owner_principal_id, 128), _text(template_key, 128),
                 _text(purpose, 2000), _text(reason, 2000))):
         raise NativeAgentError("Agent name, owner, template, purpose, and reason are required")
@@ -1149,9 +1515,17 @@ def create_request(actor: str, *, agent_name: str, owner_principal_id: str,
         ))
         if not owner or str(owner.get("status") or "").upper() != "ACTIVE" or str(owner.get("principal_type") or "").upper() != "HUMAN":
             raise NativeAgentError("Agent owner must be an active human Principal")
+        version_clause = ("AND v.TEMPLATE_VERSION_ID=:version" if template_version_id else
+            "AND v.VERSION_NO=(SELECT MAX(v2.VERSION_NO) FROM CX_AGENT_TEMPLATE_VERSIONS v2 "
+            "WHERE v2.TEMPLATE_ID=t.TEMPLATE_ID AND v2.STATUS='PUBLISHED')")
+        template_params = {"key": template_key}
+        if template_version_id:
+            template_params["version"] = _text(template_version_id, 256)
         template = _row(tx.query_one(
-            "SELECT TEMPLATE_ID,CONTENT_JSON FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_KEY=:key AND STATUS='PUBLISHED'",
-            {"key": template_key},
+            "SELECT t.TEMPLATE_ID,v.TEMPLATE_VERSION_ID,v.CONTENT_JSON FROM CX_AGENT_TEMPLATES t "
+            "JOIN CX_AGENT_TEMPLATE_VERSIONS v ON v.TEMPLATE_ID=t.TEMPLATE_ID AND v.STATUS='PUBLISHED' "
+            "WHERE t.TEMPLATE_KIND='BUSINESS' AND t.TEMPLATE_KEY=:key AND t.STATUS='PUBLISHED' " + version_clause,
+            template_params,
         ))
         if not template:
             raise NativeAgentError("Agent template is unavailable")
@@ -1167,10 +1541,11 @@ def create_request(actor: str, *, agent_name: str, owner_principal_id: str,
             raise NativeAgentError("requested isolation is weaker than the template requirement")
         tx.execute(
             "INSERT INTO CX_NATIVE_PROVISION_REQUESTS(REQUEST_ID,AGENT_NAME,APPLICANT_PRINCIPAL_ID,OWNER_PRINCIPAL_ID,"
-            "TEMPLATE_KEY,LLM_PROFILE_ID,DEPLOYMENT_TARGET_ID,ISOLATION_LEVEL,CLASSIFICATION,PURPOSE,REASON,STATUS) VALUES "
-            "(:id,:name,:applicant,:owner,:template,:profile,:target,:isolation,:classification,:purpose,:reason,'APPROVAL_PENDING')",
+            "TEMPLATE_KEY,TEMPLATE_VERSION_ID,LLM_PROFILE_ID,DEPLOYMENT_TARGET_ID,ISOLATION_LEVEL,CLASSIFICATION,PURPOSE,REASON,STATUS) VALUES "
+            "(:id,:name,:applicant,:owner,:template,:template_version,:profile,:target,:isolation,:classification,:purpose,:reason,'APPROVAL_PENDING')",
             {"id": request_id, "name": agent_name[:256], "applicant": actor, "owner": owner_principal_id[:128],
-             "template": template_key[:128], "profile": provider_profile_id[:128] or None,
+             "template": template_key[:128], "template_version": template["template_version_id"],
+             "profile": provider_profile_id[:128] or None,
              "target": target_id[:128] or None, "isolation": isolation_level, "classification": classification[:32],
              "purpose": purpose[:2000], "reason": reason[:2000]},
         )
@@ -1191,7 +1566,7 @@ def list_requests(actor: str, limit: int = 100) -> List[Dict[str, Any]]:
         where = " WHERE APPLICANT_PRINCIPAL_ID=:actor OR OWNER_PRINCIPAL_ID=:actor OR DECIDED_BY=:actor"
         params["actor"] = actor
     return _rows(connection.execute_query(
-        "SELECT REQUEST_ID,AGENT_NAME,APPLICANT_PRINCIPAL_ID,OWNER_PRINCIPAL_ID,TEMPLATE_KEY,LLM_PROFILE_ID,"
+        "SELECT REQUEST_ID,AGENT_NAME,APPLICANT_PRINCIPAL_ID,OWNER_PRINCIPAL_ID,TEMPLATE_KEY,TEMPLATE_VERSION_ID,LLM_PROFILE_ID,"
         "DEPLOYMENT_TARGET_ID,ISOLATION_LEVEL,CLASSIFICATION,PURPOSE,REASON,STATUS,DECIDED_BY,DECISION_REASON,"
         "CREATED_AT,UPDATED_AT FROM CX_NATIVE_PROVISION_REQUESTS" + where + " ORDER BY CREATED_AT DESC" + suffix, params,
     ))
@@ -1224,17 +1599,21 @@ def decide_request(actor: str, request_id: str, decision: str, reason: str) -> D
             created_agent_id = _id("PA")
             target_id = str(request.get("deployment_target_id") or "DT_LOCAL_MANAGED")
             template = _row(tx.query_one(
-                "SELECT TEMPLATE_ID FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_KEY=:key AND STATUS='PUBLISHED'",
-                {"key": request.get("template_key")},
+                "SELECT t.TEMPLATE_ID,v.TEMPLATE_VERSION_ID FROM CX_AGENT_TEMPLATES t "
+                "JOIN CX_AGENT_TEMPLATE_VERSIONS v ON v.TEMPLATE_ID=t.TEMPLATE_ID "
+                "WHERE t.TEMPLATE_KIND='BUSINESS' AND t.TEMPLATE_KEY=:key AND t.STATUS='PUBLISHED' "
+                "AND v.TEMPLATE_VERSION_ID=:version AND v.STATUS IN ('PUBLISHED','SUPERSEDED')",
+                {"key": request.get("template_key"), "version": request.get("template_version_id")},
             ))
             if not template:
                 raise NativeAgentError("Agent template is unavailable")
             _ensure_principal(tx, created_agent_id, str(request.get("agent_name") or ""))
             tx.execute(
-                "INSERT INTO CX_NATIVE_AGENTS(AGENT_ID,SOURCE,AGENT_KIND,TEMPLATE_ID,OWNER_PRINCIPAL_ID,STATUS,"
+                "INSERT INTO CX_NATIVE_AGENTS(AGENT_ID,SOURCE,AGENT_KIND,TEMPLATE_ID,TEMPLATE_VERSION_ID,OWNER_PRINCIPAL_ID,STATUS,"
                 "ACTIVATION_STATE,LLM_PROFILE_ID,DEPLOYMENT_TARGET_ID,SECURITY_DOMAIN_ID,IS_PROTECTED,CREATED_BY) VALUES "
-                "(:agent,'PLATFORM_CREATED',:kind,:template,:owner,'INITIALIZED','ACTIVATION_PENDING',:profile,:target,'DEFAULT','N',:actor)",
+                "(:agent,'PLATFORM_CREATED',:kind,:template,:template_version,:owner,'INITIALIZED','ACTIVATION_PENDING',:profile,:target,'DEFAULT','N',:actor)",
                 {"agent": created_agent_id, "kind": "BUSINESS", "template": template["template_id"],
+                 "template_version": template["template_version_id"],
                  "owner": request.get("owner_principal_id"), "profile": request.get("llm_profile_id"),
                  "target": target_id, "actor": actor},
             )

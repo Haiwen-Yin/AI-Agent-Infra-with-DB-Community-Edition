@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Community Edition - Task Plan API
+"""AI Agent Infra v5.1.0 - Community Edition - Task Plan API
 
 Task plan creation, step management, breakpoint recovery,
 tool call auditing, and dependency tracking.
@@ -450,7 +450,8 @@ def list_plans(agent_id: Optional[str] = None, status: Optional[str] = None,
 
 
 def list_plans_cursor(principal_id: str, *, page_size: int = 20, cursor: str = "",
-                      agent_id: Optional[str] = None, status: Optional[str] = None) -> Dict[str, Any]:
+                      agent_id: Optional[str] = None, status: Optional[str] = None,
+                      resource_scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return a stable, principal-bound Task Plan page.
 
     This deliberately orders by the immutable plan identifier.  A timestamp
@@ -460,7 +461,12 @@ def list_plans_cursor(principal_id: str, *, page_size: int = 20, cursor: str = "
     prevents a caller from changing filters or continuing another principal's
     inventory.
     """
-    filters = {"agent_id": str(agent_id or ""), "status": str(status or "").upper()}
+    filters = {
+        "agent_id": str(agent_id or ""),
+        "status": str(status or "").upper(),
+    }
+    if resource_scope:
+        filters["resource_scope"] = resource_scope
     context = cursor_pagination.resolve(principal_id, "tasks", filters, "plan_id:asc", page_size, cursor)
     context.update({"principal_id": principal_id, "resource_key": "tasks", "sort_key": "plan_id:asc"})
     conditions: List[str] = []
@@ -471,7 +477,20 @@ def list_plans_cursor(principal_id: str, *, page_size: int = 20, cursor: str = "
     if status:
         conditions.append("STATUS = :status")
         params["status"] = str(status).upper()
-    if identity_api.effective_access(principal_id, "agents.read.all").get("decision") != "ALLOW":
+    if resource_scope:
+        # Wallboard drill-downs must remain inside the exact population used
+        # to calculate the selected aggregate. The monitor scope helper also
+        # fails closed when identity visibility cannot be resolved.
+        from . import monitor_api
+        scope_clause, scope_params = monitor_api._overview_agent_scope(
+            principal_id, alias="a", resource_scope=resource_scope,
+        )
+        conditions.append(
+            "EXISTS (SELECT 1 FROM AGENT_REGISTRY a WHERE a.AGENT_ID=TASK_PLANS.AGENT_ID AND "
+            + (scope_clause or "1=0") + ")"
+        )
+        params.update(scope_params)
+    elif identity_api.effective_access(principal_id, "agents.read.all").get("decision") != "ALLOW":
         conditions.append(
             "EXISTS (SELECT 1 FROM CX_PRINCIPALS p WHERE p.PRINCIPAL_ID=TASK_PLANS.AGENT_ID "
             "AND p.PRINCIPAL_TYPE='AGENT' AND " + identity_api._agent_visibility_clause(principal_id) + ")"

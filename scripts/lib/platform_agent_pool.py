@@ -1474,5 +1474,5 @@ def retire_endpoint(actor: str, endpoint_id: str, reason: str) -> Dict[str, Any]
 
 def list_enhancements(actor: str) -> Dict[str, Any]:
     _require_admin(actor)
-    templates = _rows(connection.execute_query("SELECT TEMPLATE_ID,TEMPLATE_KEY,DISPLAY_NAME,TEMPLATE_KIND,STATUS,MANAGED FROM CX_AGENT_TEMPLATES ORDER BY TEMPLATE_KEY"))
+    templates = _rows(connection.execute_query("SELECT TEMPLATE_ID,TEMPLATE_KEY,DISPLAY_NAME,TEMPLATE_KIND,STATUS,MANAGED FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_KIND<>'EXPERT' ORDER BY TEMPLATE_KEY"))
     return {"items": templates, "count": len(templates)}

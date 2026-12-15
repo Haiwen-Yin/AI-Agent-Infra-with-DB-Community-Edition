@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Community Edition - Skill Tests"""
+"""AI Agent Infra v5.1.0 - Community Edition - Skill Tests"""
 
 import sys
 import os

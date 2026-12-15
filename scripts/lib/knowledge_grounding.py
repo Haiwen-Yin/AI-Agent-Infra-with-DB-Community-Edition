@@ -88,6 +88,36 @@ def citation(actor: str, agent: str, entity_id: str, expected_digest: str = "", 
             **({'source_context':item['source_context']} if item.get('source_context') else {})}
 
 
+def search_cards(result, query=""):
+    """Annotate only the authorized snapshot. Absence of a conflict is inconclusive."""
+    conflicts = set()
+    for edge in result.get("relationships") or []:
+        if edge.get("edge_type") == "CONTRADICTS":
+            conflicts.update((edge["source_entity_id"], edge["target_entity_id"]))
+    unsupported = set()
+    if query and result["items"]:
+        from . import answer_evidence
+        assessed = answer_evidence.assess(query, result["items"], relationships=result.get("relationships") or [])
+        decision = assessed["evidence_decision"]
+        for claim in decision.get("contradictions", []):
+            conflicts.update(claim.get("source_ids", []))
+        supported = {item["entity_id"] for item in assessed["items"]}
+        unsupported = {item["entity_id"] for item in result["items"] if item["entity_id"] not in supported
+                       or assessed.get("missing_parts")}
+    cards = []
+    for item in result["items"]:
+        card = {key: value for key, value in item.items() if key != "content"}
+        card["conflict_observed"] = item["entity_id"] in conflicts
+        card["incomplete_evidence"] = bool(
+            not item.get("digest") or not item.get("updated_at")
+            or item["entity_id"] in unsupported
+            or not str(item.get("content") or "").strip()
+            or (result.get("retrieval") or {}).get("degradations")
+        )
+        cards.append(card)
+    return {**result, "items": cards}
+
+
 def validate_citation(actor,agent,item,*,transaction=None):
     """Reauthorize a source and its exact relation lineage without recursion."""
     options={'transaction':transaction} if transaction is not None else {}

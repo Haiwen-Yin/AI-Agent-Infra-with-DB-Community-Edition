@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Skill Resource Storage Abstraction Layer"""
+"""AI Agent Infra v5.1.0 - Skill Resource Storage Abstraction Layer"""
 
 import hashlib
 import mimetypes

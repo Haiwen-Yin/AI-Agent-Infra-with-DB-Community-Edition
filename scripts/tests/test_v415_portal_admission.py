@@ -37,7 +37,7 @@ def test_portal_admission_locks_identity_before_counting(monkeypatch, status, ac
         assert calls == ['identity', 'count', 'insert']
 
 
-@pytest.mark.parametrize('failure', ['no_agent', 'agent_exception', 'page_conflict', 'page_unavailable'])
+@pytest.mark.parametrize('failure', ['page_conflict', 'page_unavailable'])
 def test_failed_login_releases_connection_and_session(failure):
     # Execute the actual handler with transport and database boundaries replaced.
     # Importing the legacy server would start unrelated runtime initialization.
@@ -75,6 +75,55 @@ def test_failed_login_releases_connection_and_session(failure):
     assert not sessions
     assert handler._send_json.call_args.args[0]['success'] is False
     assert handler._send_json.call_args.args[1] == (409 if failure == 'page_conflict' else 503)
+
+
+@pytest.mark.parametrize(('failure', 'expected_state'), [
+    ('no_agent', 'NO_ELIGIBLE_AGENT'), ('agent_exception', 'ASSIGNMENT_ERROR'),
+])
+def test_portal_login_without_agent_keeps_limited_session(failure, expected_state):
+    path = Path(__file__).resolve().parents[1] / 'visualization/server.py'
+    method = next(node for node in ast.walk(ast.parse(path.read_text()))
+                  if isinstance(node, ast.FunctionDef) and node.name == '_handle_portal_login')
+    identity = SimpleNamespace(
+        IdentityError=identity_api.IdentityError,
+        authenticate_local=Mock(return_value={'principal_id': 'human', 'username': 'admin', 'user_id': 'u'}),
+        entry_allowed=Mock(return_value=True),
+        acquire_portal_connection=Mock(return_value={'connection_id': 'connection'}),
+        acquire_portal_page_lease=Mock(return_value={'lease_id': 'page'}),
+        release_portal_connection=Mock(), revoke_session=Mock(),
+    )
+    agents = Mock(return_value=None)
+    if failure == 'agent_exception':
+        agents.side_effect = RuntimeError('unavailable')
+    sessions = {'session': {}}
+    response = SimpleNamespace(status=None, headers=[], body=b'')
+    namespace = dict(json=json, identity_api=identity, sessions=sessions,
+        logger=logging.getLogger(__name__),
+        security_lifecycle=SimpleNamespace(is_login_locked=lambda _: False, mfa_required=lambda _: False,
+            record_login_success=lambda _: None),
+        governed_contracts=SimpleNamespace(mfa_admission_decision=lambda **_: SimpleNamespace(allowed=True)),
+        _create_session=lambda *args, **kwargs: 'session', _portal_node_id=lambda: 'node',
+        _session_timeout=lambda *args: 300, _session_cookie=lambda _: 'portal_session=test',
+        _get_or_assign_portal_agent=agents)
+    exec(compile(ast.Module(body=[method], type_ignores=[]), str(path), 'exec'), namespace)
+    handler = SimpleNamespace(
+        _read_body=lambda: json.dumps({'username': 'admin', 'password': 'test'}), headers={},
+        send_response=lambda status: setattr(response, 'status', status),
+        send_header=lambda key, value: response.headers.append((key, value)),
+        end_headers=lambda: None,
+        wfile=SimpleNamespace(write=lambda body: setattr(response, 'body', body)),
+        _send_json=Mock(),
+    )
+    namespace['_handle_portal_login'](handler)
+    identity.release_portal_connection.assert_not_called()
+    identity.revoke_session.assert_not_called()
+    assert response.status == 200
+    body = json.loads(response.body)
+    assert body['success'] is True
+    assert body['has_agent'] is False
+    assert body['agent_assignment_state'] == expected_state
+    assert sessions['session']['portal_agent_unavailable'] is True
+    assert sessions['session']['portal_agent_assignment_state'] == expected_state
 
 
 @pytest.mark.parametrize('connection_expired', [True, False])

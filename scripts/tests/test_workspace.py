@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Workspace API Tests"""
+"""AI Agent Infra v5.1.0 - Workspace API Tests"""
 
 import sys
 import os

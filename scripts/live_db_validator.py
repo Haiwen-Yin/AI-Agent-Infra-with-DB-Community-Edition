@@ -317,6 +317,44 @@ def validate_v504_static_contract(database: str, scripts: Sequence[Path], editio
     return dict(database=database, v503=base, v504_incident_sources=dict(passed=valid), passed=base['passed'] and valid)
 
 
+V510_TEMPLATE_VERSION_SCRIPTS = {
+    'pg': '130_v5_1_0_agent_template_versions.sql',
+    'oracle': '128_v5_1_0_agent_template_versions.sql',
+    'yashandb': '128_v5_1_0_agent_template_versions.sql',
+}
+
+
+def validate_v510_static_contract(database: str, scripts: Sequence[Path], edition: str = 'enterprise') -> dict[str, Any]:
+    """Validate the selected v5.1.0 predecessor chain and exact template-version schema contract."""
+    base = validate_v504_static_contract(database, scripts, edition)
+    name = V510_TEMPLATE_VERSION_SCRIPTS.get(database)
+    matches = [path for path in scripts if path.name == name]
+    required = {
+        'template_version_id', 'template_id', 'version_no', 'display_name', 'category',
+        'risk_level', 'content_json', 'content_digest', 'status', 'change_reason',
+        'created_by', 'created_at', 'published_by', 'published_at',
+    }
+    valid = False
+    if name and len(matches) == 1:
+        try:
+            path = matches[0]
+            facts = json.loads(path.with_suffix('.schema.json').read_text(encoding='utf-8'))
+            table_name = 'cx_agent_template_versions'
+            tables = {str(key).lower(): value for key, value in facts.get('tables', {}).items()}
+            columns = {str(column).lower() for column in tables.get(table_name, [])}
+            sql = path.read_text(encoding='utf-8').lower()
+            valid = (facts.get('version') == '5.1.0' and facts.get('database') == database
+                     and facts.get('migration') == name and required <= columns
+                     and table_name in sql and 'template_version_id' in sql
+                     and 'cx_native_agents' in sql and 'cx_native_provision_requests' in sql
+                     and 'content_digest' in sql and 'created_by' in sql)
+        except (OSError, ValueError, TypeError):
+            valid = False
+    return dict(database=database, predecessor=base,
+                agent_template_versions=dict(migration=name, passed=valid),
+                passed=base['passed'] and valid)
+
+
 def v502_runtime_migration_scripts(database: str) -> tuple[str, ...]:
     if database not in {"pg", "postgresql", "oracle", "yashandb"}:
         raise ValueError("Unknown v5.0.2 database backend")

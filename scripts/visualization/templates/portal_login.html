@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.0.8">
+<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.0">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chuanxu v5.0.8 - Portal Login</title>
+<title>Chuanxu v5.1.0 - Portal Login</title>
 <link rel="stylesheet" href="/static/pages/portal_login.css">
 <script src="/static/chuanxu-prepaint.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
-<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.0.8", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
+<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.0", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
 </head>
 <body class="cx-ui">
 <div class="portal-card">
@@ -49,7 +49,7 @@
         <input type="text" class="form-input" id="loginMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="32">
       </div>
       <button type="submit" class="submit-btn" id="loginBtn">
-        <span data-zh>登录并连接 Agent</span><span data-en>Login & Connect to Agent</span>
+        <span data-zh>登录 Portal</span><span data-en>Sign in to Portal</span>
       </button>
     </form>
     <div class="error-msg" id="loginError"></div>
@@ -81,7 +81,7 @@
     <div class="error-msg" id="mfaError"></div>
   </div>
 
-  <div class="version-badge">v5.0.8</div>
+  <div class="version-badge">v5.1.0</div>
   <!-- cx-selected-database -->
 </div>
 
@@ -149,8 +149,8 @@ function portalLoginError(error){
   if(error==='Portal connection service unavailable'){
     return zh?'Portal 连接服务不可用，请稍后重试':'Portal connection service is unavailable; try again later';
   }
-  if(error==='No agent available, please try again later'){
-    return zh?'暂无可用 Agent，请稍后再试':'No agent available, please try again later';
+  if(error==='Chat unavailable, please try again later'){
+    return zh?'对话服务暂不可用，请稍后再试':'No agent available, please try again later';
   }
   return error||(zh?'登录失败':'Login failed');
 }
@@ -205,7 +205,7 @@ function confirmPortalMfa(event){
       window.location.href='/portal/chat';
       return;
     }
-    document.getElementById('mfaError').textContent=document.documentElement.getAttribute('data-lang')==='zh'?'MFA 已完成，但暂无可用 Agent':'MFA completed, but no Agent is available';
+    document.getElementById('mfaError').textContent=document.documentElement.getAttribute('data-lang')==='zh'?'MFA 已完成，但对话服务暂不可用':'MFA completed, but chat is unavailable';
   })
   .catch(function(error){
     btn.disabled=false;
@@ -231,10 +231,13 @@ function handleLogin(e){
     }else if(d.success){
       saveCsrf(d);
       if(d.has_agent){
-        window.location.href='/portal/chat';
+        localStorage.removeItem('cxPortalAgentUnavailable');
+        localStorage.removeItem('cxPortalAgentAssignmentState');
       }else{
-        document.getElementById('loginError').textContent=document.documentElement.getAttribute('data-lang')==='zh'?'暂无可用 Agent，请稍后再试':'No agent available, please try again later';
+        localStorage.setItem('cxPortalAgentUnavailable','1');
+        localStorage.setItem('cxPortalAgentAssignmentState',d.agent_assignment_state||'NO_ELIGIBLE_AGENT');
       }
+      window.location.href='/portal/chat';
     }else{
       document.getElementById('loginError').textContent=portalLoginError(d.error);
     }

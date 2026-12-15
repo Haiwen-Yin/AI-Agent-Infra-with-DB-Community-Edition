@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Community Edition - Agent API
+"""AI Agent Infra v5.1.0 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, pool management, and Admin/Agent separation support.

@@ -1,4 +1,4 @@
-# Migration guide v5.0.8
+# Migration guide v5.1.0
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -8,7 +8,9 @@
 
 Migration 126 preserves the UTC instant of new delegation deadlines across repeated local hours. Existing deadlines retain their recorded local time. Migration 127 reconnects legacy checkpoints to their active branch when their session, workspace and Agent establish ownership.
 
-PostgreSQL migration 129 in v5.0.8 removes direct runtime grants on seven platform-managed tables. Upgrades preserve business records and history. New installations include system settings and built-in templates. Examples are optional. Oracle and YashanDB retain migration 127. Run the application upgrade and verification on both.
+Upgrading from v5.0.8 to v5.1.0 applies migration 130 on PostgreSQL and migration 128 on Oracle and YashanDB. The migration snapshots existing templates and binds matching Agents and requests to their initial versions. Back up data and configuration before upgrading. Run verify and check historical bindings before restarting services.
+
+PostgreSQL migration 129 in v5.0.8 removes direct runtime grants on seven platform-managed tables. Upgrades preserve business records and history. New installations include system settings and built-in templates. Examples are optional.
 
 ### Review existing PostgreSQL data separately
 
@@ -29,12 +31,12 @@ ROLLBACK;
 In v5.0.7, PostgreSQL migration 128 restores read-only access to the authorized
 context view and keeps its grant table internal. Oracle and YashanDB end at 127.
 
-For v5.0.8, use the generated baseline and the explicit upgrade source
-v5.0.7. On PostgreSQL, Oracle and YashanDB, migration 122
+For v5.1.0, use the generated baseline and the explicit upgrade source
+v5.0.8. On PostgreSQL, Oracle and YashanDB, migration 122
 adds department leader visibility settings and 123 adds context merge and task
 provenance records. Oracle and PostgreSQL append migration 124 for individual context read grants. Migration 125 reconciles checkpoint-derived branch parents. Upgrade verifies predecessor objects and applied SQL
 digests before applying the missing migrations. Back up the database before
-running `upgrade --from-version 5.0.7` with the new package.
+running `upgrade --from-version 5.0.8` with the new package.
 Run `verify` independently after the upgrade.
 [Property graph guide](property-graph-lineage.md)
 
@@ -149,8 +151,8 @@ Use the installed package's Python environment and work from its root:
 
 ```bash
 bash scripts/install_platform.sh upgrade \
-  --database pg --edition community --version 5.0.8 \
-  --from-version 5.0.7 \
+  --database pg --edition community --version 5.1.0 \
+  --from-version 5.0.8 \
   --config /absolute/path/config.json \
   --confirm-database-backup
 ```
@@ -231,10 +233,10 @@ checksum, skip a failed fragment or assume an interrupted statement committed.
 
 ```bash
 bash scripts/install_platform.sh status \
-  --database pg --edition community --version 5.0.8 \
+  --database pg --edition community --version 5.1.0 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 bash scripts/install_platform.sh resume \
-  --database pg --edition community --version 5.0.8 \
+  --database pg --edition community --version 5.1.0 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 ```
 
@@ -248,7 +250,7 @@ verified, stop and use the database's documented recovery procedure.
 
 ```bash
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.0.8 \
+  --database pg --edition community --version 5.1.0 \
   --config /absolute/path/config.json
 ```
 

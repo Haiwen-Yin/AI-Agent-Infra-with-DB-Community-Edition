@@ -11,6 +11,7 @@ import ToolsCatalog from "./ToolsCatalog";
 import ModelEndpointCapacity from "./ModelEndpointCapacity";
 import PlatformLearning from "./PlatformLearning";
 import SourcePassageEvidence from "./SourcePassageEvidence";
+import TemplateGuidance from "./TemplateGuidance";
 import { createRoot } from "react-dom/client";
 import {
   Activity,
@@ -284,6 +285,7 @@ async function api<T = Row>(
         /* non-JSON error */
       }
       const localized: Record<string, [string, string]> = {
+        "Knowledge access is unavailable": ["知识访问权限不足或来源已不可用", "Knowledge access denied or source unavailable"],
         "member is outside the Channel security domain": ["该成员尚未获准进入频道所属安全域，请先在安全域管理中添加该成员。", "Grant membership in this Channel's Security Domain before adding the member."],
         "member principal is unavailable": ["所选成员不存在或已停用，请重新选择人员或 Agent。", "The selected member is missing or inactive; select a person or Agent again."],
         "Channel member management is not authorized": ["当前账号无权管理此频道的成员。", "This account cannot manage members of this Channel."],
@@ -1235,7 +1237,7 @@ function PageView({
       />
     );
   if (page === "wallboard")
-    return <ExecutiveWallboard lang={lang} text={text} onNotice={onNotice} />;
+    return <ExecutiveWallboard lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} />;
   if (page === "workspaces")
     return <WorkspacesAndContinuity lang={lang} me={me} capabilities={capabilities} text={text} onNotice={onNotice} />;
   if (page === "memory")
@@ -1975,7 +1977,7 @@ function ModelGovernancePanel({ lang, capabilities, text, onNotice }: {
   };
   const formRow = (form: HTMLFormElement) => Object.fromEntries(new FormData(form).entries());
   const submitGovernanceReason = async (event: React.FormEvent<HTMLFormElement>) => { event.preventDefault(); if (!governanceReason) return; const reason = String(new FormData(event.currentTarget).get("reason") || "").trim(); if (reason.length < 3) return; await submit(governanceReason.path, { ...(governanceReason.body || {}), reason }, governanceReason.message); setGovernanceReason(null); };
-  const widgetRegistry = (payload.widget_registry || ["agent_overview", "runtime", "usage_trend", "model_usage", "coverage", "budget_risk", "compliance", "approvals", "graph_runs", "provider_health"]) as string[];
+  const widgetRegistry = (payload.widget_registry || ["agent_overview", "runtime", "usage_trend", "model_usage", "coverage", "budget_risk", "compliance", "approvals", "graph_runs", "provider_health", "knowledge"]) as string[];
   return <section className="page-stack model-governance-panel">
     <div className="view-toggle" role="tablist" aria-label={text("模型治理分区", "Model governance sections")}>
       {([ ["quota", "配额与预算", "Quota & budget"], ["finance", "账单与分摊", "Invoices & allocation"], ["evidence", "外部覆盖证据", "External evidence"], ["wallboard", "大屏定义", "Wallboard definitions"] ] as Array<[Tab, string, string]>).map(([key, zh, en]) => <button type="button" role="tab" aria-selected={tab === key} className={tab === key ? "active" : ""} key={key} onClick={() => setTab(key)}>{text(zh, en)}</button>)}
@@ -2314,6 +2316,7 @@ function DeploymentModelsPage({
 }
 
 function NativeAgentsPage({
+  templateKind,
   lang,
   me,
   capabilities,
@@ -2321,6 +2324,7 @@ function NativeAgentsPage({
   onNotice,
   embedded = false,
 }: {
+  templateKind?: "BUSINESS" | "EXPERT";
   lang: Lang;
   me: Row;
   capabilities: Row | null;
@@ -2328,10 +2332,12 @@ function NativeAgentsPage({
   onNotice: (value: string) => void;
   embedded?: boolean;
 }) {
-  const [data, setData] = useState<Row>({ agents: [], templates: [], manifests: [], profiles: [], requests: [], targets: [], bootstrap: null });
+  const [data, setData] = useState<Row>({ agents: [], templates: [], templateVersions: [], manifests: [], profiles: [], requests: [], targets: [], bootstrap: null });
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [bootstrapFeedback, setBootstrapFeedback] = useState("");
+  const expert = templateKind === "EXPERT";
+  const [templateRevision, setTemplateRevision] = useState(0);
   const [selected, setSelected] = useState<Row | null>(null);
   const [configuringAgent, setConfiguringAgent] = useState<Row | null>(null);
   const [requestedModelAgent, setRequestedModelAgent] = useUrlParam("configure_agent");
@@ -2359,10 +2365,18 @@ function NativeAgentsPage({
   const load = async (cursor = cursorHistory[cursorHistory.length - 1] || "", size = pageSize) => {
     setLoading(true);
     try {
+      if (templateKind) {
+        if (canManage) {
+          const templateVersions = await api<Row>(`/api/agent-template-versions?limit=200&template_kind=${templateKind}`);
+          setData({ templateVersions });
+        }
+        return;
+      }
       const [bootstrap, agents, templates, manifests, profiles, requests, targets] = await Promise.all([
         canViewPlatformConfig ? api<Row>("/api/platform/native-bootstrap") : Promise.resolve<Row>({ status: "RESTRICTED" }),
         api<Row>(`/api/native-agents?page_size=${size}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
         api<Row>("/api/agent-templates?limit=100"),
+
         api<Row>("/api/native-manifests?limit=100"),
         canViewPlatformConfig ? api<Row>("/api/llm-provider-profiles?limit=100") : Promise.resolve<Row>({ items: [] }),
         api<Row>("/api/agent-provision-requests?limit=100"),
@@ -2395,6 +2409,30 @@ function NativeAgentsPage({
   };
   const agents = listPayload(data.agents, ["items"]);
   const templates = listPayload(data.templates, ["items"]);
+  const templateVersions = listPayload(data.templateVersions, ["items"]);
+  function templateAction(item: Row) {
+    if (!canManage || item.template_kind !== templateKind || item.template_status === "RETIRED") return "–";
+    const retire = item.status === "PUBLISHED";
+    if (!retire && !["DRAFT", "SUPERSEDED"].includes(item.status)) return "–";
+    const label = retire ? text("停用模板", "Retire template") : item.status === "SUPERSEDED"
+      ? text("回滚到此版本", "Roll back to this version") : text("发布", "Publish");
+    return <button type="button" className="small-button" disabled={busy} onClick={async () => {
+      const prompt = retire
+        ? expert ? text("停用后，使用该专家的会话需要重新选择。请输入原因", "Chats using this expert will require a new choice. Enter a reason") : text("停用后无法新建申请或回滚，现有 Agent 保留原版本。请输入停用原因", "Retirement blocks new requests and rollback. Existing Agents keep their version. Enter a reason")
+        : text("请输入发布或回滚原因", "Enter a publish or rollback reason");
+      const reason = promptInput(prompt)?.trim();
+      if (!reason) return;
+      if (reason.length < 3) return onNotice(text("原因至少需要三个字符", "Enter at least three characters"));
+      const route = retire ? `/api/agent-templates/${encodeURIComponent(item.template_id)}/retire`
+        : `/api/agent-template-versions/${encodeURIComponent(item.template_version_id)}/publish`;
+      setBusy(true);
+      try {
+        await api(route, { method: "POST", body: JSON.stringify({ reason }) });
+        await load();
+      } catch (error) { onNotice((error as Error).message); }
+      finally { setBusy(false); }
+    }}>{label}</button>;
+  }
   const manifests = listPayload(data.manifests, ["items"]);
   const profiles = listPayload(data.profiles, ["items"]).filter(item => String(item.status).toUpperCase() === "ACTIVE");
   const modelLabel = (profileId: unknown) => {
@@ -2425,10 +2463,37 @@ function NativeAgentsPage({
       await api("/api/agent-provision-requests", { method: "POST", body: JSON.stringify({
         agent_name: String(form.get("agent_name") || ""), owner_principal_id: String(form.get("owner_principal_id") || me.profile?.username || ""),
         template_key: String(form.get("template_key") || ""), provider_profile_id: String(form.get("provider_profile_id") || ""),
+        template_version_id: String(templates.find((item) => String(item.template_key) === String(form.get("template_key") || ""))?.template_version_id || ""),
         deployment_target_id: String(form.get("deployment_target_id") || "DT_LOCAL_MANAGED"), isolation_level: String(form.get("isolation_level") || "DOMAIN_ISOLATED"),
         classification: String(form.get("classification") || "INTERNAL"), purpose: String(form.get("purpose") || ""), reason: String(form.get("reason") || ""),
       }) });
       formElement.reset(); setRequestTemplateKey(""); await load(); onNotice(text("业务智能体申请已提交，等待管理员处理", "Business Agent request submitted for administrator review"));
+    } catch (error) { onNotice((error as Error).message); } finally { setBusy(false); }
+  };
+  const createTemplateDraft = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    if (formElement.querySelector('.template-guidance[aria-busy="true"]')) return;
+    const form = new FormData(formElement);
+    setBusy(true);
+    try {
+      const category = String(form.get("category") || "GENERAL");
+      await api("/api/agent-templates/drafts", { method: "POST", body: JSON.stringify({
+        template_kind: templateKind,
+        template_key: String(form.get("template_key") || ""),
+        display_name: String(form.get("display_name") || ""), category,
+        risk_level: String(form.get("risk_level") || "LOW"),
+        content: { category, summary_zh: String(form.get("summary_zh") || ""),
+          summary_en: String(form.get("summary_en") || ""),
+          ...Object.fromEntries(["guidance_zh", "guidance_en"].filter(name => form.get(name)).map(name => [name, form.get(name)])),
+          ...(expert ? {} : { scopes: ["ASSIGNED"], isolation_level: "DOMAIN_ISOLATED", read_only: true,
+          approval_required: true, external_side_effects: false,
+          human_confirmation_required: true, locked_fields: ["data_scope", "external_side_effects", "approval_required"] }) },
+        reason: String(form.get("reason") || ""),
+      }) });
+      formElement.reset(); await load();
+      setTemplateRevision(value => value + 1);
+      onNotice(text("模板草稿已创建。发布前请完成内容和权限审查。", "Template draft created. Review its content and access requirements before publishing."));
     } catch (error) { onNotice((error as Error).message); } finally { setBusy(false); }
   };
   const decide = async (request: Row, decision: string) => {
@@ -2459,6 +2524,11 @@ function NativeAgentsPage({
     if (state === "RESTRICTED") return text("仅平台管理员可查看", "Platform administrator access required");
     return statusLabel(state || "-");
   };
+  if (templateKind) {
+    if (!canManage) return null;
+    if (loading) return <PageLoading text={text} />;
+    return <InfoPanel title={expert ? text("专家模板版本", "Expert template versions") : text("Agent 模板版本", "Agent template versions")} text={text}><p className="cx-form-hint">{expert ? text("发布后可在 Portal 新会话中选择。专家只指导回答，不创建 Agent 或授予权限。更新后旧会话保留原版本，停用后需重新选择。", "Published experts guide new Portal chats without creating Agents or granting access. Existing chats keep their version until retirement, then require a new choice.") : text("发布版本会形成不可变快照；回滚通过重新发布历史版本完成。既有 Agent 继续绑定原版本。模板只定义建议和安全基线，不直接授予资源权限。", "Publishing creates an immutable snapshot. Rollback republishes a historical version, while existing Agents remain pinned to their original version. Templates describe guidance and safeguards, and do not grant resource permissions.")}</p><form className="configuration-form compact-configuration-form" onSubmit={createTemplateDraft}><ConfigField label={text("模板标识与名称", "Template key and name")} hint={text("两类模板共用唯一标识。沿用同类标识可创建新版本。", "Keys are unique across both kinds. Reuse a key of the same kind to add a version.")}><div className="inline-field-pair"><input name="template_key" pattern="[a-z][a-z0-9-]{1,126}" required /><input name="display_name" maxLength={256} required /></div></ConfigField><ConfigField label={text("场景分类与风险", "Scenario category and risk")} hint={text("办公场景可选择企业办公分类。", "Choose Enterprise office for workplace scenarios.")}><div className="inline-field-pair"><select name="category" defaultValue="ENTERPRISE_OFFICE">{[["ENTERPRISE_OFFICE","企业办公","Enterprise office"],["KNOWLEDGE","知识","Knowledge"],["CUSTOMER_SERVICE","客户服务","Customer service"],["IT_OPERATIONS","IT 运维","IT operations"],["RESEARCH_DEVELOPMENT","研发","Research and development"],["DATA_ANALYSIS","数据分析","Data analysis"],["SECURITY_COMPLIANCE","安全合规","Security and compliance"],["MULTI_AGENT","多 Agent 协作","Multi-Agent collaboration"],["GENERAL","通用","General"]].map(([value,zh,en]) => <option key={value} value={value}>{text(zh,en)}</option>)}</select><select name="risk_level" defaultValue="LOW"><option value="LOW">{text("低风险","Low risk")}</option><option value="MEDIUM">{text("中风险","Medium risk")}</option><option value="HIGH">{text("高风险","High risk")}</option></select></div></ConfigField><ConfigField label={text("用途说明", "Purpose summary")} hint={expert ? text("提供中英文说明，便于 Portal 目录展示。", "Provide Chinese and English summaries for the Portal catalog.") : text("说明此 Agent 适用的业务任务。", "Describe the business tasks for this Agent.")}><div className="inline-field-pair"><input name="summary_zh" maxLength={2000} required /><input name="summary_en" maxLength={2000} required /></div></ConfigField><TemplateGuidance expert={expert} key={templateRevision} text={text} busy={busy}/><ConfigField label={text("变更原因", "Change reason")} hint={text("写入审计记录，至少三个字符。", "Recorded in audit; at least three characters.")}><input name="reason" minLength={3} maxLength={2000} required /></ConfigField><ConfigField label={text("操作", "Action")} hint={text("新模板先保存为受限、只读草稿。", "New templates are saved as restricted, read-only drafts.")} action><button className="primary-button" disabled={busy || !canManage}><Plus size={14} />{text("创建模板草稿", "Create template draft")}</button></ConfigField></form><DataTable headers={[text("模板", "Template"), text("分类", "Category"), text("版本", "Version"), text("风险", "Risk"), text("状态", "State"), text("操作", "Action")]} rows={templateVersions.map((item) => [<span>{item.display_name}<small> · {item.template_key}</small></span>, displayRowValue(lang, item.category), `v${item.version_no}`, displayRowValue(lang, item.risk_level), displayRowValue(lang, item.template_status === "RETIRED" ? "RETIRED" : item.status), templateAction(item)])} empty={text("暂无模板版本", "No template versions")} text={text} /></InfoPanel>;
+  }
   return <>
     {!embedded && <SectionHeading title={text("原生智能体", "Native Agents")} subtitle={text("平台原生管理智能体不依赖外部 Agent；业务智能体通过申请、审批、部署和激活形成可审计生命周期。LLM 只提供推理能力，不是安全边界。", "Platform-native management Agents bootstrap without an external Agent; business Agents follow an auditable request, approval, deployment, and activation lifecycle. An LLM provides reasoning only and is never a security boundary.")} text={text} actions={<PageRefresh loading={loading} onRefresh={load} text={text} />} />}
     {loading ? <PageLoading text={text} /> : <>
@@ -2482,7 +2552,8 @@ function NativeAgentsPage({
           }}><Bot className={busy ? "spin" : ""} size={15} />{busy ? text("处理中", "Working") : text("初始化或刷新状态", "Initialize or refresh status")}</button>}
         </InfoPanel>
       </div>
-        <InfoPanel title={text("平台内置管理智能体与业务 Agent", "Built-in management Agents and business Agents")} text={text}><p className="cx-form-hint">{text("在此为平台内置管理 Agent 和平台生成的业务 Agent 选择模型。保存模型与激活分别操作；所有变更均写入审计。", "Choose a model for built-in management Agents and platform-created business Agents here. Model selection and activation are separate audited actions.")}</p><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /><DataTable headers={[text("智能体", "Agent"), text("来源", "Source"), text("状态", "Status"), text("模型配置", "LLM profile"), text("操作", "Action")]} rows={agents.map((item) => [<button type="button" className="table-link" onClick={() => setSelected(item)}>{String(item.agent_name || item.display_name || item.agent_id)}</button>, statusLabel(item.source), statusLabel(item.status), modelLabel(item.llm_profile_id), canManage ? <span className="actions-row"><button type="button" className="small-button" disabled={busy} onClick={() => setRequestedModelAgent(String(item.agent_id))}>{text("配置模型", "Configure model")}</button>{String(item.status).toUpperCase() !== "ACTIVE" && <><button type="button" className="small-button" disabled={busy || !profiles.length} onClick={() => void activate(item)} title={!profiles.length ? text("请先创建 LLM 服务商配置", "Create an LLM Provider Profile first") : text("激活智能体", "Activate Agent")}>{text("激活", "Activate")}</button>{!profiles.length && <small className="button-hint">{text("请先配置模型", "Configure a model first")}</small>}</>} </span> : statusLabel(item.activation_state)])} empty={text("暂无可见原生智能体", "No visible native Agents")} text={text} /><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /></InfoPanel>
+      <InfoPanel title={text("平台内置管理智能体与业务 Agent", "Built-in management Agents and business Agents")} text={text}><p className="cx-form-hint">{text("在此为平台内置管理 Agent 和平台生成的业务 Agent 选择模型。保存模型与激活分别操作；所有变更均写入审计。", "Choose a model for built-in management Agents and platform-created business Agents here. Model selection and activation are separate audited actions.")}</p><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /><DataTable headers={[text("智能体", "Agent"), text("来源", "Source"), text("状态", "Status"), text("模型配置", "LLM profile"), text("操作", "Action")]} rows={agents.map((item) => [<button type="button" className="table-link" onClick={() => setSelected(item)}>{String(item.agent_name || item.display_name || item.agent_id)}</button>, statusLabel(item.source), statusLabel(item.status), modelLabel(item.llm_profile_id), canManage ? <span className="actions-row"><button type="button" className="small-button" disabled={busy} onClick={() => setRequestedModelAgent(String(item.agent_id))}>{text("配置模型", "Configure model")}</button>{String(item.status).toUpperCase() !== "ACTIVE" && <><button type="button" className="small-button" disabled={busy || !profiles.length} onClick={() => void activate(item)} title={!profiles.length ? text("请先创建 LLM 服务商配置", "Create an LLM Provider Profile first") : text("激活智能体", "Activate Agent")}>{text("激活", "Activate")}</button>{!profiles.length && <small className="button-hint">{text("请先配置模型", "Configure a model first")}</small>}</>} </span> : statusLabel(item.activation_state)])} empty={text("暂无可见原生智能体", "No visible native Agents")} text={text} /><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /></InfoPanel>
+
       <InfoPanel title={text("业务智能体申请", "Business Agent request")} text={text}><p className="cx-form-hint">{text("申请不会直接创建运行中的智能体；社区版由管理员直接处理，企业版按职责分离审批。", "A request does not create a running Agent directly; Community is handled by an administrator, while Enterprise uses separated approval.")}</p><form className="configuration-form native-request-form" onSubmit={submitRequest}><ConfigField label={text("智能体名称", "Agent name")} hint={text("面向业务的可读名称。", "Readable business-facing name.")}><input name="agent_name" required /></ConfigField><ConfigField label={text("受管模板", "Managed template")} hint={text("模板是能力倾向、隔离要求和安全基线的受管选项，不会直接授予数据库、网络、Skill 或 Tool 权限。", "A template is a managed option for capability tendencies, isolation requirements, and security baselines; it does not directly grant database, network, Skill, or Tool authority.")}><select name="template_key" required onChange={changeRequestTemplate}>{templates.filter((item) => String(item.template_kind).toUpperCase() === "BUSINESS").map((item) => <option key={item.template_key} value={item.template_key}>{item.display_name}</option>)}</select></ConfigField><ConfigField label={text("负责人", "Owner")} hint={text("按名称搜索已有人员；默认选择当前用户。", "Search for an existing person by name; the current user is selected by default.")}><PrincipalPicker name="owner_principal_id" text={text} kind="HUMAN" required defaultValue={String(me?.principal_id || me?.profile?.principal_id || "")} defaultDisplayName={String(me?.display_name || me?.profile?.display_name || me?.profile?.username || "")} /></ConfigField><ConfigField label={text("LLM 配置", "LLM profile")} hint={text("可延后配置，但激活前必须绑定已批准配置。", "May be set later, but is mandatory before activation.")}><select name="provider_profile_id" defaultValue=""><option value="">{text("稍后配置", "Configure later")}</option>{profiles.map((item) => <option key={item.profile_id} value={item.profile_id}>{item.profile_key}</option>)}</select></ConfigField><ConfigField label={text("部署目标", "Deployment target")} hint={text("选择受管运行时或已接入的目标。", "Choose a managed runtime or connected target.")}><select name="deployment_target_id" defaultValue="DT_LOCAL_MANAGED">{targets.map((item) => <option key={item.target_id} value={item.target_id}>{item.target_key} · {item.target_type}</option>)}</select></ConfigField><ConfigField label={text("隔离级别", "Isolation level")} hint={text("隔离范围由部署适配器和数据库授权共同执行。", "Enforced by the deployment adapter and database authorization.")}><select name="isolation_level" defaultValue="DOMAIN_ISOLATED"><option value="DOMAIN_ISOLATED" disabled={templateIsolation(requestTemplateKey) !== "DOMAIN_ISOLATED"}>{text("域隔离", "Domain isolated")}</option><option value="DEDICATED_CONTAINER" disabled={templateIsolation(requestTemplateKey) === "DEDICATED_RUNTIME"}>{text("专用容器", "Dedicated container")}</option><option value="DEDICATED_RUNTIME">{text("专用运行时", "Dedicated runtime")}</option></select></ConfigField><ConfigField label={text("数据分类", "Data classification")} hint={text("用于审批和后续治理策略。", "Used for approval and downstream governance.")}><select name="classification" defaultValue="INTERNAL"><option value="INTERNAL">{text("内部", "Internal")}</option><option value="CONFIDENTIAL">{text("机密", "Confidential")}</option><option value="RESTRICTED">{text("受限", "Restricted")}</option></select></ConfigField><ConfigField label={text("业务目的", "Business purpose")} hint={text("说明预期工作及获准访问范围。", "Describe intended work and approved access scope.")} multiline><textarea name="purpose" required /></ConfigField><ConfigField label={text("申请原因", "Request reason")} hint={text("写入审计记录，至少三个字符。", "Written to audit; at least three characters.")}><input name="reason" required /></ConfigField><ConfigField label={text("操作", "Action")} hint={text("提交后进入处理队列。", "Submits the request for processing.")} action><button className="primary-button" disabled={busy || !canEnroll}><Plus size={15} />{text("提交申请", "Submit request")}</button></ConfigField></form></InfoPanel>
       <InfoPanel title={text("申请与审批", "Requests and approvals")} text={text}><DataTable headers={[text("名称", "Name"), text("模板", "Template"), text("隔离", "Isolation"), text("状态", "Status"), text("操作", "Action")]} rows={requests.map((item) => [String(item.agent_name), String(item.template_key), displayRowValue(lang, item.isolation_level), statusLabel(item.status), String(item.status).toUpperCase() === "APPROVAL_PENDING" && canDecide ? <span className="actions-row"><button className="small-button" disabled={busy} onClick={() => void decide(item, "APPROVE")}>{text("批准", "Approve")}</button><button className="small-button" disabled={busy} onClick={() => void decide(item, "REJECT")}>{text("拒绝", "Reject")}</button></span> : statusLabel(item.decided_by || item.applicant_principal_id)])} empty={text("暂无可见申请", "No visible requests")} text={text} /></InfoPanel>
       <div className="native-contract-panels">
@@ -3179,6 +3250,91 @@ function SddWorkbench({
   );
 }
 
+function KnowledgeRetrievalWorkbench({ lang, text, onNotice }: {
+  lang: Lang;
+  text: (zh: string, en: string) => string;
+  onNotice: (value: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [strategy, setStrategy] = useState("hybrid");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<Row | null>(null);
+  const searchRequest = useRef(0);
+  const invalidateSearch = () => {
+    searchRequest.current++;
+    setResult(null);
+    setLoading(false);
+  };
+  useEffect(() => () => { searchRequest.current++; }, []);
+  const search = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!query.trim()) return;
+    const request = ++searchRequest.current;
+    setResult(null);
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ q: query.trim(), strategy, limit: "20" });
+      const next = await api<Row>(`/api/knowledge/search?${params.toString()}`);
+      if (request === searchRequest.current) setResult(next);
+    } catch (error) {
+      if (request !== searchRequest.current) return;
+      setResult(null);
+      onNotice((error as Error).message);
+    } finally { if (request === searchRequest.current) setLoading(false); }
+  };
+  const retrieval = result?.retrieval || {};
+  const items: Row[] = Array.isArray(result?.items) ? result.items : [];
+  const relationships: Row[] = Array.isArray(result?.relationships) ? result.relationships : [];
+  const titles = new Map(items.map(item => [String(item.entity_id), item.title]));
+  const endpoint = (id: unknown) => {
+    const key = String(id || "-");
+    return titles.get(key) ? <span title={key}>{String(titles.get(key))}</span> : key;
+  };
+  const availableChannels: string[] = Array.isArray(retrieval.available_channels) ? retrieval.available_channels : [];
+  const matchedChannels = [...new Set(items.flatMap(item =>
+    Object.keys(item.retrieval_rank?.channel_ranks || {}),
+  ))];
+  const degradations: Row[] = Array.isArray(retrieval.degradations) ? retrieval.degradations : [];
+  const signalLabels: Record<string, [string, string]> = {
+    keyword: ["关键词", "Keyword"], title: ["标题", "Title"], fulltext: ["全文", "Full text"],
+    vector: ["向量", "Vector"], relational: ["关系字段", "Relational"], tag: ["标签", "Tag"], graph: ["Graph", "Graph"],
+  };
+  return <InfoPanel title={text("知识检索工作台", "Knowledge retrieval workbench")} text={text}>
+    <p className="cx-form-hint">{text("按查询选择检索策略，并查看本次实际使用的信号、证据和降级情况。此工作台只检索与排序，不调用生成模型。", "Choose a retrieval strategy for the query and inspect the signals, evidence, and degradations actually observed. This workbench retrieves and ranks without calling a generation model.")}</p>
+    <form className="inline-form knowledge-query" onChange={invalidateSearch} onSubmit={search}>
+      <label className="inline-field"><span>{text("查询", "Query")}</span><input type="search" value={query} maxLength={2000} onChange={event => setQuery(event.target.value)} placeholder={text("搜索获准知识与关系证据", "Search authorized knowledge and relationship evidence")} /></label>
+      <label className="inline-field"><span>{text("检索策略", "Retrieval strategy")}</span><select value={strategy} onChange={event => setStrategy(event.target.value)}><option value="hybrid">{text("复合检索", "Hybrid")}</option><option value="keyword">{text("关键词", "Keyword")}</option><option value="fulltext">{text("全文", "Full text")}</option><option value="vector">{text("向量", "Vector")}</option></select></label>
+      <button className="primary-button" disabled={loading || !query.trim()}><Search size={14} />{loading ? text("检索中", "Searching") : text("检索", "Search")}</button>
+    </form>
+    {result && <div className="retrieval-explanation" role="status" aria-live="polite">
+      <div className="metric-grid"><div className="metric"><span>{text("实际策略", "Actual strategy")}</span><strong>{String(retrieval.actual_strategy || result.retrieval_mode || "-")}</strong></div><div className="metric"><span>{text("候选 / 读取", "Candidates / loaded")}</span><strong>{String(retrieval.candidate_count ?? result.count ?? 0)} / {String(retrieval.loaded_count ?? result.count ?? 0)}</strong></div><div className="metric"><span>{text("排序生成调用", "Ranking generation calls")}</span><strong>{String(retrieval.ranking_generation_calls ?? 0)}</strong></div><div className="metric"><span>{text("检索耗时", "Retrieval time")}</span><strong>{retrieval.elapsed_ms == null ? "-" : `${retrieval.elapsed_ms} ms`}</strong></div></div>
+      <p><b>{text("命中结果的信号", "Signals with matching results")}</b> {matchedChannels.map(value => text(...(signalLabels[String(value).toLowerCase()] || [String(value), String(value)]) as [string, string])).join(" · ") || text("无", "None")}</p>
+      <p><b>{text("本次查询的信号", "Signals queried")}</b> {availableChannels.map(value => text(...(signalLabels[String(value).toLowerCase()] || [String(value), String(value)]) as [string, string])).join(" · ") || text("无", "None")}</p>
+      {Boolean(degradations.length) && <p className="retrieval-degradation"><b>{text("不可用或降级", "Unavailable or degraded")}</b> {degradations.map(value => `${value.channel} · ${value.reason}`).join("; ")}</p>}
+      {String(retrieval.graph_engine || "") === "UNAVAILABLE" && <p className="retrieval-degradation">{text("Graph 信号不可用，本次结果不包含 Graph 关系补充。", "Graph signal unavailable. These results contain no Graph relationship expansion.")}</p>}
+    </div>}
+    {items.length > 0 && <p className="cx-form-hint">{text("仅检查可见的矛盾关系和明确属性差异。排序不代表正确率，引用时需重新核验来源。", "Only visible contradictory links and explicit attribute differences are checked. Ranking does not measure accuracy. Check the source again before citation.")}</p>}
+    {result && <DataTable headers={[text("知识 / 来源", "Knowledge / source"), text("实际信号", "Signals used"), text("修订 / 域", "Revision / domain"), text("时间适用性", "Applicability")]} rows={items.map(item => {
+      const ranks = item.retrieval_rank?.channel_ranks || {};
+      const signals = Object.keys(ranks).map(key => signalLabels[key] ? text(...signalLabels[key]) : key).join(" · ");
+      return [
+        <div>{String(item.title || item.entity_id)}<div className="cx-form-hint">{String(item.entity_id)}</div>
+          {item.conflict_observed && <div className="retrieval-degradation">{text("证据冲突，请核对关系双方", "Conflicting evidence. Review both sources.")}</div>}
+          {item.incomplete_evidence && <div className="retrieval-degradation">{text("证据不完整", "Incomplete evidence")}</div>}
+        </div>,
+        signals || text("无信号详情", "No signal details"),
+        <div><code title={String(item.digest || "")}>{String(item.digest || "—").slice(0, 16)}</code><div>{[item.topic, item.domain].filter(Boolean).join(" · ") || "—"}</div></div>,
+        <div>{text("更新 ", "Updated ")}{String(item.updated_at || "—")}<div>{text("到期 ", "Expires ")}{String(item.expires_at || text("未注明", "Unspecified"))}</div></div>,
+      ];
+    })} empty={text("没有匹配的授权知识", "No matching authorized Knowledge")} text={text} />}
+    {relationships.length > 0 && <DataTable headers={[text("Graph 来源", "Graph source"), text("关系", "Relationship"), text("Graph 目标", "Graph target")]} rows={relationships.map(edge => [
+      endpoint(rowField(edge, ["source_entity_id", "SOURCE_ENTITY_ID"])),
+      String(rowField(edge, ["edge_type", "EDGE_TYPE"]) || "-"),
+      endpoint(rowField(edge, ["target_entity_id", "TARGET_ENTITY_ID"])),
+    ])} empty={text("没有关系证据", "No relationship evidence")} text={text} />}
+  </InfoPanel>;
+}
+
 function DataPage({
   page,
   lang,
@@ -3259,7 +3415,7 @@ function DataPage({
         text={text}
       />
       {resource.error && <p role="alert">{resource.error} <button className="small-button" onClick={resource.reload}>{text("重试", "Retry")}</button></p>}
-      {page === 'knowledge' && <PlatformLearning request={api} text={text} />}
+      {page === 'knowledge' && <><KnowledgeRetrievalWorkbench lang={lang} text={text} onNotice={onNotice} /><PlatformLearning request={api} text={text} /></>}
       {visual && (
         <ViewToggle
           value={view}
@@ -6145,17 +6301,31 @@ function MonitorPage({
   );
 }
 
+type WallboardSection = "agents" | "tasks" | "model_usage" | "knowledge" | "graph_runs" | "compliance";
+
 function ExecutiveWallboard({
   lang,
+  capabilities,
   text,
   onNotice,
 }: {
   lang: Lang;
+  capabilities: Row | null;
   text: (zh: string, en: string) => string;
   onNotice: (value: string) => void;
 }) {
   const [data, setData] = useState<Row | null>(null);
   const [state, setState] = useState("loading");
+  const [drilldownSection, setDrilldownSection] = useState<WallboardSection | null>(null);
+  const [drilldownData, setDrilldownData] = useState<Row | null>(null);
+  const [drilldownLoading, setDrilldownLoading] = useState(false);
+  const detailRequest = useRef(0);
+  const clearDetail = () => {
+    detailRequest.current++;
+    setDrilldownSection(null);
+    setDrilldownData(null);
+    setDrilldownLoading(false);
+  };
   const inFlight = useRef(false);
   const definitionId = new URLSearchParams(window.location.search).get("definition_id") || "";
   const refreshSeconds = Math.max(15, Math.min(3600, Number(data?.refresh_seconds || 30)));
@@ -6163,7 +6333,17 @@ function ExecutiveWallboard({
     if (inFlight.current) return;
     inFlight.current = true;
     try { setState(data ? "refreshing" : "loading"); setData(await api<Row>(`/api/wallboard${definitionId ? `?definition_id=${encodeURIComponent(definitionId)}` : ""}`)); setState("current"); }
-    catch (error) { setState(data ? "stale" : "error"); onNotice(error instanceof Error ? error.message : text("管理大屏加载失败", "Executive wallboard failed to load")); }
+    catch (error) {
+      const status = (error as Error & { status?: number }).status;
+      if (status === 401 || status === 403) {
+        // Revoked aggregate access must not leave previously authorized rows
+        // visible in this tab while the session remains open.
+        clearDetail();
+        setData(null);
+        setState("error");
+      } else setState(data ? "stale" : "error");
+      onNotice(error instanceof Error ? error.message : text("管理大屏加载失败", "Executive wallboard failed to load"));
+    }
     finally { inFlight.current = false; }
   };
   useEffect(() => { void load(); const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, refreshSeconds * 1000); return () => window.clearInterval(timer); }, [refreshSeconds, definitionId]);
@@ -6178,12 +6358,84 @@ function ExecutiveWallboard({
     return values.map((value: number, index: number) => `${(index / Math.max(values.length - 1, 1)) * 100},${100 - (value / max) * 82 - 9}`).join(" ");
   };
   const last = trend[trend.length - 1] || {};
+  const loadDrilldown = async (section: WallboardSection, cursor = "", append = false) => {
+    const requestId = ++detailRequest.current;
+    setDrilldownSection(section);
+    setDrilldownLoading(true);
+    if (!append) setDrilldownData(null);
+    try {
+      const query = new URLSearchParams({ section, page_size: "50" });
+      if (definitionId) query.set("definition_id", definitionId);
+      if (cursor) query.set("cursor", cursor);
+      const next = await api<Row>(`/api/wallboard/drilldown?${query.toString()}`);
+      if (requestId !== detailRequest.current) return;
+      if (next.definition_id !== data?.definition_id || next.definition_version !== data?.definition_version) {
+        clearDetail();
+        void load();
+        return;
+      }
+      setDrilldownData((current) => append && current
+        ? { ...next, items: [...(current.items || []), ...(next.items || [])] }
+        : next);
+    } catch (error) {
+      if (requestId !== detailRequest.current) return;
+      setDrilldownData(null);
+      onNotice(error instanceof Error ? error.message : text("明细读取失败", "Could not read drill-down details"));
+    } finally { if (requestId === detailRequest.current) setDrilldownLoading(false); }
+  };
+  useEffect(() => { clearDetail(); }, [definitionId, data]);
+  const activities: WallboardSection[] = ["knowledge", "graph_runs", "compliance"];
+  const activityDetail = drilldownSection && activities.includes(drilldownSection);
+  const drilldownLabels: Record<string, string> = {
+    knowledge: text("知识 · 上下文检索记录", "Knowledge · Context retrieval events"),
+    graph_runs: text("协作 · Graph 运行", "Collaboration · Graph runs"),
+    compliance: text("治理 · 拒绝事件", "Governance · Denied operations"),
+    agents: text("智能体明细", "Agent details"),
+    tasks: text("任务明细", "Task details"),
+    model_usage: text("模型用量明细", "Model usage details"),
+  };
+  const drilldownRows = Array.isArray(drilldownData?.items) ? drilldownData.items as Row[] : [];
+  const drilldownHeaders = activityDetail
+    ? [text("记录 ID", "Record ID"), "Agent ID", text("操作", "Action"), text("结果", "Outcome"), text("创建时间", "Created")]
+    : drilldownSection === "agents"
+    ? [text("Agent ID", "Agent ID"), text("名称", "Name"), text("状态", "Status"), text("最后活动", "Last active"), text("运行计划", "Running plans"), text("循环", "Loops")]
+    : drilldownSection === "tasks"
+      ? [text("任务 ID", "Task ID"), text("Agent ID", "Agent ID"), text("目标", "Goal"), text("状态", "Status"), text("创建时间", "Created")]
+      : [text("供应商", "Provider"), text("模型", "Model"), text("请求", "Requests"), text("Token", "Tokens"), text("成本", "Cost"), text("来源", "Source")];
+  const drilldownTableRows = drilldownRows.map((item) => activityDetail
+    ? [item.record_id, item.agent_id, item.action_name || "Graph Run", item.outcome, item.created_at]
+    : drilldownSection === "agents"
+    ? [item.agent_id, item.agent_name, displayRowValue(lang, item.status), item.last_active_at, item.active_plan_count, item.running_loop_count]
+    : drilldownSection === "tasks"
+      ? [item.plan_id, item.agent_id, item.goal, displayRowValue(lang, item.status), item.created_at]
+      : [item.provider_key, item.model_id, item.requests, item.total_tokens, item.cost == null ? text("未计价", "Unavailable") : `${item.cost} ${item.currency || ""}`, displayRowValue(lang, item.usage_provenance || "UNKNOWN")]);
   return <section className="page-stack wallboard-page">
     <SectionHeading title={String(data?.definition_name || text("企业 Agent 运行大屏", "Enterprise Agent Operations"))} subtitle={text(`只读聚合视图 · ${refreshSeconds} 秒刷新 · 数据范围由服务端授权`, `Read-only aggregate view · ${refreshSeconds}s refresh · server-authorized scope`)} text={text} />
     <div className={`wallboard-freshness ${data?.partial ? "stale" : state}`} role="status">{data?.partial ? text("部分数据源不可用", "Some data sources unavailable") : state === "current" ? text("数据最新", "Current") : state === "stale" ? text("数据可能已过期", "Data may be stale") : state === "error" ? text("数据不可用", "Data unavailable") : text("正在更新", "Refreshing")} · {String(data?.generated_at || "-")}</div>
+    {data?.population && <p className="cx-form-hint">{[data.population.backend, data.population.organization_id && text("组织 ", "Organization ") + data.population.organization_id, data.population.security_domain_id && text("安全域 ", "Security domain ") + data.population.security_domain_id, text("仅当前可见 Agent", "Currently visible Agents only")].filter(Boolean).join(" · ")}</p>}
+    {activities.some(key => data?.[key]) && <div className="metric-grid wallboard-metrics">
+      {activities.filter(key => data?.[key]).map(key => <div className="metric" key={key}>
+        <span>{drilldownLabels[key]}</span>
+        <strong>{data?.[key].count ?? "—"}</strong>
+        <small>{text("近 24 小时 · 已注册 Agent 发起", "Last 24 hours · Initiated by registered Agents")}</small>
+        <button type="button" className="small-button" disabled={state !== "current" || data?.[key].count == null} onClick={() => void loadDrilldown(key)}>{text("查看明细", "View records")}</button>
+      </div>)}
+    </div>}
+    <div className="wallboard-drilldown-actions" aria-label={text("授权明细入口", "Authorized detail views")}>
+      {data?.widgets?.includes("agent_overview") && canAction(capabilities, "agents.read") && <button className="small-button" type="button" onClick={() => void loadDrilldown("agents")}>{text("查看授权 Agent 明细", "View authorized Agent details")}</button>}
+      {data?.widgets?.includes("runtime") && canAction(capabilities, "tasks.read") && <button className="small-button" type="button" onClick={() => void loadDrilldown("tasks")}>{text("查看授权任务明细", "View authorized task details")}</button>}
+      {data?.widgets?.includes("model_usage") && canAction(capabilities, "model_usage.read") && <button className="small-button" type="button" onClick={() => void loadDrilldown("model_usage")}>{text("查看模型用量明细", "View model usage details")}</button>}
+    </div>
     {(data?.agents || data?.runtime || data?.coverage || data?.budget) && <div className="metric-grid wallboard-metrics">{data?.agents && <><div className="metric"><span>{text("Agent 总数", "Total Agents")}</span><strong>{displayMetric(data.agents.total)}</strong></div><div className="metric"><span>{text("在线 / 忙碌 Agent", "Online / busy Agents")}</span><strong>{displayMetric(data.agents.online)} / {displayMetric(data.agents.busy)}</strong></div></>}{data?.runtime && <><div className="metric"><span>{text("活动会话", "Active sessions")}</span><strong>{displayMetric(runtime.sessions?.active)}</strong></div><div className="metric"><span>{text("运行计划 / 循环", "Plans / loops")}</span><strong>{displayMetric(runtime.tasks?.running_plans)} / {displayMetric(runtime.tasks?.running_loops)}</strong></div><div className="metric"><span>{text("停滞 Agent", "Stalled Agents")}</span><strong>{displayMetric(runtime.stalled_count)}</strong></div></>}{data?.coverage && <div className="metric"><span>{text("网关 / 外部已验证请求", "Gateway / externally verified")}</span><strong>{data.coverage.gateway_observed_requests ?? 0} / {data.coverage.externally_verified_requests ?? 0}</strong><small>{data.coverage.unknown_direct_activity ? text("直连活动仍可能未知", "Direct activity may remain unknown") : text("覆盖已确认", "Coverage confirmed")}</small></div>}{data?.budget && <><div className="metric"><span>{text("预算预警", "Budget warnings")}</span><strong>{data.budget.warnings ?? 0}</strong></div><div className="metric"><span>{text("配额拒绝", "Quota rejections")}</span><strong>{data.budget.rejections ?? 0}</strong></div></>}</div>}
     {data?.usage_trend && <div className="wallboard-chart-grid"><InfoPanel title={text("Token 消耗趋势", "Token consumption trend")} text={text}><div className="wallboard-chart-legend"><span><i className="chart-dot token" />{text("Token", "Tokens")}</span><b>{last.tokens ?? 0}</b></div><svg className="wallboard-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={text("近14日 Token 消耗曲线", "14-day token consumption curve")}><polyline points={points("tokens")} /></svg><div className="wallboard-axis"><span>{trend[0]?.day || "-"}</span><span>{trend[Math.floor(trend.length / 2)]?.day || "-"}</span><span>{last.day || "-"}</span></div></InfoPanel><InfoPanel title={text("成本趋势", "Cost trend")} text={text}><div className="wallboard-chart-legend"><span><i className="chart-dot cost" />{text("成本", "Cost")}</span><b>{Number(last.cost || 0).toFixed(6)}</b></div><svg className="wallboard-chart cost-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={text("近14日成本曲线", "14-day cost curve")}><polyline points={points("cost")} /></svg><div className="wallboard-axis"><span>{trend[0]?.day || "-"}</span><span>{trend[Math.floor(trend.length / 2)]?.day || "-"}</span><span>{last.day || "-"}</span></div></InfoPanel></div>}
     {data?.model_usage && <InfoPanel title={text("模型用量与成本", "Model usage and cost")} text={text}><DataTable headers={[text("供应商", "Provider"), text("模型", "Model"), text("请求数", "Requests"), text("Token", "Tokens"), text("成本", "Cost"), text("来源", "Provenance")]} rows={usage.map((item: Row) => [item.provider_key || "-", item.model_id || "-", item.requests ?? 0, item.total_tokens ?? 0, item.cost == null ? text("未计价", "Unavailable") : `${item.cost} ${item.currency || ""}`, displayRowValue(lang, item.usage_provenance || "UNKNOWN")])} empty={text("当前时间范围没有模型用量", "No model usage in the selected window")} text={text} /></InfoPanel>}
+    <DetailDrawer open={Boolean(drilldownSection)} title={drilldownSection ? drilldownLabels[drilldownSection] : ""} onClose={() => { if (!drilldownLoading) { setDrilldownSection(null); setDrilldownData(null); } }} text={text} wide>
+      {drilldownLoading && drilldownRows.length === 0 ? <PageLoading text={text} /> : drilldownSection && <>
+        <p className="cx-form-hint">{text("明细每次打开均向服务端重新读取，并同时校验大屏读取权限、对应数据权限和已发布定义的数据范围。", "Details are fetched on every open. The server checks wallboard access, the relevant data permission, and the published definition's scope.")}</p>
+        <DataTable headers={drilldownHeaders} rows={drilldownTableRows} empty={text("授权范围内没有可显示的记录", "No records are visible within the authorized scope")} text={text} />
+        {drilldownData?.next_cursor && <button className="small-button" type="button" disabled={drilldownLoading} onClick={() => void loadDrilldown(drilldownSection, String(drilldownData.next_cursor), true)}>{drilldownLoading ? text("加载中", "Loading") : text("加载更多", "Load more")}</button>}
+      </>}
+    </DetailDrawer>
   </section>;
 }
 
@@ -6566,9 +6818,9 @@ function AgentsPage({
   onNotice: (value: string) => void;
   initialView?: "registered" | "native";
 }) {
-  const [view, setView] = useUrlState<"registered" | "external" | "native">(
+  const [view, setView] = useUrlState<"registered" | "external" | "native" | "agent-templates" | "expert-templates">(
     "view",
-    ["registered", "external", "native"],
+    ["registered", "external", "native", "agent-templates", "expert-templates"],
     initialView === "native" ? "native" : "registered",
   );
   const [agents, setAgents] = useState<Row[]>([]);
@@ -6789,6 +7041,10 @@ function AgentsPage({
     ["registered", text("已注册智能体", "Registered Agents"), Users],
     ["external", text("外部智能体注册", "External Agent registration"), UserPlus],
     ["native", text("平台原生智能体生成", "Platform-native Agent provisioning"), Bot],
+    ...(canAction(capabilities, "platform.manage") && canAction(capabilities, "agents.manage") ? [
+      ["agent-templates", text("Agent 模板", "Agent templates")] as [string, string],
+      ["expert-templates", text("专家模板", "Expert templates")] as [string, string],
+    ] : []),
   ];
   const externalRegistration = <>
     <InfoPanel title={text("外部注册策略", "External registration policy")} text={text}>
@@ -6812,11 +7068,11 @@ function AgentsPage({
       <DataTable headers={[text("令牌记录", "Grant"), text("智能体名称", "Agent name"), text("环境", "Environment"), text("使用次数", "Usage"), text("状态", "Status")]} rows={grants.map((item) => [item.grant_id, item.agent_name || "-", displayRowValue(lang, item.environment), `${item.used_count || 0}/${item.max_uses || 1}`, displayRowValue(lang, item.status)])} empty={text("暂无外部注册记录", "No external registration records")} text={text} />
     </InfoPanel>
   </>;
-  if (view === "native") {
-    return <section><SectionHeading title={text("智能体管理", "Agent management")} subtitle={text("平台原生管理智能体、业务智能体申请与外部 Skill-first 注册彼此分开显示，但共享同一数据库安全边界。", "Platform-native management Agents, business Agent requests, and external Skill-first registration are shown separately while sharing one database security boundary.")} text={text} /><ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native")} options={agentViews} /><NativeAgentsPage lang={lang} me={me} capabilities={capabilities} text={text} onNotice={onNotice} embedded /></section>;
+  if (view === "native" || view === "agent-templates" || view === "expert-templates") {
+    return <section><SectionHeading title={text("智能体管理", "Agent management")} subtitle={text("平台原生管理智能体、业务智能体申请与外部 Skill-first 注册彼此分开显示，但共享同一数据库安全边界。", "Platform-native management Agents, business Agent requests, and external Skill-first registration are shown separately while sharing one database security boundary.")} text={text} /><ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native" | "agent-templates" | "expert-templates")} options={agentViews} /><NativeAgentsPage key={view} templateKind={view === "expert-templates" ? "EXPERT" : view === "agent-templates" ? "BUSINESS" : undefined} lang={lang} me={me} capabilities={capabilities} text={text} onNotice={onNotice} embedded /></section>;
   }
   if (view === "external") {
-    return <section><SectionHeading title={text("智能体管理", "Agent management")} subtitle={text("外部智能体通过一次性注册令牌接入，适用于 OpenClaw、Hermes 等 Skill-first Agent。", "External Agents join with a one-time enrollment Token, including Skill-first Agents such as OpenClaw and Hermes.")} text={text} /><ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native")} options={agentViews} />{externalRegistration}</section>;
+    return <section><SectionHeading title={text("智能体管理", "Agent management")} subtitle={text("外部智能体通过一次性注册令牌接入，适用于 OpenClaw、Hermes 等 Skill-first Agent。", "External Agents join with a one-time enrollment Token, including Skill-first Agents such as OpenClaw and Hermes.")} text={text} /><ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native" | "agent-templates" | "expert-templates")} options={agentViews} />{externalRegistration}</section>;
   }
   return (
     <section>
@@ -6828,7 +7084,7 @@ function AgentsPage({
         )}
         text={text}
       />
-      <ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native")} options={agentViews} />
+      <ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native" | "agent-templates" | "expert-templates")} options={agentViews} />
       {permissionsAgent && <AgentPermissionsDialog key={permissionsAgent} agentId={permissionsAgent} text={text} onClose={() => setPermissionsAgent("")} />}
       <InfoPanel
           title={text("已注册智能体", "Registered Agents")}
@@ -7130,6 +7386,7 @@ function Channels({
   const [showCommandPanel, setShowCommandPanel] = useState(false);
   const composerRef = useRef<ChannelComposerHandle>(null);
   const channelEpoch = useRef(0);
+  const messageRefresh = useRef(0);
   const currentChannel = useRef("");
   const sendLock = useRef(false);
   const refreshTimers = useRef<number[]>([]);
@@ -7200,15 +7457,20 @@ function Channels({
         return {};
       }
     };
+    // The message stream must not wait for slower management panels.
+    const refresh = ++messageRefresh.current;
+    void optional(`/api/channels/${id}/messages`).then((value) => {
+      if (isCurrent() && refresh === messageRefresh.current) {
+        setMessages(Array.isArray(value.items) ? value.items.slice().reverse() : []);
+      }
+    });
     const [
-      messageValue,
       memberValue,
       threadValue,
       summaryValue,
       actionValue,
       candidateValue,
     ] = await Promise.all([
-      optional(`/api/channels/${id}/messages`),
       optional(`/api/channels/${id}/members`),
       optional(`/api/channels/${id}/threads`),
       optional(`/api/channels/${id}/summary`),
@@ -7216,7 +7478,6 @@ function Channels({
       optional(`/api/channels/${id}/memory-candidates`),
     ]);
     if (!isCurrent()) return;
-    setMessages((messageValue.items || []).reverse());
     setMembers(memberValue.items || []);
     setThreads(threadValue.items || []);
     setSummary(summaryValue);
@@ -7352,9 +7613,19 @@ function Channels({
       );
       if (epoch !== channelEpoch.current) return;
       setBody((current) => current === body ? "" : current);
-      // Keep the Channel visible immediately after the durable POST. Refreshing
-      // the full Channel surface can be slower than sending, and the bounded
-      // polling below already picks up Agent responses.
+      // Render only the server-confirmed message. The readback supplies the
+      // authoritative timestamp and sender metadata without duplicating it.
+      if (result.message_id && result.channel_id === selected.channel_id && typeof result.body === "string") {
+        const sender = members.find((item) => item.principal_id === result.principal_id);
+        const sent = {
+          message_id: result.message_id, principal_id: result.principal_id,
+          message_type: result.message_type, body_text: result.body, thread_id: threadId,
+          sender_display_name: sender?.display_name || text("我", "Me"),
+          sender_principal_type: sender?.principal_type || "HUMAN",
+        };
+        setMessages((items) => items.some((item) => item.message_id === sent.message_id)
+          ? items : [...items, sent]);
+      }
       void loadSelected(selected);
       const dispatches = Array.isArray(result.agent_dispatches) ? result.agent_dispatches : [];
       const dispatchErrors = Array.isArray(result.agent_dispatch_errors) ? result.agent_dispatch_errors : [];

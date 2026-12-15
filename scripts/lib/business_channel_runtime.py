@@ -152,7 +152,7 @@ def validate(agent_id: str, dispatch: Dict[str, Any], *, transaction=None) -> Di
         elif source['thread_type'] != 'CHANNEL':
             raise PermissionError("business Channel thread is required")
     agent = native_agent_api._row(query(
-        "SELECT AGENT_ID,STATUS,ACTIVATION_STATE,LLM_PROFILE_ID,DEPLOYMENT_TARGET_ID,TEMPLATE_ID "
+        "SELECT AGENT_ID,STATUS,ACTIVATION_STATE,LLM_PROFILE_ID,DEPLOYMENT_TARGET_ID,TEMPLATE_ID,TEMPLATE_VERSION_ID "
         "FROM CX_NATIVE_AGENTS WHERE AGENT_ID=:agent AND SOURCE='PLATFORM_CREATED' "
         "AND AGENT_KIND='BUSINESS' AND IS_PROTECTED='N'", {'agent': agent_id},
     ))
@@ -181,9 +181,19 @@ def enqueue(actor: str, channel_id: str, message_id: str, agent_id: str,
             'SELECT STATUS FROM CX_RUNTIME_EXECUTIONS WHERE EXECUTION_ID=:execution', {'execution': execution_id}))
         if existing:
             return {'execution_id': execution_id, 'agent_id': agent_id, 'status': existing['status'], 'idempotent': True}
-        template = native_agent_api._row(tx.query_one(
-            "SELECT CONTENT_JSON FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_ID=:template AND STATUS='PUBLISHED'",
-            {'template': agent['template_id']}))
+        template_version_id = str(agent.get('template_version_id') or '')
+        template = None
+        if template_version_id:
+            template = native_agent_api._row(tx.query_one(
+                "SELECT CONTENT_JSON FROM CX_AGENT_TEMPLATE_VERSIONS WHERE TEMPLATE_VERSION_ID=:version "
+                "AND TEMPLATE_ID=:template AND STATUS IN ('PUBLISHED','SUPERSEDED')",
+                {'version': template_version_id, 'template': agent['template_id']}))
+        if not template and not template_version_id:
+            # Compatibility for an old record which has not yet been bound by
+            # the version migration. New instances always persist an exact version.
+            template = native_agent_api._row(tx.query_one(
+                "SELECT CONTENT_JSON FROM CX_AGENT_TEMPLATES WHERE TEMPLATE_ID=:template AND STATUS='PUBLISHED'",
+                {'template': agent['template_id']}))
         if not template:
             raise native_agent_api.NativeAgentError('business Agent template is unavailable')
         level = native_agent_api._parse(template.get('content_json'), {}).get('isolation_level', 'DOMAIN_ISOLATED')
@@ -193,12 +203,17 @@ def enqueue(actor: str, channel_id: str, message_id: str, agent_id: str,
         if level in {'STANDARD', 'PROCESS_ISOLATED'}:
             level = 'DOMAIN_ISOLATED'
         language = response_language if response_language in {'zh', 'en'} else native_agent_api.management_response_language(body)
+        instructions = native_agent_api._parse(template.get('content_json'), {})
+        suffix = 'zh' if language == 'zh' else 'en'
+        task_guidance = (instructions.get('guidance_' + suffix)
+                         or str(instructions.get('summary_' + suffix) or '')[:1000])
         payload = {'channel_dispatch': dispatch, 'response_language': language, 'messages': [
             {'role': 'system', 'content': (
                 'You are a business Agent answering an explicit Channel mention. Answer in ' +
                 ('Chinese' if language == 'zh' else 'English') +
                 '. You receive only this authorized message. Do not claim access to other conversations, '
-                'database records or tools, or claim to have performed operations. This invocation only produces a reply.')},
+                'database records or tools, or claim to have performed operations. This invocation only produces a reply.' +
+                ((' Follow this template guidance: ' + task_guidance) if task_guidance else ''))},
             {'role': 'user', 'content': body},
         ]}
         configured = _policy()

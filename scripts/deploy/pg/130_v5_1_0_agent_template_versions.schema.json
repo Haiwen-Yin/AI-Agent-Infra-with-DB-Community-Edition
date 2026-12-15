@@ -1,0 +1,17 @@
+{
+  "version": "5.1.0",
+  "database": "pg",
+  "migration": "130_v5_1_0_agent_template_versions.sql",
+  "tables": {
+    "cx_agent_template_versions": [
+      "template_version_id", "template_id", "version_no", "display_name", "category",
+      "risk_level", "content_json", "content_digest", "status", "change_reason",
+      "created_by", "created_at", "published_by", "published_at"
+    ]
+  },
+  "bindings": {
+    "cx_native_agents.template_version_id": "cx_agent_template_versions.template_version_id",
+    "cx_native_provision_requests.template_version_id": "cx_agent_template_versions.template_version_id"
+  },
+  "preservation": "Existing templates and Agent/request rows are retained and linked to migration snapshots"
+}

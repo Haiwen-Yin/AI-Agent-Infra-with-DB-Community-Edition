@@ -278,10 +278,17 @@ def test_v442_all_cursor_pagers_are_single_line():
     assert "width: 48px" in css
 
 
+def _external_registration(ui):
+    # Scope the checks to the JSX fragment, independent of subsequent routes.
+    fragment, end, _ = ui.split("const externalRegistration = <>", 1)[1].partition("\n  </>;")
+    assert end
+    return fragment
+
+
 def test_v442_external_registration_is_agent_named_and_never_runtime_prefilled():
     root = Path(__file__).resolve().parents[1]
     ui = (root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
-    external = ui.split("const externalRegistration =", 1)[1].split('if (view === "native")', 1)[0]
+    external = _external_registration(ui)
     assert 'text("外部注册策略", "External registration policy")' in external
     assert 'text("智能体名称", "Agent name")' in external
     assert 'name="runtime"' not in external
@@ -292,7 +299,7 @@ def test_v442_external_registration_is_agent_named_and_never_runtime_prefilled()
 def test_v442_external_status_does_not_render_runtime_as_a_registration_field():
     root = Path(__file__).resolve().parents[1]
     ui = (root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
-    external = ui.split("const externalRegistration =", 1)[1].split('if (view === "native")', 1)[0]
+    external = _external_registration(ui)
     status = external.split('title={text("外部注册策略"', 1)[1].split('</InfoPanel>', 1)[0]
     assert 'name="runtime"' not in status
     assert 'name="agent_name"' not in status
@@ -322,7 +329,7 @@ def test_v442_form_labels_and_multiline_fields_are_stable_and_external_agent_for
     root = Path(__file__).resolve().parents[1]
     ui = (root / "web" / "src" / "App.tsx").read_text(encoding="utf-8")
     css = (root / "web" / "src" / "app.css").read_text(encoding="utf-8")
-    external = ui.split("const externalRegistration =", 1)[1].split("if (view === \"native\")", 1)[0]
+    external = _external_registration(ui)
     assert 'name="agent_name" autoComplete="off" required' in external
     assert 'name="runtime"' not in external
     assert 'name="agent_name" required' in ui

@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.0.8 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.1.0 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -49,7 +49,7 @@ except ModuleNotFoundError as exc:
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.0.8"
+VERSION = "5.1.0"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -1879,6 +1879,7 @@ class NativeAgentRequestBody(BaseModel):
     agent_name: str = Field(min_length=1, max_length=256)
     owner_principal_id: str = Field(min_length=1, max_length=128)
     template_key: str = Field(min_length=1, max_length=128)
+    template_version_id: str = Field(default="", max_length=256)
     provider_profile_id: str = Field(default="", max_length=128)
     deployment_target_id: str = Field(default="DT_LOCAL_MANAGED", max_length=128)
     isolation_level: str = Field(default="DOMAIN_ISOLATED", max_length=32)
@@ -1889,6 +1890,28 @@ class NativeAgentRequestBody(BaseModel):
 
 class NativeAgentDecisionBody(BaseModel):
     decision: str = Field(min_length=1, max_length=32)
+    reason: str = Field(min_length=3, max_length=2000)
+
+
+class AgentTemplateDraftBody(BaseModel):
+    template_kind: str = "BUSINESS"
+    template_key: str = Field(min_length=2, max_length=128)
+    display_name: str = Field(min_length=1, max_length=256)
+    category: str = Field(min_length=1, max_length=64)
+    risk_level: str = Field(default="LOW", max_length=32)
+    content: Dict[str, Any] = Field(default_factory=dict)
+    reason: str = Field(min_length=3, max_length=2000)
+
+
+class AgentTemplateReasonBody(BaseModel):
+    reason: str = Field(min_length=3, max_length=2000)
+
+
+class PortalAgentTemplateRequestBody(BaseModel):
+    template_key: str = Field(min_length=1, max_length=128)
+    template_version_id: str = Field(min_length=1, max_length=256)
+    agent_name: str = Field(min_length=1, max_length=256)
+    purpose: str = Field(min_length=1, max_length=2000)
     reason: str = Field(min_length=3, max_length=2000)
 
 
@@ -3155,6 +3178,60 @@ def native_agent_templates(
         raise _identity_http_error(exc, "Agent templates are unavailable") from exc
 
 
+@app.get("/api/agent-template-versions")
+def native_agent_template_versions(
+    limit: int = 200,
+    template_kind: str = "BUSINESS",
+    session: Dict[str, Any] = Depends(require_action("agents.read")),
+) -> Dict[str, Any]:
+    try:
+        items = native_agent_api.list_template_versions(str(session["principal_id"]), limit, template_kind)
+        return {"items": items, "count": len(items)}
+    except Exception as exc:
+        raise _identity_http_error(exc, "Agent template versions are unavailable") from exc
+
+
+@app.post("/api/agent-templates/drafts")
+def native_agent_template_draft(
+    body: AgentTemplateDraftBody,
+    session: Dict[str, Any] = Depends(require_action("agents.manage")),
+) -> Dict[str, Any]:
+    try:
+        return native_agent_api.create_template_draft(
+            str(session["principal_id"]), template_key=body.template_key, template_kind=body.template_kind,
+            display_name=body.display_name, category=body.category,
+            risk_level=body.risk_level, content=body.content, reason=body.reason,
+        )
+    except Exception as exc:
+        raise _identity_http_error(exc, "Agent template draft was rejected") from exc
+
+
+@app.post("/api/agent-template-versions/{version_id}/publish")
+def native_agent_template_publish(
+    version_id: str,
+    body: AgentTemplateReasonBody,
+    session: Dict[str, Any] = Depends(require_action("agents.manage")),
+) -> Dict[str, Any]:
+    try:
+        return native_agent_api.publish_template_version(
+            str(session["principal_id"]), version_id, body.reason,
+        )
+    except Exception as exc:
+        raise _identity_http_error(exc, "Agent template version could not be published") from exc
+
+
+@app.post("/api/agent-templates/{template_id}/retire")
+def native_agent_template_retire(
+    template_id: str,
+    body: AgentTemplateReasonBody,
+    session: Dict[str, Any] = Depends(require_action("agents.manage")),
+) -> Dict[str, Any]:
+    try:
+        return native_agent_api.retire_template(str(session["principal_id"]), template_id, body.reason)
+    except Exception as exc:
+        raise _identity_http_error(exc, "Agent template could not be retired") from exc
+
+
 @app.get("/api/deployment-targets")
 def deployment_targets(
     limit: int = 100,
@@ -3695,6 +3772,29 @@ def knowledge_graph(
         raise _identity_http_error(exc, "Knowledge graph is unavailable") from exc
 
 
+@app.get("/api/knowledge/search")
+def knowledge_retrieval_search(
+    q: str, strategy: str = "hybrid", limit: int = 20,
+    session: Dict[str, Any] = Depends(require_action("knowledge.read")),
+) -> Dict[str, Any]:
+    """Explain a current user's authorized retrieval without invoking a model."""
+    from lib import knowledge_grounding
+    actor = str(session["principal_id"])
+    try:
+        result = knowledge_grounding.search(
+            actor, actor, q, limit=max(1, min(int(limit), 20)), strategy=strategy.lower(),
+        )
+        # Search cards carry authorized metadata and evidence references.
+        # Source text remains behind the existing citation/detail reader.
+        return knowledge_grounding.search_cards(result, q)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Knowledge access is unavailable") from exc
+    except knowledge_grounding.GroundingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Knowledge search is unavailable") from exc
+
+
 @app.get("/api/memory/inventory")
 def memory_inventory(
     page_size: int = 20, cursor: str = "", keyword: str = "", memory_type: str = "",
@@ -4165,6 +4265,30 @@ def executive_wallboard(definition_id: str = "", session: Dict[str, Any] = Depen
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except Exception as exc:
         raise _identity_http_error(exc, "Executive wallboard is unavailable", identity_status=503) from exc
+
+
+@app.get("/api/wallboard/drilldown")
+def executive_wallboard_drilldown(
+    section: str,
+    definition_id: str = Query("", max_length=128),
+    page_size: int = Query(20, ge=20, le=100),
+    cursor: str = Query("", max_length=256),
+    session: Dict[str, Any] = Depends(require_action("wallboard.read")),
+) -> Dict[str, Any]:
+    """Return row details only when both wallboard and source permissions allow."""
+    try:
+        return model_usage_api.wallboard_drilldown(
+            str(session["principal_id"]), section, definition_id=definition_id,
+            page_size=page_size, cursor=cursor,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Wallboard drill-down is outside the authorized scope") from exc
+    except cursor_pagination.CursorError as exc:
+        raise HTTPException(status_code=422, detail="Wallboard drill-down cursor is invalid") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="Wallboard drill-down section is invalid") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Wallboard drill-down is unavailable", identity_status=503) from exc
 
 
 @app.post("/api/llm-provider-profiles")
@@ -4944,6 +5068,7 @@ def agent_provision_request(
             provider_profile_id=body.provider_profile_id,
             target_id=body.deployment_target_id, isolation_level=body.isolation_level,
             classification=body.classification, purpose=body.purpose, reason=body.reason,
+            template_version_id=body.template_version_id,
         )
     except Exception as exc:
         raise _identity_http_error(exc, "Agent provisioning request was denied") from exc
@@ -7475,6 +7600,54 @@ def _portal_continuity_action(action: str):
                 raise HTTPException(503, detail='Portal lease service unavailable') from exc
         return session
     return authorize
+
+
+@app.get("/portal/api/agent-templates")
+def portal_native_agent_templates(
+    session: Dict[str, Any] = Depends(_portal_continuity_action("agents.read")),
+) -> Dict[str, Any]:
+    try:
+        items = native_agent_api.list_template_versions(str(session["principal_id"]), 200, "EXPERT", published_only=True)
+        public_items = [{key: item.get(key) for key in (
+            "template_id", "template_key", "template_version_id", "version_no", "display_name",
+            "category", "risk_level", "content_json", "content_digest", "status",
+        )} for item in items if str(item.get("status") or "").upper() == "PUBLISHED"
+            and item.get("template_kind") == "EXPERT"
+            and item.get("template_status") == "PUBLISHED"]
+        for entry in public_items:
+            content = native_agent_api._parse(entry["content_json"], {})
+            if isinstance(content, dict):
+                visible = {k: v for k, v in content.items() if k in ("summary_zh", "summary_en")}
+                entry["content_json"] = (visible if isinstance(entry["content_json"], dict)
+                                         else json.dumps(visible, ensure_ascii=False))
+        return {"items": public_items, "count": len(public_items)}
+    except Exception as exc:
+        raise _identity_http_error(exc, "Available Agent templates are unavailable") from exc
+
+
+@app.post("/portal/api/agent-template-requests")
+def portal_native_agent_template_request(
+    body: PortalAgentTemplateRequestBody,
+    session: Dict[str, Any] = Depends(_portal_continuity_action("agents.enroll")),
+) -> Dict[str, Any]:
+    try:
+        actor = str(session["principal_id"])
+        version = next((item for item in native_agent_api.list_templates(actor, 200)
+                        if str(item.get("template_key")) == body.template_key), None)
+        if not version:
+            raise PermissionError("Agent template is unavailable")
+        content = native_agent_api._parse(version.get("content_json"), {})
+        return native_agent_api.create_request(
+            actor, agent_name=body.agent_name, owner_principal_id=actor,
+            template_key=body.template_key, provider_profile_id="",
+            target_id="DT_LOCAL_MANAGED",
+            isolation_level=str(content.get("isolation_level") or "DOMAIN_ISOLATED"),
+            classification=str(content.get("classification") or "INTERNAL"),
+            purpose=body.purpose, reason=body.reason,
+            template_version_id=body.template_version_id,
+        )
+    except Exception as exc:
+        raise _identity_http_error(exc, "Agent template request was not accepted") from exc
 
 
 @app.get('/portal/continuity', include_in_schema=False)

@@ -12,6 +12,26 @@ from product_delivery import acceptance_targets
 from lib import task_step_timestamps
 
 
+@pytest.mark.parametrize('definition', (
+    "CHECK (((source_kind)::text = ANY ((ARRAY['DOCUMENT'::character varying, 'GITHUB'::character varying, 'STATUSPAGE'::character varying])::text[])))",
+    "CHECK ((source_kind)::text = ANY (ARRAY['DOCUMENT'::character varying::text, 'GITHUB'::character varying::text, 'STATUSPAGE'::character varying::text]))",
+))
+def test_v504_pg_predecessor_checks_widened_source_kind_before_repair(definition):
+    from pathlib import Path
+    class Cursor:
+        def execute(self, *_args): pass
+        def fetchone(self): return True, definition, True
+    assert runner._step_objects_complete(Cursor(), 'pg', Path('119_v5_0_4_incident_sources.sql'), version='5.1.0')
+
+
+def test_v504_pg_predecessor_rejects_invalid_widened_source_kind():
+    from pathlib import Path
+    class Cursor:
+        def execute(self, *_args): pass
+        def fetchone(self): return True, "CHECK (source_kind IN ('DOCUMENT','GITHUB'))", True
+    assert not runner._step_objects_complete(Cursor(), 'pg', Path('119_v5_0_4_incident_sources.sql'), version='5.1.0')
+
+
 @pytest.mark.parametrize('database', ('pg', 'oracle', 'yashandb'))
 def test_task_step_times_are_additive_nullable_and_required(database, tmp_path):
     name, sql, facts = generator().render(database, 117)

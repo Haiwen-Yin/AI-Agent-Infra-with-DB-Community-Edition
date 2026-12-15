@@ -99,7 +99,24 @@ body{background:var(--cx-canvas);color:var(--cx-text);font-family:var(--cx-font-
 #knowledgeDialog form{display:flex;gap:8px;align-items:center;margin-bottom:12px}
 #knowledgeDialog h3,#knowledgeDialog input{flex:1;min-width:0}
 #knowledgeContent{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit}
+#knowledgeResults small{display:block;margin-top:5px;line-height:1.5;overflow-wrap:anywhere}
+#selectedKnowledge{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left}
+#agentTemplateDialog{width:min(680px,calc(100% - 32px));max-height:88vh;overflow:auto;border:1px solid var(--cx-border);border-radius:10px;background:var(--cx-surface-strong);color:var(--cx-text-primary);padding:20px;box-shadow:0 24px 72px rgba(9,25,34,.24)}
+#agentTemplateDialog::backdrop{background:rgba(10,22,27,.46);backdrop-filter:blur(2px)}
+#agentTemplateDialog>form:first-child{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--cx-border);padding-bottom:10px}
+#agentTemplateDialog h3{margin:0;font-size:1.1rem}
+#agentTemplateDialog button[aria-label="Close"]{width:34px;height:34px;border:1px solid var(--cx-border);border-radius:7px;background:transparent;color:var(--cx-text-primary);font-size:20px;cursor:pointer}
+#agentTemplateDialog .cx-form-hint{line-height:1.6;color:var(--cx-text-secondary)}
+#expertForm{display:grid;gap:12px}
+#expertForm label:not([hidden]){display:grid;gap:6px;color:var(--cx-text-secondary);font-size:.9rem}
+#expertForm input,#expertForm select,#expertForm textarea{width:100%;min-height:38px;padding:8px 10px;border:1px solid var(--cx-border);border-radius:7px;background:var(--cx-surface);color:var(--cx-text-primary);font:inherit}
+#expertForm textarea{min-height:96px;resize:vertical}
+#agentTemplateSummary{min-height:24px;padding:10px 12px;border-left:3px solid var(--cx-brand-blue);border-radius:4px;background:color-mix(in srgb,var(--cx-brand-blue) 8%,transparent);line-height:1.55}
+#agentTemplateFeedback{min-height:20px;color:var(--cx-text-secondary);overflow-wrap:anywhere}
+@media(max-width:560px){#agentTemplateDialog{padding:14px}#expertForm textarea{min-height:80px}}
 #knowledgeResults,.knowledge-citations{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+#knowledgeExplanation{margin:10px 0;padding:10px 12px;border:1px solid var(--cx-border);border-radius:8px;background:var(--cx-surface);color:var(--cx-text-secondary);font-size:.86rem;line-height:1.6;overflow-wrap:anywhere}
+.knowledge-graph-evidence{margin:8px 0 0;color:var(--cx-text-primary)}
 #knowledgeResults button,.knowledge-citations button{max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;background:transparent;color:var(--cx-brand-blue);border:0;text-decoration:underline;cursor:pointer}
 .portal-detail-backdrop{position:fixed;z-index:80;inset:0;display:flex;align-items:stretch;justify-content:flex-end;padding-top:72px;background:rgba(10,22,27,.28);backdrop-filter:blur(1px)}
 .portal-detail-backdrop[hidden]{display:none}
@@ -115,3 +132,13 @@ body{background:var(--cx-canvas);color:var(--cx-text);font-family:var(--cx-font-
 .portal-confirm-button.danger{border-color:var(--cx-danger);color:var(--cx-danger)}
 .portal-confirm-button:disabled{opacity:.55;cursor:not-allowed}
 @media(max-width:560px){.portal-detail-backdrop{padding-top:56px}.portal-detail-drawer{width:calc(100vw - 18px)}}
+#expertChoices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#expertChoices button{font:inherit;font-weight:600;color:var(--cx-text-primary);background:var(--cx-surface);border:1px solid var(--cx-border);border-radius:10px;padding:14px;text-align:left;cursor:pointer}
+#expertChoices button[aria-pressed=true]{border-color:var(--cx-brand-blue);box-shadow:inset 0 0 0 1px var(--cx-brand-blue);background:color-mix(in srgb,var(--cx-brand-blue) 9%,var(--cx-surface))}
+#expertChoices small{display:block;font-size:.84rem;font-weight:400;line-height:1.5;margin-top:5px;color:var(--cx-text-secondary)}
+#currentExpert{max-width:15em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#startExpertChat{border:0;border-radius:8px;background:var(--cx-brand-blue);color:white;padding:12px;font:inherit;cursor:pointer}
+#startExpertChat:disabled{opacity:.55;cursor:default}
+#agentTemplateSummary{overflow-wrap:anywhere}
+#agentTemplateFeedback:empty{display:none}
+@media(max-width:480px){#expertChoices button{padding:10px}#currentExpert{max-width:10em}}

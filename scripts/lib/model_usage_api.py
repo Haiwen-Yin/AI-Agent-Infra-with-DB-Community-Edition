@@ -538,6 +538,52 @@ def usage_summary(actor: str, limit: int = 30, resource_scope: Optional[Dict[str
     return {"items": [{str(k).lower(): v for k, v in dict(row).items()} for row in rows[:limit]], "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "scope": "authorized", "coverage": {"gateway_observed_requests": observed_requests, **external, "unknown_direct_activity": True}}
 
 
+_ACTIVITY_ACTIONS = {
+    "knowledge": ("knowledge.read", "audit.read", "security.read"),
+    "compliance": ("audit.read", "security.read"),
+    "graph_runs": ("graphs.read",),
+}
+
+
+def _activity_allowed(actor, section):
+    return all(identity_api.effective_access(actor, action).get("decision") == "ALLOW"
+               for action in _ACTIVITY_ACTIONS[section])
+
+
+def _activity(actor, definition, section, *, page_size=None, cursor=""):
+    """Read Agent-originated records only, with identical count and detail predicates."""
+    from . import cursor_pagination, monitor_api
+    scope = definition.get("scope") or {}
+    visibility, params = monitor_api._overview_agent_scope(actor, "a", scope)
+    if section == "graph_runs":
+        source, owner, key = "GRAPH_RUNS", "ACTOR_ID", "RUN_ID"
+        columns = "e.STATUS AS OUTCOME"
+        condition = "1=1"
+    else:
+        source, owner, key = "CX_SECURITY_EVENTS", "PRINCIPAL_ID", "EVENT_ID"
+        columns = "e.ACTION_NAME, e.OUTCOME"
+        condition = ("e.ACTION_NAME='CONTEXT_RETRIEVAL_OBSERVED' AND e.RESOURCE_TYPE='CONTEXT_ASSEMBLY'"
+                     if section == "knowledge" else "e.OUTCOME IN ('DENY','DENIED')")
+    where = (f" FROM {source} e JOIN AGENT_REGISTRY a ON a.AGENT_ID=e.{owner}"
+             " WHERE e.CREATED_AT >= CURRENT_TIMESTAMP - INTERVAL '1' DAY"
+             f" AND ({condition}) AND ({visibility or '1=0'})")
+    if page_size is None:
+        return int(_row(connection.execute_query_one("SELECT COUNT(*) AS CNT" + where, params))["cnt"])
+    filters = {"section": section, "scope": scope, "definition": definition["definition_id"],
+               "version": definition["version"]}
+    context = cursor_pagination.resolve(actor, "wallboard", filters, "record_id:asc", page_size, cursor)
+    context.update(principal_id=actor, resource_key="wallboard", sort_key="record_id:asc")
+    params = {**params, "lim": context["page_size"] + 1}
+    if context["position"]:
+        where += f" AND e.{key}>:after"
+        params["after"] = context["position"]["record_id"]
+    rows = connection.execute_query(
+        f"SELECT e.{key} AS RECORD_ID,a.AGENT_ID,e.CREATED_AT,{columns}" + where
+        + f" ORDER BY e.{key} FETCH FIRST :lim ROWS ONLY", params)
+    return cursor_pagination.page([_row(row) for row in rows], context,
+                                  lambda row: {"record_id": str(row["record_id"])})
+
+
 def wallboard(actor: str, definition_id: str = "") -> Dict[str, Any]:
     access = identity_api.effective_access(actor, "wallboard.read")
     if access.get("decision") != "ALLOW": raise PermissionError("wallboard permission is required")
@@ -577,9 +623,10 @@ def wallboard(actor: str, definition_id: str = "") -> Dict[str, Any]:
         # genuine, successfully queried zero.
         runtime_error = True
         runtime = {"agents": {"total": None, "online": None, "busy": None, "idle": None, "dormant": None}, "sessions": {"active": None}, "tasks": {"running_plans": None, "running_loops": None}, "stalled_count": None}
+    native_scope, native_params = monitor_api._overview_agent_scope(actor, "n", definition["scope"])
     native_agents = _row(connection.execute_query_one(
         "SELECT COUNT(*) AS TOTAL, SUM(CASE WHEN n.STATUS='ACTIVE' THEN 1 ELSE 0 END) AS ACTIVE "
-        "FROM CX_NATIVE_AGENTS n", {},
+        "FROM CX_NATIVE_AGENTS n WHERE " + native_scope, native_params,
     ))
     runtime_agents = _row(runtime.get("agents") or {})
     quota_scope, quota_params = _usage_scope(actor, "r", definition["scope"])
@@ -589,4 +636,68 @@ def wallboard(actor: str, definition_id: str = "") -> Dict[str, Any]:
             "sources": {"runtime": {"status": "UNAVAILABLE" if runtime_error else "CURRENT", "error_code": "RUNTIME_OVERVIEW_UNAVAILABLE" if runtime_error else None}, "model_usage": {"status": "CURRENT", "error_code": None}},
             "agents": {"total": runtime_metric("total"), "online": runtime_metric("online"), "busy": runtime_metric("busy"), "native_total": int(native_agents.get("total") or 0), "native_active": int(native_agents.get("active") or 0)},
             "runtime": runtime, "model_usage": usage["items"], "usage_trend": [{"day": day.isoformat(), **value} for day, value in buckets.items()], "coverage": usage["coverage"], "budget": {"policies": int(budget.get("policies") or 0), "warnings": int(budget.get("warnings") or 0), "rejections": int(budget.get("rejections") or 0)}}
+    payload["population"] = {"backend": getattr(connection, "DATABASE_DIALECT", None),
+                             **{k: v for k, v in definition["scope"].items()
+                                if k in ("organization_id", "security_domain_id")}}
+    for section in _ACTIVITY_ACTIONS:
+        if section not in payload["widgets"] or not _activity_allowed(actor, section):
+            continue
+        try:
+            payload[section] = {"count": _activity(actor, definition, section), "hours": 24}
+        except Exception:
+            payload[section] = {"count": None, "hours": 24}
+            payload["partial"] = True
+            payload["freshness"] = "DEGRADED"
     return model_governance_api.filter_wallboard_projection(payload, definition)
+
+
+def wallboard_drilldown(actor: str, section: str, *, definition_id: str = "",
+                       page_size: int = 20, cursor: str = "") -> Dict[str, Any]:
+    """Read a bounded drill-down using the published wallboard's exact scope.
+
+    A wallboard grant alone only permits aggregate metrics. Row-level detail
+    also requires the corresponding product permission, and each query applies
+    the wallboard's organization/security-domain scope server-side.
+    """
+    if identity_api.effective_access(actor, "wallboard.read").get("decision") != "ALLOW":
+        raise PermissionError("wallboard permission is required")
+    section = str(section or "").strip().lower()
+    definition = model_governance_api.resolve_wallboard_definition(actor, definition_id)
+    scope = definition.get("scope") or {}
+    if section in _ACTIVITY_ACTIONS:
+        if section not in definition["config"]["widgets"] or not _activity_allowed(actor, section):
+            raise PermissionError("activity outside the published wallboard or current permissions")
+        return {"section": section, "definition_id": definition["definition_id"],
+                "definition_version": definition["version"], "scope": "authorized",
+                **_activity(actor, definition, section, page_size=page_size, cursor=cursor)}
+    required = {
+        "agents": "agents.read",
+        "tasks": "tasks.read",
+        "model_usage": "model_usage.read",
+    }.get(section)
+    if not required:
+        raise ValueError("wallboard drill-down section is unsupported")
+    widget = {"agents": "agent_overview", "tasks": "runtime", "model_usage": "model_usage"}[section]
+    if widget not in definition["config"]["widgets"]:
+        raise PermissionError("detail is outside the published wallboard")
+    if identity_api.effective_access(actor, required).get("decision") != "ALLOW":
+        raise PermissionError(f"{required} permission is required for row-level drill-down")
+    if section == "agents":
+        from . import monitor_api
+        result = monitor_api.get_agent_health_cursor(
+            actor, page_size=page_size, cursor=cursor, resource_scope=scope,
+        )
+    elif section == "tasks":
+        from . import task_plan_api
+        result = task_plan_api.list_plans_cursor(
+            actor, page_size=page_size, cursor=cursor, resource_scope=scope,
+        )
+    else:
+        result = usage_summary(actor, limit=min(max(int(page_size or 20), 1), 100), resource_scope=scope)
+    return {
+        "section": section,
+        "definition_id": definition["definition_id"],
+        "definition_version": definition["version"],
+        "scope": "authorized",
+        **result,
+    }

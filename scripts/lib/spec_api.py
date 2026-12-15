@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Community Edition - Spec API
+"""AI Agent Infra v5.1.0 - Community Edition - Spec API
 
 Spec Driven Development: create/manage specification documents with plan linkage and validation.
 """

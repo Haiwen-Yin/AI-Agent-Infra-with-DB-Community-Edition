@@ -390,6 +390,13 @@ def test_global_relationship_graph_keeps_edge_endpoints_and_all_entity_types():
     assert "str(src) not in known_nodes" in graph_all
 
 
+def test_portal_chat_keeps_expert_and_knowledge_controls_without_handoff():
+    chat = (TEMPLATES_DIR / "portal_chat.html").read_text(encoding="utf-8")
+    assert 'id="currentExpert"' in chat
+    assert 'onclick="openKnowledge()"' in chat
+    assert "/portal/continuity" not in chat
+
+
 def test_portal_chat_stream_is_not_buffered_by_compatibility_layers():
     web_app = (TEMPLATES_DIR.parent.parent / "web_app.py").read_text(encoding="utf-8")
     server = SERVER_PATH.read_text(encoding="utf-8")

@@ -1,0 +1,17 @@
+{
+  "version": "5.1.0",
+  "database": "yashandb",
+  "migration": "128_v5_1_0_agent_template_versions.sql",
+  "tables": {
+    "CX_AGENT_TEMPLATE_VERSIONS": [
+      "TEMPLATE_VERSION_ID", "TEMPLATE_ID", "VERSION_NO", "DISPLAY_NAME", "CATEGORY",
+      "RISK_LEVEL", "CONTENT_JSON", "CONTENT_DIGEST", "STATUS", "CHANGE_REASON",
+      "CREATED_BY", "CREATED_AT", "PUBLISHED_BY", "PUBLISHED_AT"
+    ]
+  },
+  "bindings": {
+    "CX_NATIVE_AGENTS.TEMPLATE_VERSION_ID": "CX_AGENT_TEMPLATE_VERSIONS.TEMPLATE_VERSION_ID",
+    "CX_NATIVE_PROVISION_REQUESTS.TEMPLATE_VERSION_ID": "CX_AGENT_TEMPLATE_VERSIONS.TEMPLATE_VERSION_ID"
+  },
+  "preservation": "Existing templates and Agent/request rows are retained and linked to migration snapshots"
+}

@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.0.8 - Community Edition - Memory API
+"""AI Agent Infra v5.1.0 - Community Edition - Memory API
 
 Unified memory management using oracledb with bind variables.
 Operates on the ENTITIES table (ENTITY_TYPE='MEMORY').

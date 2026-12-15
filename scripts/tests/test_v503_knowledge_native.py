@@ -228,11 +228,28 @@ def native_target():
         receipt=json.loads((receipt_root/'native-copy-result.json').read_text())
         assert receipt['target']==target['key'] and receipt['status']=='VERIFIED_APPLICATION_COPY'
         assert receipt['native_security_verified'] and receipt['exact_row_values_verified']
-        assert receipt['exact_stored_definitions_verified'] and not receipt['full_pdb_clone']
+        assert receipt['exact_stored_definitions_verified']
         actual=connection.execute_query_one('SELECT CON_ID,OID,RAWTOHEX(CON_UID) AS UID,NAME FROM V$PDBS')
-        assert {k:(int(actual[k]) if k in {'con_id','oid'} else actual[k])
-                for k in ('con_id','oid','uid','name')}==receipt['native_identity']
-        assert actual['name'].upper()==target['name'].upper()
+        actual_identity={k:(int(actual[k]) if k in {'con_id','oid'} else actual[k])
+                         for k in ('con_id','oid','uid','name')}
+        assert actual_identity['name'].upper()==target['name'].upper()
+        session=connection.execute_query_one("SELECT SYS_CONTEXT('USERENV','CON_NAME') AS PDB_NAME, USER AS LOGIN_NAME, VERSION FROM V$INSTANCE")
+        assert session['pdb_name'].upper()==target['name'].upper() and session['login_name']==target['owner']
+        assert all(actual_identity[key]==receipt['native_identity'][key]
+                   for key in ('con_id','uid','name'))
+        if actual_identity['oid'] != -1 or not receipt['full_pdb_clone']:
+            assert actual_identity['oid']==receipt['native_identity']['oid']
+        if receipt['full_pdb_clone']:
+            clone_path=receipt_root/'pdb-clone-result.json'
+            clone=json.loads(clone_path.read_text())
+            assert hashlib.sha256(clone_path.read_bytes()).hexdigest()==receipt['clone_result_sha256']
+            assert clone['status']=='CLONED_VERIFIED' and clone['target']==target['key']
+            assert clone['source_name']==target['source'] and clone['target_status']=='OPEN'
+            clone_identity=clone['target_identity'].split('|')
+            assert int(clone_identity[0])==actual_identity['con_id']
+            assert clone_identity[3].upper()==actual_identity['name'].upper()
+            assert int(clone_identity[1])==receipt['native_identity']['oid']
+            assert clone_identity[2]==actual_identity['uid']
     else:
         pytest.fail('Extend exact native identity checks before selecting another backend')
     product=product_identity.identity()
@@ -1026,7 +1043,7 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                     keyword, _, rest = sql.partition(' ')
                     assert keyword in {'SELECT','WITH'}
                     executed=keyword+' /* '+marker+' */ '+rest
-                    cache_statements[sql]=(marker,executed)
+                    cache_statements.setdefault(sql,(marker,executed))
                 started=time.monotonic()
                 rows=original(executed,params)
                 if 'AS CHANNEL_SCORE' in sql:
@@ -1119,7 +1136,8 @@ def test_native_relation_tag_fulltext_and_graph_contribute_with_dual_authority(n
                             plan=observed_plans[sql]))
                         continue
                     cached=original('SELECT SQL_ID,CHILD_NUMBER,PLAN_HASH_VALUE,EXECUTIONS,SQL_FULLTEXT FROM V$SQL '
-                        'WHERE SQL_TEXT LIKE :prefix',dict(prefix=executed.split(' */ ',1)[0]+' */%'))
+                        'WHERE SQL_TEXT LIKE :prefix AND EXECUTIONS>0',
+                        dict(prefix=executed.split(' */ ',1)[0]+' */%'))
                     cached=[row for row in cached if row['sql_fulltext']==executed and int(row['executions'])>0]
                     assert cached,'The exact executed native cursor must be present'
                     # Native cache may retain several plans for the same SQL.
