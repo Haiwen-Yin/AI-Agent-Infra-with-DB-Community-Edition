@@ -106,6 +106,28 @@ def test_linux_adapter_rejects_host_root_and_incomplete_evidence():
     assert result["enforcement_mode"] == "UNVERIFIED"
 
 
+def test_linux_evidence_binds_inner_uid_lease_to_dynamic_host_identity():
+    try:
+        from shared.lib.deployment_adapters import verify_linux_sandbox_evidence
+    except ModuleNotFoundError:
+        from lib.deployment_adapters import verify_linux_sandbox_evidence
+    evidence = {
+        "backend": "bwrap", "uid": "63762", "gid": "63762",
+        "sandbox_uid": 200001, "sandbox_gid": 200001,
+        "host_identity": "systemd-dynamic-user", "evidence_ref": "systemd://unit/123",
+        "seccomp": True, "readonly_rootfs": True, "private_proc": True,
+        "private_namespaces": {name: True for name in ("pid", "mnt", "net", "user", "ipc", "uts")},
+        "no_new_privileges": True, "cap_eff": "0",
+        "cgroup_limits": {"memory.max": "67108864", "pids.max": "16"},
+        "network_default_deny": True,
+        "boundaries": ["process", "filesystem", "ipc", "network", "resource", "credential"],
+    }
+    assert verify_linux_sandbox_evidence(evidence, expected_uid=200001,
+                                         expected_gid=200001)["verified"]
+    assert not verify_linux_sandbox_evidence(evidence, expected_uid=200002,
+                                             expected_gid=200001)["verified"]
+
+
 def test_linux_backend_builds_seccomp_and_bounded_systemd_command():
     try:
         from shared.lib.linux_runtime_backend import build_seccomp_bpf, systemd_command
@@ -120,14 +142,17 @@ def test_linux_backend_builds_seccomp_and_bounded_systemd_command():
         raise
     assert policy
     command = systemd_command(
-        "cx-agent-test.service", ("/usr/bin/bwrap", "--unshare-net"),
+        "cx-agent-test.service", ("/usr/bin/bwrap", "--unshare-net", "--uid", "200001", "--gid", "200001"),
         memory_bytes=64 * 1024 * 1024, pids=16, runtime_seconds=60,
-        cpu_quota_percent=75, uid=10001, gid=10002,
+        cpu_quota_percent=75, uid=200001, gid=200001,
+        agent_id="AGENT-1", instance_id="INSTANCE-1",
     )
     joined = " ".join(command)
     for value in (
         "MemoryMax=67108864", "TasksMax=16", "RuntimeMaxSec=60",
-        "CPUQuota=75%", "User=10001", "Group=10002", "NoNewPrivileges=yes",
+        "CPUQuota=75%", "DynamicUser=yes", "StateDirectoryMode=0700",
+        "ProtectSystem=strict", "ProtectHome=yes", "NoNewPrivileges=yes",
+        "200001", "chuanxu-runtime/agents/AGENT-1/INSTANCE-1-",
     ):
         assert value in joined
 

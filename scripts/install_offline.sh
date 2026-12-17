@@ -31,6 +31,13 @@ REQ_FILE="$PROJECT_DIR/requirements.txt"
 VENV_DIR="${CX_VENV_DIR:-$PROJECT_DIR/.venv}"
 VENV_PYTHON="$VENV_DIR/bin/python"
 
+if [[ -e "$PROJECT_DIR/platform-runtime" || -L "$PROJECT_DIR/platform-runtime" ]]; then
+    source "$PROJECT_DIR/platform-runtime/activate.sh"
+    cx_activate_platform_runtime "$PROJECT_DIR" "${DATABASE_ARGS[@]}"
+    "$PYTHON_BIN" -ISB "$PROJECT_DIR/platform-runtime/verify.py" "$CX_DATABASE_DIALECT"
+    exit 0
+fi
+
 if [ ! -d "$VENDOR_DIR" ]; then
     echo "[ERROR] vendor/ directory not found at $VENDOR_DIR"
     echo "        Run this script from the project root directory."

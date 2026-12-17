@@ -1,4 +1,4 @@
-# Runtime Isolation Contract v5.1.0
+# Runtime Isolation Contract v5.1.1
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -51,9 +51,19 @@ used.
 Initial host preparation runs as root and installs the root-owned
 `chuanxu-host-manager.service`. The service exposes only the versioned
 `chuanxu-host-manager/v1` protocol over a protected Unix socket; it does not
-accept shell text or caller-selected host paths. The Management Agent may
-coordinate requests, while a `HOST_PROVISIONER` Agent is the preferred
-executor for Agent Pool and platform-native Agent hosts.
+accept shell text or caller-selected host paths. The database UID/GID lease is
+range-checked, recorded privately, and applied inside the bubblewrap user
+namespace. systemd `DynamicUser` supplies a temporary host identity for each
+active Agent unit, while `StateDirectory` creates a private persistent
+directory per Agent Instance. The runtime creates its workspace, temporary,
+secret, and log subdirectories under that dynamic identity. Host Manager does
+not modify `/etc/passwd`, `/etc/group`, `/etc/shadow`, or `/etc/gshadow`.
+Release stops the corresponding systemd unit, verifies the unit exited, and
+removes only the DynamicUser private directory whose path matches the managed
+identity record. This lifecycle remains under `ProtectSystem=strict` and the
+existing narrow write-path boundary. The Management Agent may coordinate requests, while a
+`HOST_PROVISIONER` Agent is the preferred executor for Agent Pool and
+platform-native Agent hosts.
 
 Each Agent Instance receives a database-recorded UID/GID lease from the
 verified host range. Agent Pool activation requires a `VERIFIED` runtime host

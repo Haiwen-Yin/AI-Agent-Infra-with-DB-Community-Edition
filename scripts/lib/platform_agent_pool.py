@@ -304,20 +304,23 @@ def claim_maintenance_tasks(owner: str, limit: int = 10, lease_seconds: int = 30
     )
     claimed = []
     for row in rows:
-        token = int(row.get("fencing_token") or 1)
+        token = int(row["fencing_token"])
         changed = connection.execute(
             "UPDATE CX_PLATFORM_MAINTENANCE_TASKS SET STATUS='EXECUTING',LEASE_OWNER=:owner,"
             "LEASE_EXPIRES_AT=" + interval + ",FENCING_TOKEN=FENCING_TOKEN+1,UPDATED_AT=CURRENT_TIMESTAMP "
-            "WHERE TASK_ID=:task AND (STATUS='AUTHORIZED' OR (STATUS='EXECUTING' AND LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP))",
-            {"owner": str(owner)[:128], "task": row["task_id"]},
+            "WHERE TASK_ID=:task AND FENCING_TOKEN=:previous AND (STATUS='AUTHORIZED' OR (STATUS='EXECUTING' AND LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP))",
+            {"owner": str(owner)[:128], "task": row["task_id"], "previous": token},
         )
         if changed:
             full_task = _row(connection.execute_query_one(
                 "SELECT TASK_ID,TASK_KIND,STATUS,RISK_LEVEL,AUTONOMOUS,SCOPE_JSON,FINDING_JSON,PLAN_JSON,"
-                "LEASE_OWNER,FENCING_TOKEN FROM CX_PLATFORM_MAINTENANCE_TASKS WHERE TASK_ID=:task",
-                {"task": row["task_id"]},
+                "LEASE_OWNER,FENCING_TOKEN FROM CX_PLATFORM_MAINTENANCE_TASKS WHERE TASK_ID=:task "
+                "AND STATUS='EXECUTING' AND LEASE_OWNER=:owner AND FENCING_TOKEN=:token "
+                "AND LEASE_EXPIRES_AT>CURRENT_TIMESTAMP",
+                {"task": row["task_id"], "owner": str(owner)[:128], "token": token + 1},
             ))
-            claimed.append(full_task)
+            if full_task:
+                claimed.append(full_task)
     return claimed
 
 
@@ -329,7 +332,7 @@ def complete_maintenance_task(owner: str, task_id: str, fencing_token: int, outp
         "UPDATE CX_PLATFORM_MAINTENANCE_TASKS SET STATUS=:status,POSTFLIGHT_JSON=:output,"
         "EVIDENCE_JSON=:evidence,"
         "LEASE_EXPIRES_AT=NULL,UPDATED_AT=CURRENT_TIMESTAMP WHERE TASK_ID=:task AND STATUS='EXECUTING' "
-        "AND LEASE_OWNER=:owner AND FENCING_TOKEN=:token",
+        "AND LEASE_OWNER=:owner AND FENCING_TOKEN=:token AND LEASE_EXPIRES_AT>CURRENT_TIMESTAMP",
         {"status": status, "output": _json(output), "evidence": _json({"postflight_recorded": True}),
          "task": task_id, "owner": str(owner)[:128], "token": int(fencing_token)},
     )
@@ -987,7 +990,7 @@ def retire_node(actor: str, node_id: str, reason: str) -> Dict[str, Any]:
             "UPDATE CX_MANAGED_NODES SET STATUS='RETIRED',VALIDATION_STATE='RETIRED',REASON=:reason WHERE NODE_ID=:id",
             {"id": node_key, "reason": why[:2000]},
         )
-        _audit_tx(tx, actor, "MANAGED_NODE_RETIRE", "MANAGED_NODE", node_key, "ALLOW", why)
+        identity_api._audit_tx(tx, actor, "MANAGED_NODE_RETIRE", "MANAGED_NODE", node_key, "ALLOW", why)
         return {"node_id": node_key, "node_key": node.get("node_key"), "status": "RETIRED"}
     return connection.execute_transaction_callback(work)
 

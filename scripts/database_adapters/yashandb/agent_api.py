@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.0 - Community Edition - Agent API
+"""AI Agent Infra v5.1.1 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, and Admin/Agent separation support.
@@ -613,7 +613,7 @@ def reclaim_portal_agents(portal_node_id: str) -> int:
             try:
                 end_session(session.get("session_id"))
             except Exception:
-                _logger.warning("Unable to close stale Portal session for %s", row.get("agent_id"))
+                logger.warning("Unable to close stale Portal session for %s", row.get("agent_id"))
     return execute("""
         UPDATE AGENT_REGISTRY
         SET STATUS = 'POOL', CURRENT_USER_ID = NULL, PORTAL_NODE_ID = NULL,

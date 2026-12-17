@@ -1,4 +1,4 @@
-# API 参考 v5.1.0
+# API 参考 v5.1.1
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -14,7 +14,7 @@
 
 统一 Web 入口是 FastAPI `web_app:app`。请阅读正在运行的服务的 `/openapi.json`（或在暴露的 `/docs` 中）以获取确切的方法、请求模式和响应模式。保留的 Dashboard/Portal 路由通过按请求隔离的兼容桥接传递，并且并非全部出现在 FastAPI 模式中。其实现位于
 [visualization/server.py](../scripts/visualization/server.py)；主入口路由
-位于 [web_app.py](../scripts/web_app.py)。
+位于 `web_app` 模块。
 
 此包支持 **oracle, pg, yashandb** 和 **Community** 功能。存在 API 名称并不构成调用它的授权。每个操作都会重新检查其当前的 Principal/实例、资源权限、Domain 和能力状态。Community 在物理上排除了仅限 Enterprise 的实现。
 

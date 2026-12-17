@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.0 - Harness Template API Tests"""
+"""AI Agent Infra v5.1.1 - Harness Template API Tests"""
 
 import sys
 import os

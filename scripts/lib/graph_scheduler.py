@@ -246,32 +246,45 @@ def acquire_scheduler_lease(scheduler_id: str, group_id: str = "default", *,
         )
         if not row:
             lease_id = _id("SCHED")
+            pg = str(getattr(connection, "DATABASE_DIALECT", "")).lower() in {"pg", "postgresql"}
+            statement = (
+                "INSERT INTO GRAPH_SCHEDULER_LEASES (LEASE_ID, GROUP_ID, SCHEDULER_ID, NODE_ID, FENCING_TOKEN, STATUS, EXPIRES_AT, CREATED_AT, UPDATED_AT) "
+                "VALUES (:lease_id, :group_id, :scheduler_id, :node_id, 1, 'ACTIVE', :expires_at, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+            if pg:
+                statement += " ON CONFLICT (GROUP_ID) DO NOTHING"
             try:
-                tx.execute(
-                    "INSERT INTO GRAPH_SCHEDULER_LEASES (LEASE_ID, GROUP_ID, SCHEDULER_ID, NODE_ID, FENCING_TOKEN, STATUS, EXPIRES_AT, CREATED_AT, UPDATED_AT) "
-                    "VALUES (:lease_id, :group_id, :scheduler_id, :node_id, 1, 'ACTIVE', :expires_at, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-                    {"lease_id": lease_id, "group_id": group_id, "scheduler_id": scheduler_id, "node_id": node_id, "expires_at": expires},
-                )
+                inserted = tx.execute(statement, {"lease_id": lease_id, "group_id": group_id,
+                    "scheduler_id": scheduler_id, "node_id": node_id, "expires_at": expires})
+                if pg and inserted != 1:
+                    return None
                 return {"lease_id": lease_id, "group_id": group_id, "scheduler_id": scheduler_id, "fencing_token": 1, "expires_at": expires}
             except Exception:
+                if pg:
+                    raise
                 row = tx.query_one("SELECT LEASE_ID, SCHEDULER_ID, FENCING_TOKEN, EXPIRES_AT, STATUS FROM GRAPH_SCHEDULER_LEASES WHERE GROUP_ID = :group_id", {"group_id": group_id})
                 if not row:
                     raise
         owner = str(row.get("scheduler_id") or "")
         active = str(row.get("status") or "").upper() == "ACTIVE"
         expires_at = row.get("expires_at")
-        if active and owner != scheduler_id and expires_at:
-            parsed = expires_at if isinstance(expires_at, datetime) else None
-            if parsed and parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=timezone.utc)
-            if parsed and parsed > datetime.now(timezone.utc):
-                return None
-        next_token = int(row.get("fencing_token") or 0) + (0 if owner == scheduler_id and active else 1)
+        now = datetime.now(timezone.utc)
+        if active and not isinstance(expires_at, datetime):
+            return None
+        live = active and (expires_at if expires_at.tzinfo else
+                           expires_at.replace(tzinfo=timezone.utc)) > now
+        if live and owner != scheduler_id:
+            return None
+        previous = int(row["fencing_token"])
+        next_token = previous if live else previous + 1
+        eligibility = ("STATUS = 'ACTIVE' AND SCHEDULER_ID = :scheduler_id AND EXPIRES_AT > :lease_now"
+                       if live else "(STATUS <> 'ACTIVE' OR EXPIRES_AT <= :lease_now)")
         changed = tx.execute(
-            "UPDATE GRAPH_SCHEDULER_LEASES SET SCHEDULER_ID = :scheduler_id, NODE_ID = :node_id, FENCING_TOKEN = :fencing_token, STATUS = 'ACTIVE', EXPIRES_AT = :expires_at, UPDATED_AT = CURRENT_TIMESTAMP "
-            "WHERE LEASE_ID = :lease_id AND (SCHEDULER_ID = :scheduler_id OR STATUS <> 'ACTIVE' OR EXPIRES_AT <= :lease_now)",
+            "UPDATE GRAPH_SCHEDULER_LEASES SET SCHEDULER_ID = :scheduler_id, NODE_ID = :node_id, "
+            "FENCING_TOKEN = :fencing_token, STATUS = 'ACTIVE', EXPIRES_AT = :expires_at, UPDATED_AT = CURRENT_TIMESTAMP "
+            "WHERE LEASE_ID = :lease_id AND FENCING_TOKEN = :previous AND " + eligibility,
             {"scheduler_id": scheduler_id, "node_id": node_id, "fencing_token": next_token, "expires_at": expires,
-             "lease_id": row["lease_id"], "lease_now": datetime.now(timezone.utc).replace(tzinfo=None)},
+             "lease_id": row["lease_id"], "previous": previous, "lease_now": now.replace(tzinfo=None)},
         )
         if changed != 1:
             return None
@@ -295,7 +308,7 @@ def verify_scheduler_lease(lease_id: str, scheduler_id: str, fencing_token: int)
         if expires.tzinfo is None:
             expires = expires.replace(tzinfo=timezone.utc)
         return expires > datetime.now(timezone.utc)
-    return bool(expires)
+    return False
 
 
 def release_scheduler_lease(lease_id: str, scheduler_id: str, fencing_token: int) -> bool:

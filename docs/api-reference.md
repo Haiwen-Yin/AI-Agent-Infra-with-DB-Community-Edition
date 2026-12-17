@@ -1,4 +1,4 @@
-# API reference v5.1.0
+# API reference v5.1.1
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -19,7 +19,7 @@ request schemas and response schemas. Retained Dashboard/Portal routes pass
 through the request-local compatibility bridge and do not all appear in the
 FastAPI schema. Their implementation is in
 [visualization/server.py](../scripts/visualization/server.py); canonical routes
-are in [web_app.py](../scripts/web_app.py).
+are in the `web_app` module.
 
 This package supports **oracle, pg, yashandb** and **Community** features. Presence
 of an API name is not authority to invoke it. Every operation rechecks its

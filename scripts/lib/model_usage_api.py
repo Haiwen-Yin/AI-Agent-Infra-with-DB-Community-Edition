@@ -532,7 +532,7 @@ def stream_forward(actor: str, provider_profile_id: str, messages: List[Dict[str
 def usage_summary(actor: str, limit: int = 30, resource_scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     _scope(actor); limit = max(1, min(int(limit or 30), 100))
     visibility, params = _usage_scope(actor, resource_scope=resource_scope)
-    rows = connection.execute_query("SELECT PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,COUNT(*) AS REQUESTS,COALESCE(SUM(TOTAL_TOKENS),0) AS TOTAL_TOKENS,COALESCE(SUM(COST),0) AS COST,CURRENCY,MAX(CREATED_AT) AS LAST_SEEN FROM CX_MODEL_USAGE u WHERE " + visibility + " GROUP BY PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,CURRENCY ORDER BY LAST_SEEN DESC FETCH FIRST 100 ROWS ONLY", params)
+    rows = connection.execute_query("SELECT PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,COUNT(*) AS REQUESTS,COALESCE(SUM(TOTAL_TOKENS),0) AS TOTAL_TOKENS,CASE WHEN COUNT(COST)=COUNT(*) THEN SUM(COST) ELSE NULL END AS COST,CURRENCY,MAX(CREATED_AT) AS LAST_SEEN FROM CX_MODEL_USAGE u WHERE " + visibility + " GROUP BY PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,CURRENCY ORDER BY LAST_SEEN DESC FETCH FIRST 100 ROWS ONLY", params)
     external = model_governance_api.external_coverage(actor, resource_scope)
     observed_requests = sum(int(_row(row).get("requests") or 0) for row in rows)
     return {"items": [{str(k).lower(): v for k, v in dict(row).items()} for row in rows[:limit]], "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "scope": "authorized", "coverage": {"gateway_observed_requests": observed_requests, **external, "unknown_direct_activity": True}}
@@ -584,35 +584,75 @@ def _activity(actor, definition, section, *, page_size=None, cursor=""):
                                   lambda row: {"record_id": str(row["record_id"])})
 
 
+def _wallboard_trend(records, today):
+    """Report the coverage of bounded data, keeping incomplete prices unknown."""
+    from datetime import date, datetime, timedelta
+    from decimal import Decimal, InvalidOperation
+    buckets = {today - timedelta(days=i): dict(tokens=0, requests=0, observed=0,
+               cost=Decimal(0), currency=None, unpriced=0) for i in range(13, -1, -1)}
+    incomplete = False
+    for item in records:
+        row = _row(item)
+        created = row.get('created_at')
+        try:
+            day = (created.date() if isinstance(created, datetime) else created
+                   if isinstance(created, date) else datetime.fromisoformat(str(created).replace('Z', '+00:00')).date())
+        except (ValueError, TypeError):
+            incomplete = True
+            continue
+        bucket = buckets.get(day)
+        if bucket is None:
+            continue
+        bucket['requests'] += 1
+        bucket['observed'] += int(str(row.get('usage_provenance') or '').upper() == 'PROVIDER_REPORTED')
+        tokens = row.get('total_tokens')
+        if tokens is None:
+            bucket['tokens'] = None
+        elif bucket['tokens'] is not None:
+            bucket['tokens'] += int(tokens)
+        currency = str(row.get('currency') or '').strip().upper()
+        try:
+            price = Decimal(str(row.get('cost')))
+            if not currency or not price.is_finite():
+                raise ValueError()
+        except (InvalidOperation, ValueError):
+            bucket['unpriced'] += 1
+            continue
+        if bucket['currency'] is None:
+            bucket['currency'] = currency
+        elif bucket['currency'] != currency:
+            bucket['currency'] = 'MIXED'
+        bucket['cost'] += price
+    result = []
+    for day, values in buckets.items():
+        known = values['requests'] and not values['unpriced'] and values['currency'] != 'MIXED'
+        values['cost'] = float(values['cost']) if known else None
+        result.append(dict(day=day.isoformat(), **values))
+    return result, incomplete
+
+
+def _bounded_trend(rows, today):
+    trend, malformed = _wallboard_trend(rows[:2000], today)
+    truncated = len(rows) > 2000
+    return trend, dict(status="PARTIAL" if truncated or malformed else "CURRENT",
+                       truncated=truncated, row_limit=2000, malformed=malformed)
+
+
 def wallboard(actor: str, definition_id: str = "") -> Dict[str, Any]:
     access = identity_api.effective_access(actor, "wallboard.read")
     if access.get("decision") != "ALLOW": raise PermissionError("wallboard permission is required")
     definition = model_governance_api.resolve_wallboard_definition(actor, definition_id)
     usage = usage_summary(actor, 10, definition["scope"])
     visibility, params = _usage_scope(actor, resource_scope=definition["scope"])
-    trend_rows = connection.execute_query(
-        "SELECT CREATED_AT,TOTAL_TOKENS,COST,USAGE_PROVENANCE FROM CX_MODEL_USAGE "
-        "u WHERE " + visibility + " ORDER BY CREATED_AT DESC FETCH FIRST 2000 ROWS ONLY",
-        params,
-    )
-    from datetime import date, datetime, timedelta
+    from datetime import date, timedelta
     today = date.today()
-    buckets = {today - timedelta(days=offset): {"tokens": 0, "cost": 0.0, "requests": 0, "observed": 0} for offset in range(13, -1, -1)}
-    for item in trend_rows:
-        row = _row(item)
-        created = row.get("created_at")
-        if isinstance(created, datetime): day = created.date()
-        elif isinstance(created, date): day = created
-        else:
-            try: day = datetime.fromisoformat(str(created).replace("Z", "+00:00")).date()
-            except (TypeError, ValueError): continue
-        bucket = buckets.get(day)
-        if bucket is None: continue
-        bucket["requests"] += 1
-        bucket["tokens"] += int(row.get("total_tokens") or 0)
-        try: bucket["cost"] += float(row.get("cost") or 0)
-        except (TypeError, ValueError): pass
-        if str(row.get("usage_provenance") or "").upper() == "PROVIDER_REPORTED": bucket["observed"] += 1
+    trend_rows = connection.execute_query(
+        "SELECT CREATED_AT,TOTAL_TOKENS,COST,CURRENCY,USAGE_PROVENANCE FROM CX_MODEL_USAGE "
+        "u WHERE (" + visibility + ") AND u.CREATED_AT >= :trend_since "
+        "ORDER BY CREATED_AT DESC FETCH FIRST 2001 ROWS ONLY",
+        dict(params, trend_since=today - timedelta(days=13)),
+    )
+    trend, trend_source = _bounded_trend(trend_rows, today)
     from . import monitor_api
     runtime_error = False
     try:
@@ -635,7 +675,11 @@ def wallboard(actor: str, definition_id: str = "") -> Dict[str, Any]:
     payload = {"definition_id": definition["definition_id"], "definition_version": definition["version"], "definition_name": definition["display_name"], "widgets": definition["config"]["widgets"], "refresh_seconds": definition["config"]["refresh_seconds"], "generated_at": usage["generated_at"], "freshness": "DEGRADED" if runtime_error else "CURRENT", "scope": "authorized", "partial": runtime_error,
             "sources": {"runtime": {"status": "UNAVAILABLE" if runtime_error else "CURRENT", "error_code": "RUNTIME_OVERVIEW_UNAVAILABLE" if runtime_error else None}, "model_usage": {"status": "CURRENT", "error_code": None}},
             "agents": {"total": runtime_metric("total"), "online": runtime_metric("online"), "busy": runtime_metric("busy"), "native_total": int(native_agents.get("total") or 0), "native_active": int(native_agents.get("active") or 0)},
-            "runtime": runtime, "model_usage": usage["items"], "usage_trend": [{"day": day.isoformat(), **value} for day, value in buckets.items()], "coverage": usage["coverage"], "budget": {"policies": int(budget.get("policies") or 0), "warnings": int(budget.get("warnings") or 0), "rejections": int(budget.get("rejections") or 0)}}
+            "runtime": runtime, "model_usage": usage["items"], "usage_trend": trend, "coverage": usage["coverage"], "budget": {"policies": int(budget.get("policies") or 0), "warnings": int(budget.get("warnings") or 0), "rejections": int(budget.get("rejections") or 0)}}
+    if "usage_trend" in payload["widgets"]:
+        payload["sources"]["usage_trend"] = trend_source
+        if trend_source["status"] == "PARTIAL":
+            payload.update(partial=True, freshness="DEGRADED")
     payload["population"] = {"backend": getattr(connection, "DATABASE_DIALECT", None),
                              **{k: v for k, v in definition["scope"].items()
                                 if k in ("organization_id", "security_domain_id")}}

@@ -29,19 +29,19 @@ def test_host_manager_rejects_shell_and_unknown_actions(tmp_path):
 
 def test_provision_derives_paths_and_enforces_reserved_identity(tmp_path, monkeypatch):
     monkeypatch.setattr(host_manager.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(host_manager.os, "chown", lambda *_args: None)
     manager = host_manager.HostManager(host_manager.HostManagerConfig(tmp_path, 200000, 200999))
     response = manager.execute(request(
         "provision", agent_id="AGENT-1", instance_id="INSTANCE-1",
         uid=200001, gid=200001,
     ))
-    runtime = tmp_path / "agents" / "AGENT-1" / "INSTANCE-1"
+    runtime = manager._instance_dir("AGENT-1", "INSTANCE-1")
     assert response["result"]["runtime_dir"] == str(runtime)
-    assert {item.name for item in runtime.iterdir()} == {
-        "workspace", "tmp", "secrets", "logs", ".chuanxu-runtime.json"
-    }
-    marker = json.loads((runtime / ".chuanxu-runtime.json").read_text())
+    assert not runtime.exists()
+    marker_path = manager._lease_record("AGENT-1", "INSTANCE-1")
+    marker = json.loads(marker_path.read_text())
     assert marker["uid"] == 200001
+    assert marker["host_identity"] == "systemd-dynamic-user"
+    assert marker["mode"] == "0700"
     with pytest.raises(host_manager.HostManagerError, match="reserved"):
         manager.execute(request(
             "provision", request_id="request-124", idempotency_key="idempotency-124",
@@ -51,15 +51,59 @@ def test_provision_derives_paths_and_enforces_reserved_identity(tmp_path, monkey
 
 def test_release_is_bounded_to_managed_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(host_manager.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(host_manager.os, "chown", lambda *_args: None)
     manager = host_manager.HostManager(host_manager.HostManagerConfig(tmp_path, 200000, 200999))
+    monkeypatch.setattr(host_manager.subprocess, "run", lambda *_args, **_kwargs:
+                        __import__("subprocess").CompletedProcess([], 0, "MainPID=0\nActiveState=inactive\n", ""))
     manager.execute(request("provision", agent_id="AGENT-1", instance_id="INSTANCE-1", uid=200001, gid=200001))
     released = manager.execute(request(
         "release", request_id="request-125", idempotency_key="idempotency-125",
         agent_id="AGENT-1", instance_id="INSTANCE-1",
     ))
     assert released["result"]["state"] == "RELEASED"
-    assert not (tmp_path / "agents" / "AGENT-1" / "INSTANCE-1").exists()
+    assert not manager._lease_record("AGENT-1", "INSTANCE-1").exists()
+
+
+def test_release_preserves_identity_while_a_process_uses_the_leased_uid(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_manager.os, "geteuid", lambda: 0)
+    manager = host_manager.HostManager(host_manager.HostManagerConfig(tmp_path, 200000, 200999))
+    monkeypatch.setattr(host_manager.subprocess, "run", lambda *_args, **_kwargs:
+                        __import__("subprocess").CompletedProcess([], 0, "MainPID=0\nActiveState=inactive\n", ""))
+    manager.execute(request("provision", agent_id="AGENT-1", instance_id="INSTANCE-1", uid=200001, gid=200001))
+    runtime = manager._instance_dir("AGENT-1", "INSTANCE-1")
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "unmanaged").mkdir()
+    runtime.symlink_to(tmp_path / "unmanaged")
+    with pytest.raises(host_manager.HostManagerError, match="exact systemd private target"):
+        manager.execute(request("release", agent_id="AGENT-1", instance_id="INSTANCE-1"))
+    assert manager._lease_record("AGENT-1", "INSTANCE-1").is_file()
+
+
+def test_systemd_dynamic_state_directory_is_instance_scoped_and_stable():
+    first = host_manager.HostManager._systemd_state_directory("AGENT-1", "INSTANCE-1")
+    assert first == host_manager.HostManager._systemd_state_directory("AGENT-1", "INSTANCE-1")
+    assert first != host_manager.HostManager._systemd_state_directory("AGENT-2", "INSTANCE-1")
+    assert first.startswith("chuanxu-runtime/agents/AGENT-1/INSTANCE-1-")
+
+
+def test_host_manager_service_keeps_strict_protection_without_account_file_writes():
+    service = Path(__file__).resolve().parents[1] / "scripts/systemd/chuanxu-host-manager.service.in"
+    lines = service.read_text(encoding="utf-8").splitlines()
+    writable = next(line for line in lines if line.startswith("ReadWritePaths="))
+    paths = set(writable.split("=", 1)[1].split())
+    assert "ProtectSystem=strict" in lines
+    assert paths == {"/run/chuanxu", "/var/lib/chuanxu-runtime"}
+    assert not any(path.startswith("/etc/") for path in paths)
+
+
+def test_dynamic_state_parent_directories_are_not_listable_by_peer_identities(tmp_path, monkeypatch):
+    monkeypatch.setattr(host_manager.os, "geteuid", lambda: 0)
+    manager = host_manager.HostManager(host_manager.HostManagerConfig(tmp_path, 200000, 200999))
+    result = manager.execute(request("provision", agent_id="AGENT-PRIVATE", instance_id="INSTANCE-1",
+                                     uid=200001, gid=200001))
+    runtime = Path(result["result"]["runtime_dir"])
+    assert (tmp_path / "agents").stat().st_mode & 0o777 == 0o711
+    assert (tmp_path / "agents/AGENT-PRIVATE").stat().st_mode & 0o777 == 0o711
+    assert not runtime.exists()
 
 
 def test_preflight_response_has_all_required_checks(monkeypatch, tmp_path):

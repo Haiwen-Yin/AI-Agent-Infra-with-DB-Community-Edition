@@ -704,7 +704,14 @@ def test_wallboard_uses_one_authorized_agent_scope(monkeypatch):
 
     assert result["runtime"]["scope_actor"] == "MANAGER"
     assert all("AGENT_VISIBLE" in sql for sql, _params in queries)
-    assert all(params == {"actor": "MANAGER"} for _sql, params in queries)
+    from datetime import date, timedelta
+    assert sum(":trend_since" in sql for sql, _ in queries) == 1
+    for sql, params in queries:
+        expected = {"actor": "MANAGER"}
+        if ":trend_since" in sql:
+            expected["trend_since"] = date.today() - timedelta(days=13)
+            assert "u.CREATED_AT >= :trend_since" in sql
+        assert params == expected
     assert "agents.read" not in accesses
 
 

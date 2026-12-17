@@ -1,5 +1,28 @@
 # Changelog
 
+## v5.1.1 - 2026-12-17
+
+### Core upgrades / 核心升级
+
+- Linux x86-64 packages embed a relocatable Python 3.14 runtime and isolated, offline database profiles. Runtime files are verified before service startup.
+- Linux x86-64 包内置可迁移的 Python 3.14 运行时和隔离的离线数据库配置。服务启动前校验运行时文件。
+
+- Management wallboards add selectable 7-day and 14-day usage trends with bounded-coverage and price-completeness indicators.
+- 管理大屏增加可切换的 7 天和 14 天用量趋势，并提示查询范围及价格完整性。
+
+### Fixes / 修复
+
+- Unpriced model requests are no longer reported as zero cost.
+- 未计价的模型请求不再显示为零成本。
+
+- Linux native Agent startup now verifies the observed sandbox process before reporting ACTIVE. systemd DynamicUser provides the host identity while the database UID/GID lease is enforced in the bubblewrap namespace. Host Manager release stops the unit and removes only the matching private StateDirectory and lease record without editing system account files.
+- Linux 本机 Agent 启动现会先校验宿主观察到的沙箱工作进程，再报告 ACTIVE。systemd DynamicUser 提供宿主身份，数据库 UID/GID 租约则在 bubblewrap 命名空间内生效。Host Manager 回收时停止单元，只删除与受管租约匹配的私有 StateDirectory 和记录，不修改系统账号文件。
+
+### Compatibility / 兼容性
+
+- YashanDB 23.5.8 or later is required. The native platform runtime has been checked on Linux x86-64. Other targets remain unverified.
+- 要求 YashanDB 23.5.8 及以上。平台内置运行时已在 Linux x86-64 完成原生检查，其他目标尚未验证。
+
 ## v5.1.0 - 2026-12-15
 
 ### 知识与办公协作 / Knowledge and office work

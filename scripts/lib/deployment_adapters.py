@@ -114,7 +114,8 @@ def build_linux_sandbox_command(spec: LinuxSandboxSpec, *, bwrap: str | None = N
     return LinuxSandboxCommand(tuple(args), "sha256:" + digest)
 
 
-def verify_linux_sandbox_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]:
+def verify_linux_sandbox_evidence(evidence: Mapping[str, Any], *, expected_uid: int | None = None,
+                                  expected_gid: int | None = None) -> dict[str, Any]:
     """Validate evidence before promoting a local runtime to VERIFIED."""
     required = {"process", "filesystem", "ipc", "network", "resource", "credential"}
     boundaries = {str(x).lower() for x in evidence.get("boundaries", ())}
@@ -135,6 +136,13 @@ def verify_linux_sandbox_evidence(evidence: Mapping[str, Any]) -> dict[str, Any]
         "boundaries": required.issubset(boundaries),
         "evidence_ref": bool(str(evidence.get("evidence_ref") or "").strip()),
     }
+    if expected_uid is not None or expected_gid is not None:
+        checks["database_lease_identity"] = (
+            expected_uid is not None and expected_gid is not None
+            and evidence.get("sandbox_uid") == expected_uid
+            and evidence.get("sandbox_gid") == expected_gid
+            and evidence.get("host_identity") == "systemd-dynamic-user"
+        )
     return {"verified": all(checks.values()), "checks": checks,
             "enforcement_mode": "VERIFIED" if all(checks.values()) else "UNVERIFIED"}
 
@@ -183,7 +191,7 @@ class LinuxRuntimeAdapter:
             rootfs_digest=self._rootfs_digest(spec.rootfs), egress=spec.egress,
             uid=spec.uid, gid=spec.gid,
         )
-        verified = verify_linux_sandbox_evidence(evidence)
+        verified = verify_linux_sandbox_evidence(evidence, expected_uid=spec.uid, expected_gid=spec.gid)
         evidence.update(verified)
         return AdapterResult("ACTIVATE", self.target_type,
                              "ACTIVE" if verified["verified"] else "UNVERIFIED", evidence)
@@ -193,7 +201,10 @@ class LinuxRuntimeAdapter:
             evidence = self._backend.evidence(self._key(execution))
         except LinuxRuntimeBackendError:
             evidence = dict(execution.get("evidence") or {})
-        result = verify_linux_sandbox_evidence(evidence)
+        spec = execution.get("sandbox_spec")
+        result = verify_linux_sandbox_evidence(
+            evidence, expected_uid=spec.uid if isinstance(spec, LinuxSandboxSpec) else None,
+            expected_gid=spec.gid if isinstance(spec, LinuxSandboxSpec) else None)
         return AdapterResult("HEALTH", self.target_type, "HEALTHY" if result["verified"] else "UNVERIFIED", result)
 
     def cancel(self, execution: Dict[str, Any], reason: str) -> AdapterResult:
@@ -213,7 +224,10 @@ class LinuxRuntimeAdapter:
             evidence = self._backend.evidence(self._key(execution))
         except LinuxRuntimeBackendError:
             evidence = dict(execution.get("evidence") or {})
-        result = verify_linux_sandbox_evidence(evidence)
+        spec = execution.get("sandbox_spec")
+        result = verify_linux_sandbox_evidence(
+            evidence, expected_uid=spec.uid if isinstance(spec, LinuxSandboxSpec) else None,
+            expected_gid=spec.gid if isinstance(spec, LinuxSandboxSpec) else None)
         evidence.update(result)
         evidence.update({"backend": evidence.get("backend", "bwrap"), "authority": "host-observation"})
         return AdapterResult("EVIDENCE", self.target_type, result["enforcement_mode"], evidence)

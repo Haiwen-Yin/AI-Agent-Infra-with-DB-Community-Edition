@@ -40,7 +40,17 @@ def validate_product(root: Path) -> list[str]:
                     for pin in pins.values()):
                 errors.append('optional platform learning references are invalid')
         elif not payload.is_file():
-            errors.append('Enterprise complete platform learning content is missing')
+            from pathlib import Path
+            record_path = root / "enterprise-extensions.json"
+            try:
+                record = json.loads(record_path.read_text())
+                item = record["modules"]["platform_learning_content"]
+                compiled = root / "scripts/lib" / item["file"]
+                valid = compiled.is_file() and compiled.read_bytes().startswith(b"\x7fELF")
+            except (OSError, ValueError, KeyError, TypeError):
+                valid = False
+            if not valid:
+                errors.append('Enterprise complete platform learning content is missing')
     if product.key == "unified-community":
         adapter_root = root / "scripts/database_adapters"
         present = {path.name for path in adapter_root.iterdir() if path.is_dir()} if adapter_root.is_dir() else set()

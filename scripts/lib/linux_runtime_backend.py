@@ -89,17 +89,33 @@ def safe_unit_name(agent_id: str, instance_id: str) -> str:
     return f"{value[:160]}-{digest}.service"
 
 
+def runtime_state_directory(agent_id: str, instance_id: str) -> str:
+    identity = hashlib.sha256((agent_id + "\0" + instance_id).encode("utf-8")).hexdigest()[:16]
+    agent = re.sub(r"[^a-zA-Z0-9_.-]+", "-", agent_id)[:48].strip("-.") or "agent"
+    instance = re.sub(r"[^a-zA-Z0-9_.-]+", "-", instance_id)[:48].strip("-.") or "instance"
+    return f"chuanxu-runtime/agents/{agent}/{instance}-{identity}"
+
+
 def systemd_command(unit: str, sandbox_argv: Sequence[str], *, memory_bytes: int,
                     pids: int, runtime_seconds: int, cpu_quota_percent: int,
-                    uid: int, gid: int) -> tuple[str, ...]:
+                    uid: int, gid: int, agent_id: str, instance_id: str) -> tuple[str, ...]:
+    state_directory = runtime_state_directory(agent_id, instance_id)
+    prepare_workspace = (
+        'set -eu; state="$1"; shift; '
+        'for part in workspace tmp secrets logs; do mkdir -p -- "$state/$part"; chmod 0700 -- "$state/$part"; done; '
+        'exec "$@"'
+    )
     return (
         "/usr/bin/systemd-run", "--quiet", "--wait", "--collect", "--pipe",
         "--unit", unit, "--property", "Type=exec", "--property", "KillMode=mixed",
         "--property", "NoNewPrivileges=yes", "--property", f"MemoryMax={memory_bytes}",
         "--property", f"TasksMax={pids}", "--property", f"RuntimeMaxSec={runtime_seconds}",
         "--property", f"CPUQuota={cpu_quota_percent}%",
-        "--property", f"User={uid}", "--property", f"Group={gid}",
-        "--property", "UMask=0077", "--", *sandbox_argv,
+        "--property", "DynamicUser=yes", "--property", f"StateDirectory={state_directory}",
+        "--property", "StateDirectoryMode=0700", "--property", "ProtectSystem=strict",
+        "--property", "ProtectHome=yes", "--property", "UMask=0077", "--",
+        "/bin/sh", "-c", prepare_workspace, "chuanxu-runtime",
+        "/var/lib/" + state_directory, *sandbox_argv,
     )
 
 
@@ -158,7 +174,8 @@ def select_sandbox_process(
 
 
 def collect_process_evidence(unit: str, *, policy_digest: str, rootfs_digest: str,
-                             egress: Sequence[str], workload_pid: int | None = None) -> dict[str, Any]:
+                             egress: Sequence[str], workload_pid: int | None = None,
+                             sandbox_uid: int | None = None, sandbox_gid: int | None = None) -> dict[str, Any]:
     properties = _systemctl_properties(unit)
     pid = int(properties.get("MainPID") or 0)
     if pid <= 0 or not Path(f"/proc/{pid}").is_dir():
@@ -198,6 +215,8 @@ def collect_process_evidence(unit: str, *, policy_digest: str, rootfs_digest: st
         "backend": "bwrap", "unit": unit, "pid": pid,
         "runtime_identity": f"unit:{unit}:pid:{pid}", "evidence_ref": evidence_ref,
         "uid": uid_parts[0] if uid_parts else "", "gid": gid_parts[0] if gid_parts else "",
+        "host_identity": "systemd-dynamic-user",
+        "sandbox_uid": sandbox_uid, "sandbox_gid": sandbox_gid,
         "namespaces": namespaces,
         "private_namespaces": {name: value != host_namespaces[name] for name, value in namespaces.items()},
         "seccomp": status.get("Seccomp") == "2", "no_new_privileges": status.get("NoNewPrivs") == "1",
@@ -211,12 +230,15 @@ def collect_process_evidence(unit: str, *, policy_digest: str, rootfs_digest: st
 
 class LinuxRuntimeProcess:
     def __init__(self, unit: str, process: subprocess.Popen[bytes], policy_digest: str,
-                 rootfs_digest: str, egress: Sequence[str], log_handle: Any, log_path: str) -> None:
+                 rootfs_digest: str, egress: Sequence[str], sandbox_uid: int, sandbox_gid: int,
+                 log_handle: Any, log_path: str) -> None:
         self.unit = unit
         self.process = process
         self.policy_digest = policy_digest
         self.rootfs_digest = rootfs_digest
         self.egress = tuple(egress)
+        self.sandbox_uid = sandbox_uid
+        self.sandbox_gid = sandbox_gid
         self.log_handle = log_handle
         self.log_path = log_path
 
@@ -225,8 +247,15 @@ class LinuxRuntimeProcess:
         while time.monotonic() < deadline:
             properties = _systemctl_properties(self.unit)
             if int(properties.get("MainPID") or 0) > 0 and properties.get("ActiveState") == "active":
-                return collect_process_evidence(self.unit, policy_digest=self.policy_digest,
-                                                rootfs_digest=self.rootfs_digest, egress=self.egress)
+                try:
+                    evidence = collect_process_evidence(
+                        self.unit, policy_digest=self.policy_digest,
+                        rootfs_digest=self.rootfs_digest, egress=self.egress,
+                        sandbox_uid=self.sandbox_uid, sandbox_gid=self.sandbox_gid)
+                except (LinuxRuntimeBackendError, OSError, ValueError):
+                    evidence = None
+                if evidence and all(evidence["private_namespaces"].values()) and evidence.get("seccomp"):
+                    return evidence
             if self.process.poll() is not None:
                 self.log_handle.flush()
                 detail = Path(self.log_path).read_text(encoding="utf-8", errors="replace")[-1000:]
@@ -260,7 +289,8 @@ class LinuxRuntimeBackend:
         unit = safe_unit_name(agent_id, instance_id)
         command = systemd_command(unit, sandbox_argv, memory_bytes=memory_bytes,
                                   pids=pids, runtime_seconds=runtime_seconds,
-                                  cpu_quota_percent=cpu_quota_percent, uid=uid, gid=gid)
+                                  cpu_quota_percent=cpu_quota_percent, uid=uid, gid=gid,
+                                  agent_id=agent_id, instance_id=instance_id)
         seccomp = build_seccomp_bpf()
         log_dir = Path("/var/log/chuanxu-runtime")
         log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -271,7 +301,7 @@ class LinuxRuntimeBackend:
         assert process.stdin is not None
         process.stdin.write(seccomp)
         process.stdin.close()
-        runtime = LinuxRuntimeProcess(unit, process, policy_digest, rootfs_digest, egress,
+        runtime = LinuxRuntimeProcess(unit, process, policy_digest, rootfs_digest, egress, uid, gid,
                                       log_handle, log_path)
         try:
             evidence = runtime.wait_until_active()
@@ -292,7 +322,8 @@ class LinuxRuntimeBackend:
             raise LinuxRuntimeBackendError("sandbox execution is unavailable")
         return collect_process_evidence(runtime.unit, policy_digest=runtime.policy_digest,
                                         rootfs_digest=runtime.rootfs_digest, egress=runtime.egress,
-                                        workload_pid=workload_pid)
+                                        workload_pid=workload_pid, sandbox_uid=runtime.sandbox_uid,
+                                        sandbox_gid=runtime.sandbox_gid)
 
     def stop(self, key: str) -> None:
         with self._lock:

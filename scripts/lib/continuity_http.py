@@ -6,7 +6,7 @@ import re
 logger=logging.getLogger(__name__)
 
 from . import continuity_work as work, continuity_handoff as handoff, continuity_assembly as assembly
-from .continuity_contracts import NewWork, WorkRevision, WorkStateChange, NewHandoff, HandoffRevision, HandoffDecision, HandoffOutcome, AssemblyRequest
+from .continuity_contracts import NewWork, WorkRevision, WorkStateChange, NewHandoff, HandoffRevision, HandoffDecision, HandoffOutcome, AssemblyRequest, ToolInvocation
 from .continuity_state import ContinuityError, ContinuityConflict
 from . import continuity_candidates as candidates,continuity_publications as publications
 from .continuity_contracts import NewCandidate,CandidateRevision,CandidateReview,CandidatePromotion,NewPublication,PublicationRevocation
@@ -46,7 +46,6 @@ def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
             raise HTTPException(503,detail={'code':'CONTINUITY_UNAVAILABLE','message':'Continuity service unavailable'}) from exc
 
     if prefix == '/api/agent-gateway/continuity':
-        from .continuity_contracts import ToolInvocation
         from . import continuity_tools
 
         @router.post('/tools/{tool_id}/invoke')

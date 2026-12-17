@@ -3353,6 +3353,34 @@ form:has(input[name="roles"][value="ADMIN_AGENT"]) {
 }
 /* v4.4.10 executive wallboard */
 .wallboard-page { min-height: calc(100vh - 72px); }
+.wallboard-page .metric {
+  position: relative;
+  border-block-start: 3px solid var(--brand);
+  background: linear-gradient(125deg, var(--surface-strong), color-mix(in srgb, var(--brand) 7%, var(--surface)));
+  font-variant-numeric: tabular-nums;
+}
+.wallboard-page .metric strong { color: var(--brand-deep); font-size: clamp(1.35rem, 2vw, 2.2rem); }
+.cx-usage-section { display: grid; gap: 12px; min-width: 0; }
+.cx-trend-controls, .cx-trend-controls > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.cx-trend-controls { justify-content: space-between; }
+.cx-trend-controls [aria-pressed="true"] { color: var(--surface-strong); background: var(--brand-deep); }
+.cx-usage-bars {
+  --series: var(--brand);
+  position: relative;
+  display: flex;
+  gap: clamp(2px, .6vw, 12px);
+  height: clamp(128px, 16vh, 230px);
+  background: repeating-linear-gradient(to top, var(--line) 0 1px, transparent 1px 25%);
+}
+.cx-cost-bars { --series: var(--accent); }
+.cx-usage-bars > span { flex: 1 1 0; min-width: 0; display: flex; align-items: end; justify-content: center; }
+.cx-usage-bars i { width: min(80%, 48px); min-height: 2px; border-radius: 5px 5px 0 0;
+  background: linear-gradient(var(--series), color-mix(in srgb, var(--series) 40%, transparent)); }
+.cx-usage-bars > span:is(:hover, :focus-visible) { outline: 2px solid var(--series); }
+.cx-usage-bars > span:is(:hover, :focus-visible)::after {
+  content: attr(data-detail); position: absolute; top: 0; inset-inline: 0; z-index: 1;
+  background: var(--surface-strong); color: var(--ink); padding: 6px; text-align: center; overflow-wrap: anywhere;
+}
 .wallboard-freshness { align-self: flex-end; font-size: .82rem; color: var(--muted-text); }
 .wallboard-freshness.stale, .wallboard-freshness.error { color: #a33b2f; }
 .wallboard-drilldown-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

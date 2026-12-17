@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Chuanxu v5.1.0 - AI Agent Infra v5.1.0 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
+# Chuanxu v5.1.1 - AI Agent Infra v5.1.1 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
 
 set -euo pipefail
 
@@ -10,6 +10,11 @@ if [[ ! -f "$RUNTIME_HELPER" ]]; then
   exit 1
 fi
 source "$RUNTIME_HELPER"
+if [[ -e "$SCRIPT_DIR/platform-runtime" || -L "$SCRIPT_DIR/platform-runtime" ]]; then
+  source "$SCRIPT_DIR/platform-runtime/activate.sh"
+  cx_activate_platform_runtime "$SCRIPT_DIR"
+  "$PYTHON_BIN" -ISB "$SCRIPT_DIR/platform-runtime/verify.py" "$CX_DATABASE_DIALECT" >&2
+fi
 VENV_PYTHON="${CX_VENV_DIR:-$SCRIPT_DIR/.venv}/bin/python"
 if [[ -z "${PYTHON_BIN:-}" && -x "$VENV_PYTHON" ]]; then
   PYTHON="$VENV_PYTHON"
@@ -25,6 +30,11 @@ fi
 
 cd "$SCRIPT_DIR"
 export PYTHONPATH="$SCRIPT_DIR/scripts:$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+PACKAGE_EDITION="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["edition"])' "$SCRIPT_DIR/build-manifest.json")"
+PACKAGE_VERSION="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$SCRIPT_DIR/build-manifest.json")"
+if [[ "$PACKAGE_EDITION" == Enterprise && "$PACKAGE_VERSION" == 5.1.1 ]]; then
+  "$PYTHON" "$SCRIPT_DIR/scripts/verify_enterprise_extensions.py"
+fi
 if [[ "${1:-start}" =~ ^(start|restart)$ && -z "${CX_CONFIG_PATH:-}" && ! -f "$SCRIPT_DIR/config.json" ]]; then
   "$SCRIPT_DIR/scripts/config_wizard.sh"
 fi
@@ -39,7 +49,7 @@ LOG_FILE="${CX_WEB_LOG_FILE:-$SCRIPT_DIR/chuanxu_web.log}"
 export CX_DATABASE_DIALECT="$DB_DIALECT"
 export CX_REQUIREMENTS_FILE="$("$PYTHON" -m lib.database_selection --requirements)"
 export CX_RUNTIME_PROFILE="$PROFILE"
-export AI_AGENT_RELEASE_DATE="2026-12-15"
+export AI_AGENT_RELEASE_DATE="2026-12-17"
 
 read_config() {
   "$PYTHON" - "$1" "$2" <<'PY'
@@ -125,7 +135,7 @@ start_server() {
     echo "FastAPI and Uvicorn are not installed for the selected Python. Run scripts/install_offline.sh with the same Python 3.14+ interpreter, then retry." >&2
     exit 1
   fi
-  echo "Starting Chuanxu v5.1.0 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
+  echo "Starting Chuanxu v5.1.1 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
   setsid nohup "$PYTHON" -m uvicorn web_app:app --host "$HOST" --port "$PORT" \
     --no-proxy-headers --no-access-log >>"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"

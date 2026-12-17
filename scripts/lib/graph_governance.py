@@ -103,7 +103,8 @@ def record_governance_event(event_type: str, actor_id: str, reason: str, *,
             params,
         )
     except Exception as exc:
-        if any(fragment in str(exc).lower() for fragment in _MISSING_EVENT_TABLE):
+        message = str(exc).lower()
+        if any(fragment in message for fragment in _MISSING_EVENT_TABLE):
             if savepoint:
                 execute_fn(f"ROLLBACK TO SAVEPOINT {savepoint}")
                 execute_fn(f"RELEASE SAVEPOINT {savepoint}")
@@ -133,7 +134,8 @@ def record_governance_event(event_type: str, actor_id: str, reason: str, *,
             # Community editions do not carry the Enterprise audit module.
             pass
         except Exception as exc:
-            if not any(fragment in str(exc).lower() for fragment in _MISSING_EVENT_TABLE):
+            message = str(exc).lower()
+            if not any(fragment in message for fragment in _MISSING_EVENT_TABLE):
                 raise
     return document["event_id"]
 
@@ -146,7 +148,8 @@ def governance_event_available() -> bool:
         )
         return True
     except Exception as exc:
-        if any(fragment in str(exc).lower() for fragment in _MISSING_EVENT_TABLE):
+        message = str(exc).lower()
+        if any(fragment in message for fragment in _MISSING_EVENT_TABLE):
             return False
         raise
 

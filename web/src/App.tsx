@@ -6332,7 +6332,12 @@ function ExecutiveWallboard({
   const load = async () => {
     if (inFlight.current) return;
     inFlight.current = true;
-    try { setState(data ? "refreshing" : "loading"); setData(await api<Row>(`/api/wallboard${definitionId ? `?definition_id=${encodeURIComponent(definitionId)}` : ""}`)); setState("current"); }
+    try {
+      setState(data ? "refreshing" : "loading");
+      const snapshot = await api<Row>(`/api/wallboard${definitionId ? `?definition_id=${encodeURIComponent(definitionId)}` : ""}`);
+      setData(snapshot);
+      setState("current");
+    }
     catch (error) {
       const status = (error as Error & { status?: number }).status;
       if (status === 401 || status === 403) {
@@ -6346,18 +6351,52 @@ function ExecutiveWallboard({
     }
     finally { inFlight.current = false; }
   };
-  useEffect(() => { void load(); const timer = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, refreshSeconds * 1000); return () => window.clearInterval(timer); }, [refreshSeconds, definitionId]);
+  const latestLoad = useRef(load);
+  latestLoad.current = load;
+  useEffect(() => {
+    void latestLoad.current();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void latestLoad.current();
+    }, refreshSeconds * 1000);
+    return () => window.clearInterval(timer);
+  }, [refreshSeconds, definitionId]);
   const usage = Array.isArray(data?.model_usage) ? data.model_usage : [];
-  const trend = Array.isArray(data?.usage_trend) ? data.usage_trend : [];
+  const [trendDays, setTrendDays] = useState(14);
+  const trend: Row[] = Array.isArray(data?.usage_trend) ? data.usage_trend.slice(-trendDays) : [];
   const runtime = data?.runtime || {};
   const runtimeUnavailable = data?.sources?.runtime?.status === "UNAVAILABLE";
-  const displayMetric = (value: unknown) => runtimeUnavailable || value == null ? "-" : String(value);
-  const points = (key: string) => {
-    const values = trend.map((item: Row) => Number(item[key] || 0));
-    const max = Math.max(...values, 1);
-    return values.map((value: number, index: number) => `${(index / Math.max(values.length - 1, 1)) * 100},${100 - (value / max) * 82 - 9}`).join(" ");
+  const displayMetric = (value: unknown) => runtimeUnavailable || value == null ? "—" : String(value);
+  const limited = data?.sources?.usage_trend?.status === "PARTIAL";
+  const hasObservations = trend.some(day => day.requests > 0);
+  const currencies = new Set(trend.filter(day => day.cost != null).map(day => day.currency));
+  const trendChart = (metric: "tokens" | "cost") => {
+    const isCost = metric === "cost";
+    const title = isCost ? text("成本趋势", "Cost trend") : text("Token 消耗趋势", "Token consumption trend");
+    const values = trend.map(day => day.requests > 0 && day[metric] != null && (!isCost || currencies.size === 1)
+      ? Number(day[metric]) : null);
+    const peak = Math.max(0, ...values.map(v => v ?? 0));
+    const unit = isCost && currencies.size === 1 ? " " + [...currencies][0] : "";
+    const formatValue = (v: number | null) => v == null ? "—" : v.toLocaleString(lang === "zh" ? "zh-CN" : "en-US", {maximumFractionDigits: 8}) + unit;
+    return <InfoPanel title={title} text={text}>
+      {!hasObservations ? <p className="cx-form-hint">{text("所选日期内未观测到请求", "No requests observed in these dates")}</p>
+      : isCost && currencies.size > 1 ? <p className="cx-form-hint">{text("存在多币种，请按模型查看成本", "Multiple currencies. Review costs by model.")}</p>
+      : <>
+        <div className="wallboard-chart-legend"><span>{text("当日", "Today")}</span><b>{formatValue(values[values.length - 1])}</b></div>
+        <div className={"cx-usage-bars" + (isCost ? " cx-cost-bars" : "")} role="group" aria-label={title}>
+          {trend.map((day, i) => {
+            const value = values[i];
+            const label = day.day + " · " + (day.requests === 0 ? text("未观测到请求", "No requests observed") :
+              value === null ? text("数据不完整", "Incomplete data") : formatValue(value));
+            return <span key={day.day} tabIndex={0} aria-label={label} role="img" data-detail={label}>
+              {value === null ? <small>—</small> : <i style={{height: (peak ? Math.max(0, value) / peak * 100 : 0) + "%"}}/>}
+            </span>;
+          })}
+        </div>
+        <div className="wallboard-axis"><span>{trend[0]?.day}</span><span>{trend[trend.length-1]?.day}</span></div>
+        <small className="cx-form-hint">{text("— 表示无记录或数据不完整", "— indicates no records or incomplete data")}</small>
+      </>}
+    </InfoPanel>;
   };
-  const last = trend[trend.length - 1] || {};
   const loadDrilldown = async (section: WallboardSection, cursor = "", append = false) => {
     const requestId = ++detailRequest.current;
     setDrilldownSection(section);
@@ -6410,7 +6449,10 @@ function ExecutiveWallboard({
       ? [item.plan_id, item.agent_id, item.goal, displayRowValue(lang, item.status), item.created_at]
       : [item.provider_key, item.model_id, item.requests, item.total_tokens, item.cost == null ? text("未计价", "Unavailable") : `${item.cost} ${item.currency || ""}`, displayRowValue(lang, item.usage_provenance || "UNKNOWN")]);
   return <section className="page-stack wallboard-page">
-    <SectionHeading title={String(data?.definition_name || text("企业 Agent 运行大屏", "Enterprise Agent Operations"))} subtitle={text(`只读聚合视图 · ${refreshSeconds} 秒刷新 · 数据范围由服务端授权`, `Read-only aggregate view · ${refreshSeconds}s refresh · server-authorized scope`)} text={text} />
+    <SectionHeading title={data?.definition_id === "builtin-v410"
+      ? text("平台运行总览", "Platform operations overview")
+      : String(data?.definition_name || text("企业 Agent 运行大屏", "Enterprise Agent Operations"))}
+      subtitle={text(`只读聚合视图 · ${refreshSeconds} 秒刷新 · 数据范围由服务端授权`, `Read-only aggregate view · ${refreshSeconds}s refresh · server-authorized scope`)} text={text} />
     <div className={`wallboard-freshness ${data?.partial ? "stale" : state}`} role="status">{data?.partial ? text("部分数据源不可用", "Some data sources unavailable") : state === "current" ? text("数据最新", "Current") : state === "stale" ? text("数据可能已过期", "Data may be stale") : state === "error" ? text("数据不可用", "Data unavailable") : text("正在更新", "Refreshing")} · {String(data?.generated_at || "-")}</div>
     {data?.population && <p className="cx-form-hint">{[data.population.backend, data.population.organization_id && text("组织 ", "Organization ") + data.population.organization_id, data.population.security_domain_id && text("安全域 ", "Security domain ") + data.population.security_domain_id, text("仅当前可见 Agent", "Currently visible Agents only")].filter(Boolean).join(" · ")}</p>}
     {activities.some(key => data?.[key]) && <div className="metric-grid wallboard-metrics">
@@ -6427,7 +6469,18 @@ function ExecutiveWallboard({
       {data?.widgets?.includes("model_usage") && canAction(capabilities, "model_usage.read") && <button className="small-button" type="button" onClick={() => void loadDrilldown("model_usage")}>{text("查看模型用量明细", "View model usage details")}</button>}
     </div>
     {(data?.agents || data?.runtime || data?.coverage || data?.budget) && <div className="metric-grid wallboard-metrics">{data?.agents && <><div className="metric"><span>{text("Agent 总数", "Total Agents")}</span><strong>{displayMetric(data.agents.total)}</strong></div><div className="metric"><span>{text("在线 / 忙碌 Agent", "Online / busy Agents")}</span><strong>{displayMetric(data.agents.online)} / {displayMetric(data.agents.busy)}</strong></div></>}{data?.runtime && <><div className="metric"><span>{text("活动会话", "Active sessions")}</span><strong>{displayMetric(runtime.sessions?.active)}</strong></div><div className="metric"><span>{text("运行计划 / 循环", "Plans / loops")}</span><strong>{displayMetric(runtime.tasks?.running_plans)} / {displayMetric(runtime.tasks?.running_loops)}</strong></div><div className="metric"><span>{text("停滞 Agent", "Stalled Agents")}</span><strong>{displayMetric(runtime.stalled_count)}</strong></div></>}{data?.coverage && <div className="metric"><span>{text("网关 / 外部已验证请求", "Gateway / externally verified")}</span><strong>{data.coverage.gateway_observed_requests ?? 0} / {data.coverage.externally_verified_requests ?? 0}</strong><small>{data.coverage.unknown_direct_activity ? text("直连活动仍可能未知", "Direct activity may remain unknown") : text("覆盖已确认", "Coverage confirmed")}</small></div>}{data?.budget && <><div className="metric"><span>{text("预算预警", "Budget warnings")}</span><strong>{data.budget.warnings ?? 0}</strong></div><div className="metric"><span>{text("配额拒绝", "Quota rejections")}</span><strong>{data.budget.rejections ?? 0}</strong></div></>}</div>}
-    {data?.usage_trend && <div className="wallboard-chart-grid"><InfoPanel title={text("Token 消耗趋势", "Token consumption trend")} text={text}><div className="wallboard-chart-legend"><span><i className="chart-dot token" />{text("Token", "Tokens")}</span><b>{last.tokens ?? 0}</b></div><svg className="wallboard-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={text("近14日 Token 消耗曲线", "14-day token consumption curve")}><polyline points={points("tokens")} /></svg><div className="wallboard-axis"><span>{trend[0]?.day || "-"}</span><span>{trend[Math.floor(trend.length / 2)]?.day || "-"}</span><span>{last.day || "-"}</span></div></InfoPanel><InfoPanel title={text("成本趋势", "Cost trend")} text={text}><div className="wallboard-chart-legend"><span><i className="chart-dot cost" />{text("成本", "Cost")}</span><b>{Number(last.cost || 0).toFixed(6)}</b></div><svg className="wallboard-chart cost-chart" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={text("近14日成本曲线", "14-day cost curve")}><polyline points={points("cost")} /></svg><div className="wallboard-axis"><span>{trend[0]?.day || "-"}</span><span>{trend[Math.floor(trend.length / 2)]?.day || "-"}</span><span>{last.day || "-"}</span></div></InfoPanel></div>}
+    {data?.usage_trend && <section className="cx-usage-section">
+      <div className="cx-trend-controls">
+        <strong>{text("模型用量 · 授权范围", "Model usage · Authorized scope")}</strong>
+        <div role="group" aria-label={text("趋势时间范围", "Trend period")}>{[7, 14].map(n =>
+          <button type="button" className="small-button" aria-pressed={trendDays === n} key={n}
+            onClick={() => setTrendDays(n)}>{n}{text(" 天", " days")}</button>)}</div>
+      </div>
+      {limited && <p role="status" className="cx-form-hint">{data.sources.usage_trend.truncated
+        ? text("趋势仅包含最近 2,000 条记录，较早日期可能不完整。", "Only the latest 2,000 records are shown. Earlier dates may be incomplete.")
+        : text("部分记录缺少有效时间，趋势可能不完整。", "Some timestamps are missing. Trends may be incomplete.")}</p>}
+      <div className="wallboard-chart-grid">{trendChart("tokens")}{trendChart("cost")}</div>
+    </section>}
     {data?.model_usage && <InfoPanel title={text("模型用量与成本", "Model usage and cost")} text={text}><DataTable headers={[text("供应商", "Provider"), text("模型", "Model"), text("请求数", "Requests"), text("Token", "Tokens"), text("成本", "Cost"), text("来源", "Provenance")]} rows={usage.map((item: Row) => [item.provider_key || "-", item.model_id || "-", item.requests ?? 0, item.total_tokens ?? 0, item.cost == null ? text("未计价", "Unavailable") : `${item.cost} ${item.currency || ""}`, displayRowValue(lang, item.usage_provenance || "UNKNOWN")])} empty={text("当前时间范围没有模型用量", "No model usage in the selected window")} text={text} /></InfoPanel>}
     <DetailDrawer open={Boolean(drilldownSection)} title={drilldownSection ? drilldownLabels[drilldownSection] : ""} onClose={() => { if (!drilldownLoading) { setDrilldownSection(null); setDrilldownData(null); } }} text={text} wide>
       {drilldownLoading && drilldownRows.length === 0 ? <PageLoading text={text} /> : drilldownSection && <>

@@ -719,7 +719,7 @@ def _migration_apply(target_version: str, database: str, edition: str, config_pa
             names = [name for name in names if name in pending]
         if not names and (from_version, target_version) in {
                 ("5.0.4", "5.0.5"), ("5.0.5", "5.0.6"), ("5.0.6", "5.0.7"),
-                ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0")}:
+                ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"), ("5.1.0", "5.1.1")}:
             # This terminal was verified by the exact predecessor contract. It
             # was applied under the stable release, not executed by this run.
             # Keep that distinction in deployment evidence; never manufacture
@@ -910,7 +910,14 @@ def postflight(database: str, edition: str, config: Dict[str, Any], terminal_mig
                 "Resolve failed migration steps before handoff.", {"count": failed},
             ))
 
-            if release_baseline(database, root).get("version") == "5.0.8":
+            if release_baseline(database, root).get("version") == "5.1.1":
+                import migration_runner
+                facts = migration_runner.v511_schema_contract(cursor, database, edition=edition)
+                checks.append(_check(
+                    "V511_SCHEMA", "PASS" if facts["passed"] else "BLOCKED",
+                    "Verify installed schema, migration history and SQL checksums",
+                    "Review the original installation ledger and deployed schema.", facts))
+            elif release_baseline(database, root).get("version") == "5.0.8":
                 import migration_runner
                 facts = migration_runner.v508_schema_contract(cursor, database)
                 checks.append(_check(
@@ -1356,7 +1363,8 @@ def run(mode: str, *, database: str, edition: str, config_path: Path,
     target_version = release_version(database, root, target_version)
     supported_upgrades = {("5.0.2", "5.0.3"), ("5.0.3", "5.0.4"),
                           ("5.0.4", "5.0.5"), ("5.0.5", "5.0.6"), ("5.0.6", "5.0.6"),
-                          ("5.0.6", "5.0.7"), ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0")}
+                          ("5.0.6", "5.0.7"), ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"),
+                          ("5.1.0", "5.1.1")}
     if from_version is not None and (mode not in {"UPGRADE", "RESUME"} or
                                     (from_version, target_version) not in supported_upgrades):
         raise DeploymentError("--from-version requires a supported stable upgrade transition")

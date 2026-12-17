@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.0 - Knowledge API Tests"""
+"""AI Agent Infra v5.1.1 - Knowledge API Tests"""
 
 import sys
 import os

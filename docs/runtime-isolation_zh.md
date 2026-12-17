@@ -1,4 +1,4 @@
-# 运行隔离合同 v5.1.0
+# 运行隔离合同 v5.1.1
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -20,7 +20,7 @@ Linux 发行版和环境验证矩阵见 [Linux 平台兼容性](linux-platform-c
 
 ## 主机准备与配置
 
-首次准备由 root 安装 root 所有的 `chuanxu-host-manager.service`。服务只通过受保护 Unix socket 接收版本化 `chuanxu-host-manager/v1` 协议，不接收 Shell 文本或调用者指定的主机路径。Management Agent 可协调请求，Agent Pool 和平台原生 Agent 主机优先由 HOST_PROVISIONER 执行。
+首次准备由 root 安装 root 所有的 `chuanxu-host-manager.service`。服务只通过受保护 Unix socket 接收版本化 `chuanxu-host-manager/v1` 协议，不接收 Shell 文本或调用者指定的主机路径。数据库 UID/GID 租约经范围校验后写入私有记录，并用于 bwrap 内部用户命名空间。systemd `DynamicUser` 为活动 Agent 单元分配临时宿主身份，`StateDirectory` 为每个 Agent/Instance 创建独立 0700 持久目录；实例内工作区、临时、密钥和日志子目录由运行进程以该动态身份创建。Host Manager 不修改 `/etc/passwd`、`/etc/group`、`/etc/shadow` 或 `/etc/gshadow`。释放会先停止 systemd 单元，确认单元已退出，再只移除路径与受管身份记录匹配的 DynamicUser 私有目录。该生命周期继续受 `ProtectSystem=strict` 与受限写路径保护，不修改数据库权限。Management Agent 可协调请求，Agent Pool 和平台原生 Agent 主机优先由 HOST_PROVISIONER 执行。
 
 每个 Agent Instance 从已验证主机范围取得数据库记录的 UID/GID 租约。Agent Pool 激活要求 VERIFIED 主机配置，仅 TCP 连通或节点签到不足。管理用户完成预检、准备、启动、停止及撤销验证后，只有已记录控制台或云恢复渠道，初始化流程才可关闭远程 root SSH。业务和外部 Agent 不能访问 Host Manager 或 `hosts.manage` API。
 

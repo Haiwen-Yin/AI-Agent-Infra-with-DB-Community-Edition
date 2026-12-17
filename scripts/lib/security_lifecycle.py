@@ -883,7 +883,7 @@ def create_connector(actor_principal_id: str, bridge_id: str, mode: str, endpoin
     if not decision.allowed:
         raise LifecycleError(decision.message)
     connector_id = _id("CON")
-    domain_admin = effective_access(actor_principal_id, "domains.manage")["decision"] == "ALLOW"
+    domain_admin = identity_api.effective_access(actor_principal_id, "domains.manage")["decision"] == "ALLOW"
 
     def _commit(tx: Any) -> Dict[str, Any]:
         bridge = _row(tx.query_one(
