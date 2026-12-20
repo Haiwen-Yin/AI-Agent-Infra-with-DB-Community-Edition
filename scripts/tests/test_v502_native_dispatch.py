@@ -47,6 +47,7 @@ def worker(ingress, monkeypatch):
         ALTER TABLE CX_NATIVE_AGENTS ADD COLUMN TEMPLATE_VERSION_ID TEXT;
         CREATE TABLE CX_DEPLOYMENT_TARGETS(TARGET_ID TEXT PRIMARY KEY,TARGET_TYPE TEXT,STATUS TEXT,CONFIG_JSON TEXT);
         INSERT INTO CX_DEPLOYMENT_TARGETS VALUES('target','LOCAL_MANAGED','ACTIVE','{}');
+        CREATE TABLE CX_MANAGED_NODES(NODE_ID TEXT PRIMARY KEY,NODE_KEY TEXT,ROLE_JSON TEXT,STATUS TEXT,AGENT_INFO_PATH TEXT);
         CREATE TABLE CX_RUNTIME_EXECUTIONS(EXECUTION_ID TEXT PRIMARY KEY,AGENT_ID TEXT,TARGET_ID TEXT,
             ISOLATION_LEVEL TEXT,STATUS TEXT,INPUT_JSON TEXT,CONTEXT_DIGEST TEXT,WORKER_ID TEXT,NODE_ID TEXT,
             FENCING_TOKEN INTEGER DEFAULT 0,LEASE_EXPIRES_AT TIMESTAMP,OUTPUT_JSON TEXT,FAILURE_REASON TEXT,
@@ -262,6 +263,19 @@ def test_unknown_native_read_retains_unknown_and_operator_resolution_is_atomic(w
     receipt = native_retry(worker, execution_id)
     recovery.dispatch_retry('origin-a', receipt['recovery_id'])
     assert native_runtime.execute_one('worker-2', 'node')['status'] == 'COMPLETED'
+
+
+def test_drain_and_pinned_destination_are_checked_before_claim(worker):
+    key = enqueue_native(worker)
+    worker.db.execute("INSERT INTO CX_MANAGED_NODES VALUES('id','src','[]','DRAINING',NULL)")
+    worker.db.commit()
+    for name in ("id","src"):
+        assert native_agent_api.claim_runtime("worker",name,1)==[]
+    worker.db.execute("UPDATE CX_RUNTIME_EXECUTIONS SET NODE_ID='dest' WHERE EXECUTION_ID=?", (key,))
+    worker.db.commit()
+    assert native_agent_api.claim_runtime("worker","other",1)==[]
+    assert native_agent_api.claim_runtime("worker","dest",1)[0]["execution_id"]==key
+    assert not worker.sends
 
 
 def test_expired_native_lease_fences_real_task_and_rolls_back_failed_claim_audit(worker, monkeypatch):

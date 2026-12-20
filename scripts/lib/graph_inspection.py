@@ -142,6 +142,7 @@ def manifest_preview(actor, document, target_graph_id=None):
     bounded_json(document, maximum=1048576)
     if document.get("format") != definitions.GRAPH_EXPORT_FORMAT or str(document.get("format_version")) != definitions.GRAPH_EXPORT_VERSION:
         raise ValueError("Unsupported canonical Graph manifest")
+    verification = definitions.graph_supply_chain.verify_import(document)
     definition = document.get("definition") or {}
     version = definition.get("version") or {}
     nodes, edges = definitions._prepare_topology_inputs(version.get("nodes") or [], version.get("edges") or [])
@@ -178,6 +179,7 @@ def manifest_preview(actor, document, target_graph_id=None):
     old_keys = {item["node_key"] for item in previous.get("nodes") or []}
     new_keys = {item["node_key"] for item in nodes}
     return {"manifest_digest": digest(document), "node_count": len(nodes), "edge_count": len(edges),
+            "verification": verification,
             "added_nodes": sorted(new_keys - old_keys), "removed_nodes": sorted(old_keys - new_keys),
             "changed_nodes": sorted(key for key in new_keys & old_keys if _logical_node(next(item for item in nodes if item["node_key"] == key)) != _logical_node(next(item for item in previous["nodes"] if item["node_key"] == key))),
             "target_graph_id": target_graph_id, "status": "VALID_DRAFT_INPUT", "automatically_published": False}

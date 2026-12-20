@@ -45,6 +45,14 @@ YASHAN_OWNER_BASE_PRIVILEGES = frozenset({
 })
 
 
+SUPPORTED_UPGRADES = frozenset({
+    ("5.0.2", "5.0.3"), ("5.0.3", "5.0.4"), ("5.0.4", "5.0.5"),
+    ("5.0.5", "5.0.6"), ("5.0.6", "5.0.6"), ("5.0.6", "5.0.7"),
+    ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"), ("5.1.0", "5.1.1"),
+    ("5.1.1", "5.1.2"),
+})
+
+
 class DeploymentError(RuntimeError):
     """A deterministic deployment error with a safe operator-facing message."""
 
@@ -282,6 +290,16 @@ def preflight(database: str, config: Dict[str, Any], *, require_empty: bool = Fa
               edition: str = "", root: Path = PACKAGE_ROOT, target_version: str = "") -> Dict[str, Any]:
     """Return normalized prepared-database checks without changing the target."""
     checks: List[Dict[str, Any]] = []
+    from .transport_policy import configuration_checks
+    for item in configuration_checks(database):
+        checks.append(_check("TLS_"+item["hop"].upper(), "BLOCKED" if item["failure"] else "PASS",
+                             "Local TLS settings only. Peer and group require a live connection.",
+                             "Check the selected transport mode, trust chain and client certificate pair."
+                             if item["failure"] else "", item))
+    blocked = [item for item in checks if item["state"] == "BLOCKED"]
+    if blocked:
+        return {"database": database, "checked_at": _now(), "checks": checks,
+                "passed": False, "blocked": blocked}
     try:
         conn = _connect(database, config)
         # Preflight deliberately treats individual capability probes as
@@ -311,7 +329,7 @@ def preflight(database: str, config: Dict[str, Any], *, require_empty: bool = Fa
              "YASHANDB_CLIENT_UNAVAILABLE" if missing_yashan_client else "DATABASE_CONNECTION_FAILED"},
         ))
         return {"database": database, "checked_at": _now(), "checks": checks,
-                "passed": False, "blocked": checks}
+                "passed": False, "blocked": [item for item in checks if item["state"] == "BLOCKED"]}
     try:
         with conn.cursor() as cursor:
             if database == "pg":
@@ -910,7 +928,14 @@ def postflight(database: str, edition: str, config: Dict[str, Any], terminal_mig
                 "Resolve failed migration steps before handoff.", {"count": failed},
             ))
 
-            if release_baseline(database, root).get("version") == "5.1.1":
+            if release_baseline(database, root).get("version") == "5.1.2":
+                import migration_runner
+                facts = migration_runner.v512_schema_contract(cursor, database, edition=edition)
+                checks.append(_check(
+                    "V512_SCHEMA", "PASS" if facts["passed"] else "BLOCKED",
+                    "Verify cryptographic policy objects and migration checksums",
+                    "Review the installation ledger and deployed schema.", facts))
+            elif release_baseline(database, root).get("version") == "5.1.1":
                 import migration_runner
                 facts = migration_runner.v511_schema_contract(cursor, database, edition=edition)
                 checks.append(_check(
@@ -1361,12 +1386,8 @@ def run(mode: str, *, database: str, edition: str, config_path: Path,
         raise DeploymentError("unsupported deployment mode, database, or edition")
     baseline = release_baseline(database, root)
     target_version = release_version(database, root, target_version)
-    supported_upgrades = {("5.0.2", "5.0.3"), ("5.0.3", "5.0.4"),
-                          ("5.0.4", "5.0.5"), ("5.0.5", "5.0.6"), ("5.0.6", "5.0.6"),
-                          ("5.0.6", "5.0.7"), ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"),
-                          ("5.1.0", "5.1.1")}
     if from_version is not None and (mode not in {"UPGRADE", "RESUME"} or
-                                    (from_version, target_version) not in supported_upgrades):
+                                    (from_version, target_version) not in SUPPORTED_UPGRADES):
         raise DeploymentError("--from-version requires a supported stable upgrade transition")
     terminal_migration = str(baseline["required_terminal_migration"])
     raw = _resolve_sensitive_config(_read_config(config_path))
@@ -1395,7 +1416,7 @@ def run(mode: str, *, database: str, edition: str, config_path: Path,
             raise DeploymentError("deployment journal does not match the declared predecessor")
         from_version = prior.get("from_version")
         if from_version is not None and (prior.get("mode") != "UPGRADE" or
-                                        (from_version, target_version) not in supported_upgrades):
+                                        (from_version, target_version) not in SUPPORTED_UPGRADES):
             raise DeploymentError("deployment journal has an unsupported predecessor")
         if (str(prior.get("database") or "") != database or str(prior.get("edition") or "") != edition
                 or str(prior.get("target_version") or target_version) != target_version):

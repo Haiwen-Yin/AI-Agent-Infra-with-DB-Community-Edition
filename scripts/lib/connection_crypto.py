@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Connection Crypto Module
+"""AI Agent Infra v5.1.2 - Community Edition - Connection Crypto Module
 
 Encrypts and decrypts database connection information in config.json.
 Uses PBKDF2-HMAC-SHA512 key derivation and AES-256-GCM authenticated encryption.
@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -96,6 +97,8 @@ def encrypt_section(data: Dict[str, Any], master_key: Optional[bytes] = None) ->
 def decrypt_section(encrypted_blob: str, master_key: Optional[bytes] = None) -> Dict[str, Any]:
     if master_key is None:
         master_key = get_master_key()
+    if encrypted_blob.startswith("aigcm:") and not encrypted_blob.startswith(ENVELOPE_PREFIX):
+        raise ValueError("Unsupported credential envelope or missing resource context")
     if not encrypted_blob.startswith(ENVELOPE_PREFIX):
         return _decrypt_legacy_section(encrypted_blob, master_key)
     raw = base64.b64decode(encrypted_blob[len(ENVELOPE_PREFIX):], validate=True)
@@ -156,6 +159,82 @@ _SECURITY_SENSITIVE_KEYS = {"secret_key"}
 _LLM_SENSITIVE_KEYS = {"api_key"}
 _EMBEDDING_SENSITIVE_KEYS = {"api_key"}
 _ROUTING_SENSITIVE_KEYS = {"simple_api_key", "standard_api_key", "complex_api_key"}
+CONFIG_SECTIONS = {"database": _DB_SENSITIVE_KEYS, "security": _SECURITY_SENSITIVE_KEYS,
+                   "llm": _LLM_SENSITIVE_KEYS, "embedding": _EMBEDDING_SENSITIVE_KEYS,
+                   "model_routing": _ROUTING_SENSITIVE_KEYS}
+
+
+def local_policy():
+    if "CX_CRYPTO_POLICY_FILE" in os.environ:
+        from .crypto_policy import configured
+        return configured()
+    return None
+
+
+def read_scoped(blob, purpose, resource, policy):
+    if blob.startswith("aigcm:v2:"):
+        if policy is None:
+            raise ValueError("Host cryptographic policy required")
+        return policy.open(blob, purpose, resource)
+    return decrypt_section(blob)
+
+
+def write_private_json(path, value, *, previous=None):
+    """Replace only after the complete owner-only file is durable."""
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError("Refusing to replace linked configuration")
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".cx-config-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, indent=4, ensure_ascii=False, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if previous is not None and path.read_bytes() != previous:
+            raise ValueError("Configuration changed during update")
+        os.replace(tmp, path)
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def rewrap_config(path, *, apply=False):
+    """Verify every configured section before one atomic, restartable replacement."""
+    policy = local_policy()
+    if not policy or "config" not in policy.writes:
+        raise ValueError("Configuration migration requires an active write policy")
+    path = Path(path)
+    previous = path.read_bytes()
+    raw = json.loads(previous)
+    changed, skipped = [], []
+    for name, sensitive in CONFIG_SECTIONS.items():
+        section = raw.get(name) or {}
+        if any(section.get(k) for k in sensitive):
+            raise ValueError("Encrypt plaintext fields before migration")
+        blob = section.get("_encrypted")
+        if not blob:
+            continue
+        value = read_scoped(blob, "config", name, policy)
+        if not isinstance(value, dict):
+            raise ValueError("Invalid encrypted configuration section")
+        if blob.startswith("aigcm:v2:"):
+            from .crypto_service import retained_version
+            if retained_version(blob) == policy.active:
+                skipped.append(name)
+                continue
+        replacement = policy.seal(value, "config", name)
+        if policy.open(replacement, "config", name) != value:
+            raise ValueError("Configuration rewrap verification failed")
+        section.update(_encrypted=replacement, _key_source="host-policy")
+        changed.append(name)
+    if apply and changed:
+        write_private_json(path, raw, previous=previous)
+    return dict(applied=bool(apply and changed), changed=changed, skipped=skipped)
 
 
 def _encrypt_section_in_config(raw: dict, section_name: str, sensitive_keys: set) -> bool:
@@ -166,14 +245,20 @@ def _encrypt_section_in_config(raw: dict, section_name: str, sensitive_keys: set
     if not encryptable:
         return False
     encrypted_blob = section.get("_encrypted")
+    policy = local_policy()
     if encrypted_blob:
-        encryptable = {**decrypt_section(encrypted_blob), **encryptable}
-    encrypted = encrypt_section(encryptable)
+        encryptable = {**read_scoped(encrypted_blob, "config", section_name, policy), **encryptable}
+    scoped = policy and "config" in policy.writes
+    if encrypted_blob and encrypted_blob.startswith("aigcm:v2:") and not scoped:
+        raise ValueError("Configuration format downgrade refused")
+    encrypted = policy.seal(encryptable, "config", section_name) if scoped else encrypt_section(encryptable)
     new_section = {}
     for k, v in section.items():
         if k not in sensitive_keys:
             new_section[k] = v
     new_section["_encrypted"] = encrypted
+    if scoped:
+        new_section["_key_source"] = "host-policy"
     raw[section_name] = new_section
     return True
 
@@ -182,8 +267,8 @@ def auto_encrypt_config(config_path: Path) -> bool:
     if not config_path.exists():
         return False
     try:
-        with open(config_path, "r") as f:
-            raw = json.load(f)
+        previous = config_path.read_bytes()
+        raw = json.loads(previous)
     except (json.JSONDecodeError, OSError):
         return False
 
@@ -202,9 +287,7 @@ def auto_encrypt_config(config_path: Path) -> bool:
         return False
 
     try:
-        with open(config_path, "w") as f:
-            json.dump(raw, f, indent=4, ensure_ascii=False)
-        os.chmod(str(config_path), 0o600)
+        write_private_json(config_path, raw, previous=previous)
         logger.info("Auto-encrypted sensitive config sections in %s", config_path)
         return True
     except OSError as e:
@@ -212,24 +295,26 @@ def auto_encrypt_config(config_path: Path) -> bool:
         return False
 
 
-def _decrypt_section_in_config(section_raw: dict) -> dict:
+def _decrypt_section_in_config(section_raw: dict, name: str) -> dict:
     encrypted_blob = section_raw.get("_encrypted")
     if not encrypted_blob:
         return section_raw
     try:
-        decrypted = decrypt_section(encrypted_blob)
+        decrypted = read_scoped(encrypted_blob, "config", name, local_policy())
         merged = dict(section_raw)
         for k, v in decrypted.items():
             if k not in ("_encrypted", "_key_source"):
                 merged[k] = v
         return merged
     except Exception as e:
+        if "CX_CRYPTO_POLICY_FILE" in os.environ or encrypted_blob.startswith("aigcm:v2:"):
+            raise ValueError("Protected configuration unavailable") from None
         logger.error("Failed to decrypt config section: %s", e)
         return section_raw
 
 
 def decrypt_database_section(db_raw: dict) -> dict:
-    return _decrypt_section_in_config(db_raw)
+    return _decrypt_section_in_config(db_raw, "database")
 
 
 def decrypt_security_section(security_raw: dict) -> dict:
@@ -237,7 +322,7 @@ def decrypt_security_section(security_raw: dict) -> dict:
     encrypted_blob = security_raw.get("_encrypted")
     if not encrypted_blob:
         return security_raw
-    decrypted = decrypt_section(encrypted_blob)
+    decrypted = read_scoped(encrypted_blob, "config", "security", local_policy())
     merged = dict(security_raw)
     for key, value in decrypted.items():
         if key not in ("_encrypted", "_key_source"):
@@ -246,16 +331,16 @@ def decrypt_security_section(security_raw: dict) -> dict:
 
 
 def decrypt_llm_section(llm_raw: dict) -> dict:
-    return _decrypt_section_in_config(llm_raw)
+    return _decrypt_section_in_config(llm_raw, "llm")
 
 
 def decrypt_embedding_section(embedding_raw: dict) -> dict:
     """Resolve the Embedding API key without exposing the encrypted blob."""
-    return _decrypt_section_in_config(embedding_raw)
+    return _decrypt_section_in_config(embedding_raw, "embedding")
 
 
 def decrypt_model_routing_section(mr_raw: dict) -> dict:
-    return _decrypt_section_in_config(mr_raw)
+    return _decrypt_section_in_config(mr_raw, "model_routing")
 
 
 def encrypt_credential_for_distribution(credential_data: Dict[str, Any], admin_token: str) -> Dict[str, str]:

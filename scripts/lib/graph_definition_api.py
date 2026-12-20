@@ -262,13 +262,14 @@ def create_graph(
     description: Optional[str] = None,
     graph_id: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    *, transaction=None,
 ) -> str:
     if not str(name or "").strip():
         raise ValueError("graph name is required")
     if not str(owner_ref or "").strip():
         raise ValueError("owner_ref is required")
     graph_id = graph_id or _id("GRAPH")
-    connection.execute(
+    (transaction if transaction is not None else connection).execute(
         "INSERT INTO GRAPH_DEFINITIONS "
         "(GRAPH_ID, GRAPH_NAME, DESCRIPTION, OWNER_REF, STATUS, METADATA_JSON) "
         "VALUES (:graph_id, :graph_name, :description, :owner_ref, 'ACTIVE', :metadata_json)",
@@ -324,13 +325,16 @@ def create_version(
     output_schema: Optional[Dict[str, Any]] = None,
     budget: Optional[Dict[str, Any]] = None,
     version_id: Optional[str] = None,
+    transaction=None,
 ) -> str:
     """Create a Draft and its topology atomically.
 
     Structural validation is delegated to the Compiler, but identity and
     duplicate-key checks happen before any database write.
     """
-    graph = get_graph(graph_id)
+    graph = (get_graph(graph_id) if transaction is None else transaction.query_one(
+        "SELECT GRAPH_ID,STATUS FROM GRAPH_DEFINITIONS WHERE GRAPH_ID=:graph_id FOR UPDATE",
+        {"graph_id":graph_id}))
     if not graph:
         raise ValueError(f"Graph {graph_id} not found")
     if str(graph.get("status") or "ACTIVE").upper() != "ACTIVE":
@@ -353,7 +357,8 @@ def create_version(
         graph_id, parent_version_id, source_run_id, source_checkpoint_id, version_id,
     )
 
-    version_row = connection.execute_query_one(
+    query_one = connection.execute_query_one if transaction is None else transaction.query_one
+    version_row = query_one(
         "SELECT COALESCE(MAX(VERSION_NO), 0) AS VERSION_NO FROM GRAPH_VERSIONS WHERE GRAPH_ID = :graph_id",
         {"graph_id": graph_id},
     )
@@ -447,10 +452,13 @@ def create_version(
                             "edge_count": len(prepared_edges)}, tx=tx,
                 )
 
-            connection.execute_transaction_callback(_persist)
+            if transaction is None:
+                connection.execute_transaction_callback(_persist)
+            else:
+                _persist(transaction)
             return version_id
         except Exception as exc:
-            if not _is_version_number_conflict(exc):
+            if transaction is not None or not _is_version_number_conflict(exc):
                 raise
             existing_version = connection.execute_query_one(
                 "SELECT GRAPH_VERSION_ID FROM GRAPH_VERSIONS WHERE GRAPH_VERSION_ID = :version_id",
@@ -598,7 +606,7 @@ def export_version(version_id: str, *, include_status: bool = False) -> Dict[str
 
 
 def _record_supply_chain_import(version_id: str, document: Dict[str, Any], verification: Dict[str, Any],
-                                findings: List[Dict[str, str]]) -> None:
+                                findings: List[Dict[str, str]], *, transaction=None) -> None:
     """Persist import provenance after the immutable Draft has been created."""
     envelope = document.get("supply_chain") or {}
     signature = envelope.get("signature") or {}
@@ -629,14 +637,16 @@ def _record_supply_chain_import(version_id: str, document: Dict[str, Any], verif
                 {"dependency_id": _id("GPD"), "version_id": version_id, **dependency},
             )
         if signature:
+            managed = signature.get("schema") == "chuanxu-signature/v2"
             tx.execute(
                 "INSERT INTO GRAPH_DEFINITION_SIGNATURES "
                 "(SIGNATURE_ID, GRAPH_VERSION_ID, ALGORITHM, KEY_ID, SIGNATURE_VALUE, STATUS, VERIFIED_AT, CREATED_AT) "
                 "VALUES (:signature_id, :version_id, :algorithm, :key_id, :signature_value, :status, "
                 "CASE WHEN :trusted = 1 THEN CURRENT_TIMESTAMP ELSE NULL END, CURRENT_TIMESTAMP)",
                 {"signature_id": _id("GPS"), "version_id": version_id,
-                 "algorithm": str(signature.get("algorithm") or ""), "key_id": str(signature.get("key_id") or ""),
-                 "signature_value": str(signature.get("value") or ""),
+                 "algorithm": verification["mode"] if managed else str(signature.get("algorithm") or ""),
+                 "key_id": verification["key_id"] if managed else str(signature.get("key_id") or ""),
+                 "signature_value": canonical_json(signature) if managed else str(signature.get("value") or ""),
                  "status": "VERIFIED" if verification.get("trusted") else "UNVERIFIED",
                  "trusted": 1 if verification.get("trusted") else 0},
             )
@@ -648,7 +658,10 @@ def _record_supply_chain_import(version_id: str, document: Dict[str, Any], verif
              "findings_json": canonical_json(findings), "risk_level": risk,
              "status": "BLOCKED" if findings else "PASSED"},
         )
-    connection.execute_transaction_callback(_persist)
+    if transaction is not None:
+        _persist(transaction)
+    else:
+        connection.execute_transaction_callback(_persist)
 
 
 def import_version(document: Dict[str, Any], actor_id: str, *, target_graph_id: Optional[str] = None,
@@ -670,7 +683,7 @@ def import_version(document: Dict[str, Any], actor_id: str, *, target_graph_id: 
         raise ValueError("unsupported Graph import format")
     if str(document.get("format_version")) != GRAPH_EXPORT_VERSION:
         raise ValueError("unsupported Graph import format version")
-    verification = graph_supply_chain.verify_document(document, trusted_public_keys or {})
+    verification = graph_supply_chain.verify_import(document, trusted_public_keys)
     findings = graph_supply_chain.scan_document(document, edition=edition)
     definition = document.get("definition") or {}
     version_data = definition.get("version") or {}
@@ -679,26 +692,26 @@ def import_version(document: Dict[str, Any], actor_id: str, *, target_graph_id: 
     if not isinstance(nodes, list) or not isinstance(edges, list):
         raise ValueError("Graph import nodes and edges must be arrays")
     graph_data = definition.get("graph") or {}
-    graph_id = target_graph_id
-    if graph_id:
-        if not get_graph(graph_id):
-            raise ValueError(f"target Graph {graph_id} not found")
-    else:
-        graph_id = create_graph(
+    def persist(tx):
+        graph_id = target_graph_id or create_graph(
             str(graph_data.get("name") or "Imported Graph")[:256], actor_id,
             str(graph_data.get("description") or "")[:2000] or None,
             metadata=graph_data.get("metadata") if isinstance(graph_data.get("metadata"), dict) else {},
+            transaction=tx,
         )
-    version_id = create_version(
-        graph_id, nodes, edges,
-        version_label=str(version_data.get("label") or "Imported Draft")[:128],
-        actor_id=actor_id, reason=str(reason or "Imported Graph Definition")[:2000],
-        input_schema=version_data.get("input_schema") if isinstance(version_data.get("input_schema"), dict) else {},
-        output_schema=version_data.get("output_schema") if isinstance(version_data.get("output_schema"), dict) else {},
-        budget=version_data.get("budget") if isinstance(version_data.get("budget"), dict) else {},
-    )
+        version_id = create_version(
+            graph_id, nodes, edges, transaction=tx,
+            version_label=str(version_data.get("label") or "Imported Draft")[:128],
+            actor_id=actor_id, reason=str(reason or "Imported Graph Definition")[:2000],
+            input_schema=version_data.get("input_schema") if isinstance(version_data.get("input_schema"), dict) else {},
+            output_schema=version_data.get("output_schema") if isinstance(version_data.get("output_schema"), dict) else {},
+            budget=version_data.get("budget") if isinstance(version_data.get("budget"), dict) else {},
+        )
+        _record_supply_chain_import(version_id, document, verification, findings, transaction=tx)
+        return graph_id, version_id
+
+    graph_id,version_id = connection.execute_transaction_callback(persist)
     imported = get_version(version_id, include_topology=True) or {}
-    _record_supply_chain_import(version_id, document, verification, findings)
     return {
         "graph_id": graph_id,
         "graph_version_id": version_id,

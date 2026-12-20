@@ -412,7 +412,8 @@ def create_run(graph_version_id: str, plan_id: str, actor_id: str,
          # constraints as equal.  An internal key keeps independent Runs
          # portable while an external key remains unchanged when supplied.
          "idempotency_key": idempotency_key or f"__run_{run_id}",
-         "input_state_json": _canonical(graph_state.encode_secret_state(initial_state or {})),
+         "input_state_json": _canonical(graph_state.encode_secret_state(
+             initial_state or {}, keyring=graph_state.StateKeyring.for_run(run_id))),
          "budget_json": _canonical(effective_budget), "budget_usage_json": _canonical({}),
          "definition_digest": contract["definition_digest"], "plan_digest": contract["plan_digest"],
          "compatibility_level": contract["compatibility_level"],
@@ -538,11 +539,20 @@ def _recover_state_tx(tx, run_id: str) -> Dict[str, Any]:
     return state
 
 
+def _check_protocol_authority(tx, run_id):
+    from .edition_features import AGENT_EXTENSIONS_ENABLED
+    if AGENT_EXTENSIONS_ENABLED:
+        from .a2a_http_binding import require_worker_authority
+        require_worker_authority(tx, run_id)
+
+
 def _write_checkpoint_tx(tx, run_id: str, delta: Dict[str, Any], actor_id: str,
                          source_attempt_id: Optional[str] = None,
                          snapshot_kind: str = "DELTA",
                          reducer_evidence: Optional[Dict[str, Any]] = None,
                          reducers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    if source_attempt_id:
+        _check_protocol_authority(tx, run_id)
     previous = tx.query_one(
         "SELECT CHECKPOINT_ID, SEQ_NO FROM GRAPH_CHECKPOINTS WHERE RUN_ID = :run_id "
         "ORDER BY SEQ_NO DESC FETCH FIRST 1 ROWS ONLY", {"run_id": run_id},
@@ -550,7 +560,7 @@ def _write_checkpoint_tx(tx, run_id: str, delta: Dict[str, Any], actor_id: str,
     previous_state = _recover_state_tx(tx, run_id)
     # Checkpoints retain encrypted SECRET values for recovery while every
     # outward-facing return path remains recursively redacted.
-    safe_delta = graph_state.encode_secret_state(delta or {})
+    safe_delta = graph_state.encode_secret_state(delta or {}, keyring=graph_state.StateKeyring.for_run(run_id))
     next_state = dict(previous_state)
     reducer_map = dict(reducers or (reducer_evidence or {}).get("reducers") or {})
     for key, value in safe_delta.items():
@@ -687,7 +697,7 @@ def rotate_run_state(run_id: str, actor_id: str, reason: str,
 
 def rotate_run_state_from_environment(run_id: str, actor_id: str, reason: str) -> Dict[str, Any]:
     """Rotate persisted state using the configured active/retained keyring."""
-    keyring = graph_state.StateKeyring.from_environment()
+    keyring = graph_state.StateKeyring.for_run(run_id)
     return rotate_run_state(run_id, actor_id, reason, keyring, keyring)
 
 
@@ -886,6 +896,12 @@ def claim_ready(worker_id: str, runtime: str, capabilities: Optional[List[str]] 
                 "WHERE nr.NODE_RUN_ID = :node_run_id", {"node_run_id": candidate["node_run_id"]}
             )
             if policy:
+                try:
+                    _check_protocol_authority(tx, candidate["run_id"])
+                except PermissionError:
+                    cancel_run(candidate["run_id"], policy["actor_id"],
+                               "A2A dispatch authorization expired or withdrawn", transaction=tx)
+                    continue
                 node_config = _json(policy.get("config_json"), {}) or {}
                 executor_manifests = _executor_manifests_tx(tx)
                 try:
@@ -1142,6 +1158,10 @@ def heartbeat(lease_token: str, lease_seconds: int = 120) -> bool:
 
     def _heartbeat(tx):
         from . import processing_graph
+        try:
+            _check_protocol_authority(tx, lease["run_id"])
+        except PermissionError:
+            return False
         if processing_graph.enabled() and not processing_graph.heartbeat(tx, lease["attempt_id"], expires):
             return False
         updated = tx.execute(
@@ -1469,6 +1489,7 @@ def complete_attempt(lease_token: str, output_state: Optional[Dict[str, Any]], a
         )
         if not attempt:
             raise RuntimeError("Graph Attempt not found")
+        _check_protocol_authority(tx, attempt["run_id"])
         if str(attempt.get("status") or "").upper() == "SUCCEEDED":
             return _existing_completion_result_tx(tx, attempt, request_digest)
         if str(attempt.get("status") or "").upper() != "RUNNING" or int(attempt.get("fencing_token") or 0) != int(lease.get("fencing_token") or 0):
@@ -1796,7 +1817,7 @@ def reap_expired_leases(limit: int = 100) -> int:
     return count
 
 
-def cancel_run(run_id: str, actor_id: str, reason: str) -> bool:
+def cancel_run(run_id: str, actor_id: str, reason: str, *, transaction=None) -> bool:
     if not str(reason or "").strip():
         raise ValueError("cancellation reason is required")
     def _cancel(tx):
@@ -1821,7 +1842,7 @@ def cancel_run(run_id: str, actor_id: str, reason: str) -> bool:
         _intervention_tx(tx, run_id, "CANCEL", actor_id, reason)
         _trace_tx(tx, run_id, "RUN_CANCELLED", status="CANCELLED", detail={"reason": reason})
         return True
-    return bool(connection.execute_transaction_callback(_cancel))
+    return bool(_cancel(transaction) if transaction is not None else connection.execute_transaction_callback(_cancel))
 
 
 def pause_run(run_id: str, actor_id: str, reason: str) -> bool:

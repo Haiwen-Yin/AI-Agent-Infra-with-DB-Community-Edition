@@ -24,6 +24,7 @@ SENSITIVE_KEY_TOKENS = frozenset({
     "access_key", "private_key", "authorization", "cookie",
 })
 STATE_CODEC_PREFIX = "aigstate:v1:"
+STATE_V2_PREFIX = "aigstate:v2:"
 STATE_CODEC_FORMAT = "GRAPH_STATE_AES_GCM"
 STATE_CODEC_AAD = b"ai-agent-infra:graph-state:v1"
 STATE_KEY_VERSION_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -54,13 +55,25 @@ class StateKeyring:
     written to a checkpoint, trace, API response, or error message.
     """
 
-    def __init__(self, keys: Dict[str, bytes], active_version: str):
+    def __init__(self, keys: Dict[str, bytes], active_version: str, *,
+                 scope=None, write_v2: bool = False):
+        if scope is not None:
+            from .crypto_service import Scope
+            if not isinstance(scope, Scope) or scope.purpose != "graph-state":
+                raise ValueError("Graph State scope required")
+        if write_v2 and scope is None:
+            raise ValueError("Graph State scope required")
+        self._scope = scope
+        self._write_v2 = write_v2
+        self._legacy = None
+        self._policies = {}
         normalized = {}
         for version, key in (keys or {}).items():
             version = str(version)
             if not STATE_KEY_VERSION_PATTERN.fullmatch(version):
                 raise ValueError(f"invalid Graph State key version: {version}")
-            normalized[version] = _key_bytes(key)
+            from .crypto_service import WrappingProvider
+            normalized[version] = key if scope and isinstance(key, WrappingProvider) else _key_bytes(key)
         active_version = str(active_version or "")
         if active_version not in normalized:
             raise ValueError("active Graph State key version is not present")
@@ -99,7 +112,25 @@ class StateKeyring:
                     raise ValueError(f"invalid Graph State key for version {version}") from exc
         return cls(keys, active)
 
+    @classmethod
+    def for_run(cls, run_id: str):
+        from .connection_crypto import local_policy
+        host = local_policy()
+        legacy = cls.from_environment()
+        if host is None:
+            return legacy
+        enabled = "graph-state" in host.writes
+        ring = cls({k: v[1] for k, v in host.versions.items()}, host.active,
+                   scope=host.scope("graph-state", run_id), write_v2=enabled)
+        ring._legacy = legacy
+        ring._policies = {k: v[0] for k, v in host.versions.items()}
+        if not enabled:
+            ring.active_version = legacy.active_version
+        return ring
+
     def add_key(self, version: str, key: bytes, *, make_active: bool = False) -> None:
+        if self._legacy is not None:
+            raise ValueError("Change the managed keyring through the host policy")
         version = str(version)
         if not STATE_KEY_VERSION_PATTERN.fullmatch(version):
             raise ValueError(f"invalid Graph State key version: {version}")
@@ -113,6 +144,8 @@ class StateKeyring:
 
     def remove_key(self, version: str) -> None:
         """Retire an old key only after callers have completed retention checks."""
+        if self._legacy is not None:
+            raise ValueError("Change the managed keyring through the host policy")
         version = str(version or "")
         if version == self.active_version:
             raise ValueError("the active Graph State key cannot be retired")
@@ -123,11 +156,26 @@ class StateKeyring:
     def versions(self) -> List[str]:
         return sorted(self._keys)
 
+    def _field_scope(self, aad):
+        from dataclasses import replace
+        if self._scope is None:
+            raise ValueError("Graph State scope required")
+        return replace(self._scope, resource=_canonical([self._scope.resource, aad]))
+
     def encode(self, value: Any, *, aad: str = "", key_version: Optional[str] = None) -> str:
+        if self._legacy is not None and not self._write_v2:
+            return self._legacy.encode(value, aad=aad, key_version=key_version)
         version = str(key_version or self.active_version)
         key = self._keys.get(version)
         if key is None:
             raise KeyError(f"Graph State key version is unavailable: {version}")
+        if self._write_v2:
+            from . import crypto_service as crypto
+            if version != self.active_version:
+                raise ValueError("Graph State writes require the active key")
+            policy = self._policies.get(version) or crypto.Policy("graph-state", version, 1)
+            blob = crypto.seal(crypto.canonical(value), self._field_scope(aad), policy, key)
+            return STATE_V2_PREFIX + blob.removeprefix(crypto.PREFIX)
         nonce = os.urandom(12)
         associated_data = STATE_CODEC_AAD + b":" + str(aad).encode("utf-8")
         ciphertext = AESGCM(key).encrypt(
@@ -144,6 +192,16 @@ class StateKeyring:
         return STATE_CODEC_PREFIX + _b64(_canonical(envelope).encode("utf-8"))
 
     def decode(self, encoded: str, *, aad: str = "") -> Any:
+        if isinstance(encoded, str) and encoded.startswith(STATE_V2_PREFIX):
+            from . import crypto_service as crypto
+            blob = crypto.PREFIX + encoded[len(STATE_V2_PREFIX):]
+            version = crypto.retained_version(blob)
+            if version not in self._keys:
+                raise KeyError("Graph State key version is unavailable")
+            policy = self._policies.get(version) or crypto.Policy("graph-state", version, 1)
+            return json.loads(crypto.unseal(blob, self._field_scope(aad), policy, self._keys[version]))
+        if self._legacy is not None:
+            return self._legacy.decode(encoded, aad=aad)
         if not isinstance(encoded, str) or not encoded.startswith(STATE_CODEC_PREFIX):
             raise ValueError("value is not a Graph State envelope")
         try:
@@ -167,6 +225,8 @@ class StateKeyring:
             raise ValueError("invalid Graph State envelope") from exc
 
     def rotate(self, encoded: str, *, aad: str = "", new_version: Optional[str] = None) -> str:
+        if encoded.startswith(STATE_V2_PREFIX) and not self._write_v2:
+            raise ValueError("Graph State format downgrade refused")
         value = self.decode(encoded, aad=aad)
         version = str(new_version or self.active_version)
         if version not in self._keys:
@@ -175,7 +235,7 @@ class StateKeyring:
 
 
 def is_state_envelope(value: Any) -> bool:
-    return isinstance(value, str) and value.startswith(STATE_CODEC_PREFIX)
+    return isinstance(value, str) and value.startswith((STATE_CODEC_PREFIX, STATE_V2_PREFIX))
 
 
 def _field_spec(fields: Optional[Dict[str, Dict[str, Any]]], path: str, key: Any) -> Dict[str, Any]:
@@ -227,6 +287,8 @@ def rotate_secret_state(value: Any, old_keyring: StateKeyring, new_keyring: Stat
                         *, path: str = "") -> Any:
     """Rotate every encrypted field without exposing its plaintext to callers."""
     if is_state_envelope(value):
+        if value.startswith(STATE_V2_PREFIX) and not new_keyring._write_v2:
+            raise ValueError("Graph State format downgrade refused")
         return new_keyring.encode(old_keyring.decode(value, aad=path), aad=path)
     if isinstance(value, dict):
         return {key: rotate_secret_state(child, old_keyring, new_keyring,
@@ -295,7 +357,8 @@ def _redact_value(value: Any, fields: Optional[Dict[str, Dict[str, Any]]] = None
                   key: Optional[str] = None, path: str = "") -> Any:
     field = field or {}
     secret = str(field.get("scope") or "").upper() == "SECRET" or _is_sensitive_key(key)
-    if secret and not allow_secrets:
+    # Result projections may read a checkpoint without its original field schema.
+    if not allow_secrets and (secret or is_state_envelope(value)):
         return "[REDACTED]"
     if isinstance(value, dict):
         result = {}

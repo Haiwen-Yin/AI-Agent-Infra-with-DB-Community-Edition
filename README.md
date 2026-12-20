@@ -1,4 +1,4 @@
-# Chuanxu Community Edition v5.1.1
+# Chuanxu Community Edition v5.1.2
 
 [简体中文](README_zh.md)
 
@@ -36,28 +36,29 @@ runtimes must adopt organizational policy in their trusted configuration.
 Start with [managed-work protocol](docs/managed-agent-work.md) and root `SKILL.md`;
 these client duties do not imply control of arbitrary off-platform processes.
 
-v5.1.1 improves management-channel stream handling, separates retrieval
+v5.1.2 improves management-channel stream handling, separates retrieval
 scores from evidence sufficiency, and checks bounded citation/expression rules
 before publishing shared answers. These checks do not provide a calibrated
 correctness probability or verify every claim. Knowledge/Memory pages use
 independent bounded loading; Portal policy and Agent asset navigation are
 aligned, including ordinary-HTTP request identifiers. Configured source intake
 and incident-report drafts still require independent review and promotion.
-See [release notes](RELEASE_NOTES_v5.1.1.md) and
+See [release notes](RELEASE_NOTES_v5.1.2.md) and
 [answer quality](docs/answer-quality.md) for the verified boundaries.
 
 ## Install and initialize
 
-Use Python 3.14+ on supported Linux with glibc 2.34+. Extract the complete archive,
-including `vendor/`. From the package root:
+The Linux x86-64 package includes Python 3.14 and offline drivers. Use glibc 2.34+
+and keep `platform-runtime/` and `vendor/` intact. No system Python or pip installation
+is required for this deployment. From the package root:
 
 1. Copy `config.example.json` to private `config.json`. In the unified package,
    use `config.oracle.example.json`, `config.pg.example.json` or
    `config.yashandb.example.json` instead. Keep the explicit `database.type` and
    enter the connection, session secret and optional model settings.
 2. Run `bash scripts/install_offline.sh --database DB`. For installation before configuration,
-   set `CX_DATABASE_DIALECT` to a supported database key. Only its native driver
-   requirements and client libraries are installed.
+   set `CX_DATABASE_DIALECT` to a supported database key. The installer verifies
+   the embedded runtime and selects the corresponding driver profile.
 3. Have the DBA prepare the dedicated empty database/PDB, bounded Owner and
    selected backend's prerequisites. On Oracle and YashanDB, SYS must
    separately prepare `SYS.CX_AGENT_ACCOUNT_STATUS` in the exact application
@@ -67,7 +68,7 @@ including `vendor/`. From the package root:
    and [minimum privileges](docs/minimum-privileges.md) before initialization.
 4. Store an initial administrator password in an owner-readable file (mode
    `0600`). Run `bash scripts/install_platform.sh initialize --database DB
-   --edition EDITION --version 5.1.1 --config /absolute/path/config.json
+   --edition EDITION --version 5.1.2 --config /absolute/path/config.json
    --admin-password-file /absolute/path/password-file`, replacing `DB` with a
    supported database key and `EDITION` with `community` or `enterprise`.
 5. Run `./start_web_server.sh start`. Dashboard: `/app/`; Portal: `/portal`.
@@ -115,7 +116,7 @@ driver; switching configuration is not a dependency or data migration.
 - [Security](docs/security.md) and [release verification](docs/release-signing.md)
 - [Native Agent offboarding and account-status prerequisites](docs/native-identity.md)
 - [Source IP access and local recovery](docs/source-ip-access.md)
-- [Release notes](RELEASE_NOTES_v5.1.1.md)
+- [Release notes](RELEASE_NOTES_v5.1.2.md)
 
 Model features are verified per provider and model. Controlled integrations keep
 their authorization, isolation, bounded execution and database audit checks.

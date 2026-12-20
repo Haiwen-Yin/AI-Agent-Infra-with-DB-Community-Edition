@@ -285,28 +285,43 @@ def quota_status(actor: str, limit: int = 100) -> Dict[str, Any]:
     return {"items": items, "count": len(items), "generated_at": datetime.now(timezone.utc).isoformat()}
 
 
-def _replay_snapshot_params(request_id: str, response: Dict[str, Any], ttl_seconds: int = 86400) -> Dict[str, Any]:
-    from .connection_crypto import encrypt_section
+def _replay_snapshot_params(request_id: str, response: Dict[str, Any], ttl_seconds: int = 86400, *, transaction=None) -> Dict[str, Any]:
+    from .connection_crypto import encrypt_section, local_policy
     raw = _json(response).encode("utf-8")
     if len(raw) > 1024 * 1024:
         raise ReplayUnavailable("response exceeds replay snapshot limit")
-    cipher = encrypt_section({"response": response})
-    return {"request": request_id, "cipher": cipher, "digest": hashlib.sha256(raw).hexdigest(), "byte_count": len(raw), "expires_at": datetime.now(timezone.utc) + timedelta(seconds=max(60, min(int(ttl_seconds), 604800)))}
+    policy = local_policy()
+    from . import crypto_cluster
+    crypto_cluster.check_writer(transaction,policy)
+    if policy and "model-replay" in policy.writes:
+        cipher = policy.seal({"response": json.loads(raw)}, "model-replay", request_id)
+        reference = policy.replay_reference
+    else:
+        cipher = encrypt_section({"response": response})
+        reference = "master:aigcm:v1"
+    return {"request": request_id, "cipher": cipher, "key_reference": reference,
+            "digest": hashlib.sha256(raw).hexdigest(), "byte_count": len(raw),
+            "expires_at": datetime.now(timezone.utc) + timedelta(seconds=max(60, min(int(ttl_seconds), 604800)))}
 
 
 def save_replay_snapshot(request_id: str, response: Dict[str, Any], ttl_seconds: int = 86400) -> None:
-    connection.execute(
-        "INSERT INTO CX_MODEL_REPLAY_SNAPSHOTS(REQUEST_ID,RESPONSE_CIPHER,RESPONSE_DIGEST,KEY_REFERENCE,BYTE_COUNT,EXPIRES_AT) VALUES(:request,:cipher,:digest,'master:aigcm:v1',:byte_count,:expires_at)",
-        _replay_snapshot_params(request_id, response, ttl_seconds),
-    )
+    import os
+    from .crypto_cluster import ENV
+    sql = ("INSERT INTO CX_MODEL_REPLAY_SNAPSHOTS(REQUEST_ID,RESPONSE_CIPHER,RESPONSE_DIGEST,KEY_REFERENCE,"
+           "BYTE_COUNT,EXPIRES_AT) VALUES(:request,:cipher,:digest,:key_reference,:byte_count,:expires_at)")
+    if ENV in os.environ:
+        connection.execute_transaction_callback(lambda tx: tx.execute(sql,
+            _replay_snapshot_params(request_id,response,ttl_seconds,transaction=tx)))
+    else:
+        connection.execute(sql,_replay_snapshot_params(request_id,response,ttl_seconds))
 
 
 def finalize_replayable_success(request_id: str, response: Dict[str, Any], ttl_seconds: int = 86400) -> None:
     """Commit the replay snapshot and terminal request state atomically."""
-    params = _replay_snapshot_params(request_id, response, ttl_seconds)
     def apply(tx):
+        params = _replay_snapshot_params(request_id,response,ttl_seconds,transaction=tx)
         tx.execute(
-            "INSERT INTO CX_MODEL_REPLAY_SNAPSHOTS(REQUEST_ID,RESPONSE_CIPHER,RESPONSE_DIGEST,KEY_REFERENCE,BYTE_COUNT,EXPIRES_AT) VALUES(:request,:cipher,:digest,'master:aigcm:v1',:byte_count,:expires_at)",
+            "INSERT INTO CX_MODEL_REPLAY_SNAPSHOTS(REQUEST_ID,RESPONSE_CIPHER,RESPONSE_DIGEST,KEY_REFERENCE,BYTE_COUNT,EXPIRES_AT) VALUES(:request,:cipher,:digest,:key_reference,:byte_count,:expires_at)",
             params,
         )
         tx.execute(
@@ -317,7 +332,7 @@ def finalize_replayable_success(request_id: str, response: Dict[str, Any], ttl_s
 
 
 def replay_snapshot(request_id: str, *, transaction=None) -> Dict[str, Any]:
-    from .connection_crypto import decrypt_section
+    from .connection_crypto import local_policy, read_scoped
     query = transaction.query_one if transaction is not None else connection.execute_query_one
     row = _row(query(
         "SELECT RESPONSE_CIPHER,RESPONSE_DIGEST,EXPIRES_AT FROM CX_MODEL_REPLAY_SNAPSHOTS WHERE REQUEST_ID=:request AND EXPIRES_AT>CURRENT_TIMESTAMP", {"request": request_id},
@@ -325,7 +340,9 @@ def replay_snapshot(request_id: str, *, transaction=None) -> Dict[str, Any]:
     if not row:
         raise ReplayUnavailable("idempotent response replay is unavailable")
     try:
-        response = decrypt_section(str(row["response_cipher"]))["response"]
+        cipher = row["response_cipher"]
+        response = read_scoped(cipher.read() if hasattr(cipher, "read") else str(cipher),
+                               "model-replay", request_id, local_policy())["response"]
     except Exception as exc:
         raise ReplayUnavailable("idempotent response replay is unavailable") from exc
     if hashlib.sha256(_json(response).encode("utf-8")).hexdigest() != str(row["response_digest"]):

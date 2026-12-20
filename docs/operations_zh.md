@@ -1,4 +1,4 @@
-# 川序 v5.1.1 运维与技术说明（中文）
+# 川序 v5.1.2 运维与技术说明（中文）
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -42,7 +42,7 @@ bash scripts/config_wizard.sh
 首次初始化不需要外部 Agent 或真实模型，由确定性的 Bootstrap Deployment Agent 执行。以下以 PostgreSQL Community 为例；其他版本将两个参数改为对应的 `oracle` / `yashandb` 和 `community` / `enterprise`：
 
 ```bash
-bash scripts/install_platform.sh initialize --version 5.1.1 \
+bash scripts/install_platform.sh initialize --version 5.1.2 \
   --database pg --edition community --config config.json
 bash start_web_server.sh start
 ```
@@ -58,7 +58,7 @@ Oracle、YashanDB 新部署和升级前，还需由 SYS 在确切应用 PDB 中�
 启动后核对 `/api/health` 的进程与版本、`/api/ready` 的数据库就绪状态，以及管理页面中的数据库治理配置。健康响应、启动模式为 production、功能配置正常是不同检查，任何单项都不代表完成发布验收。需要再次核验部署时运行：
 
 ```bash
-bash scripts/install_platform.sh verify --version 5.1.1 \
+bash scripts/install_platform.sh verify --version 5.1.2 \
   --database pg --edition community --config config.json
 ```
 
@@ -72,7 +72,7 @@ v4.4.14 已正常发布，基线终点为 82；v4.4.15、v4.4.16、v4.5.0 终点
 
 v5.1.0 在 PostgreSQL 上核验到 130，在 Oracle 和 YashanDB 上核验到 128。按底座核对完整链，包括 PostgreSQL
 在 119 前执行的 120、121 的自有上下文读取/拒绝检查、122 的部门可见范围结构以及
-123 的任务溯源对象。从 v5.1.0 升级时，按[迁移指南](migration_zh.md)
+123 的任务溯源对象。从 v5.1.1 升级时，按[迁移指南](migration_zh.md)
 明确声明前序版本；更早版本使用对应中间包。
 上文历史终点不能当作当前目标。
 

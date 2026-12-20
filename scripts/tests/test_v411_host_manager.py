@@ -49,7 +49,10 @@ def test_provision_derives_paths_and_enforces_reserved_identity(tmp_path, monkey
         ))
 
 
-def test_release_is_bounded_to_managed_runtime(tmp_path, monkeypatch):
+@pytest.mark.parametrize("handoff", [False, True])
+def test_release_is_bounded_to_managed_runtime(tmp_path, monkeypatch, handoff):
+    if handoff:
+        (tmp_path / "evidence").mkdir(mode=0o750)
     monkeypatch.setattr(host_manager.os, "geteuid", lambda: 0)
     manager = host_manager.HostManager(host_manager.HostManagerConfig(tmp_path, 200000, 200999))
     monkeypatch.setattr(host_manager.subprocess, "run", lambda *_args, **_kwargs:
@@ -60,6 +63,7 @@ def test_release_is_bounded_to_managed_runtime(tmp_path, monkeypatch):
         agent_id="AGENT-1", instance_id="INSTANCE-1",
     ))
     assert released["result"]["state"] == "RELEASED"
+    assert tmp_path.stat().st_mode & 0o777 == (0o710 if handoff else 0o700)
     assert not manager._lease_record("AGENT-1", "INSTANCE-1").exists()
 
 
@@ -122,6 +126,24 @@ def test_preflight_response_has_all_required_checks(monkeypatch, tmp_path):
     assert all(result["checks"].values())
 
 
+@pytest.mark.parametrize("settings,expected",[
+    (("no","no"),"DISABLED"),(("without-password",),"PERMITTED"),
+    (("no","yes"),"PERMITTED"),(("no",None),"UNKNOWN"),
+])
+def test_root_login_configuration_is_checked_at_reporting_time(monkeypatch,settings,expected):
+    from types import SimpleNamespace
+    values=iter(settings)
+    def read(argv,**kwargs):
+        assert argv[:2]==["/usr/sbin/sshd","-T"] and kwargs["check"]
+        value=next(values)
+        if value is None:
+            raise OSError()
+        return SimpleNamespace(stdout=f"permitrootlogin {value}\n")
+    monkeypatch.setattr(host_manager.os,"geteuid",lambda:0)
+    monkeypatch.setattr(host_manager.subprocess,"run",read)
+    assert host_manager.root_login_policy()==expected
+
+
 class _ReceiptTx:
     def __init__(self):
         self.statements = []
@@ -149,6 +171,13 @@ def test_token_authenticated_receipt_requires_full_lifecycle(monkeypatch):
     tx = _ReceiptTx()
     monkeypatch.setattr(host_provisioning.connection, "execute_transaction_callback", lambda callback: callback(tx))
     monkeypatch.setattr(host_provisioning, "_audit", lambda *args: None)
+    for policy in (None,"UNKNOWN","PERMITTED"):
+        with pytest.raises(host_provisioning.HostProvisioningError,match="remote root"):
+            host_provisioning.record_authenticated_host_receipt(
+                "NODE-1",dict(evidence,root_login_policy=policy),lifecycle_passed=True,
+                root_remote_login="DISABLED",recovery_channel="console:vm-1",host_manager_version="v5.1.2")
+    assert not tx.statements
+    evidence["root_login_policy"]="DISABLED"
     result = host_provisioning.record_authenticated_host_receipt(
         "NODE-1", evidence, lifecycle_passed=True,
         root_remote_login="DISABLED", recovery_channel="console:vm-1",
@@ -157,3 +186,29 @@ def test_token_authenticated_receipt_requires_full_lifecycle(monkeypatch):
     assert result["bootstrap_state"] == "VERIFIED"
     assert any("CX_RUNTIME_HOST_PROFILES" in sql for sql, _ in tx.statements)
     assert any("RUNTIME_VERIFIED" in sql for sql, _ in tx.statements)
+
+
+@pytest.mark.parametrize("existing",[True,False])
+@pytest.mark.parametrize("policy",["DISABLED","PERMITTED","UNKNOWN",None])
+def test_manual_completion_requires_post_handoff_preflight(monkeypatch,existing,policy):
+    from unittest.mock import Mock
+    tx=Mock()
+    tx.query_one.side_effect=[dict(node_id="A"),dict(node_id="A") if existing else None]
+    monkeypatch.setattr(host_provisioning,"_require",Mock())
+    monkeypatch.setattr(host_provisioning,"_audit",Mock())
+    monkeypatch.setattr(host_provisioning.connection,"execute_transaction_callback",lambda f:f(tx))
+    evidence=dict(checks=dict.fromkeys(("linux_x86_64","glibc_2_34","systemd","cgroup_v2",
+                                       "bubblewrap","libseccomp"),True),passed=True,root_login_policy=policy)
+    host_provisioning.record_preflight("admin","A",evidence,"fixture")
+    state=tx.execute.call_args.args[1]["root_state"]
+    assert (state=="DISABLED")==(policy=="DISABLED")
+    tx.query_one.side_effect=[dict(node_id="A",bootstrap_state="PREFLIGHT_PASSED",root_remote_login=state)]
+    def complete():
+        return host_provisioning.complete_bootstrap("admin","A",host_manager_version="5.1.2",
+            recovery_channel="console",root_remote_login="DISABLED",reason="fixture")
+    if policy=="DISABLED":
+        assert complete()["bootstrap_state"]=="VERIFIED"
+    else:
+        with pytest.raises(host_provisioning.HostProvisioningError,match="preflight"):
+            complete()
+        assert tx.execute.call_count==1

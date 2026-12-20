@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Unified Configuration Manager
+"""AI Agent Infra v5.1.2 - Community Edition - Unified Configuration Manager
 
 Reads from encrypted config.json with environment variable fallback.
 Supports encrypted database credentials, LDAP configuration, and enterprise features.
@@ -18,7 +18,7 @@ from .llm_transport import validate_request_timeout_seconds
 
 logger = logging.getLogger(__name__)
 
-VERSION = "5.1.1"
+VERSION = "5.1.2"
 
 _PROJECT_ROOT = package_root(__file__)
 
@@ -177,6 +177,8 @@ def _decrypt_database_section(db_raw: dict) -> dict:
         from .connection_crypto import decrypt_database_section as _dec
         return _dec(db_raw)
     except Exception as e:
+        if "CX_CRYPTO_POLICY_FILE" in os.environ or str(encrypted_blob).startswith("aigcm:v2:"):
+            raise ValueError("Protected database configuration unavailable") from None
         logger.error("Failed to decrypt database config: %s", e)
         return db_raw
 
@@ -189,6 +191,8 @@ def _decrypt_llm_section(llm_raw: dict) -> dict:
         from .connection_crypto import decrypt_llm_section as _dec
         return _dec(llm_raw)
     except Exception as e:
+        if "CX_CRYPTO_POLICY_FILE" in os.environ or str(encrypted_blob).startswith("aigcm:v2:"):
+            raise ValueError("Protected llm configuration unavailable") from None
         logger.error("Failed to decrypt llm config: %s", e)
         return llm_raw
 
@@ -201,6 +205,8 @@ def _decrypt_embedding_section(embedding_raw: dict) -> dict:
         from .connection_crypto import decrypt_embedding_section as _dec
         return _dec(embedding_raw)
     except Exception as e:
+        if "CX_CRYPTO_POLICY_FILE" in os.environ or str(encrypted_blob).startswith("aigcm:v2:"):
+            raise ValueError("Protected embedding configuration unavailable") from None
         logger.error("Failed to decrypt embedding config: %s", e)
         return embedding_raw
 
@@ -221,6 +227,8 @@ def _decrypt_model_routing_section(mr_raw: dict) -> dict:
         from .connection_crypto import decrypt_model_routing_section as _dec
         return _dec(mr_raw)
     except Exception as e:
+        if "CX_CRYPTO_POLICY_FILE" in os.environ or str(encrypted_blob).startswith("aigcm:v2:"):
+            raise ValueError("Protected model_routing configuration unavailable") from None
         logger.error("Failed to decrypt model_routing config: %s", e)
         return mr_raw
 

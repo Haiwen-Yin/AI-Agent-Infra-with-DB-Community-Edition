@@ -149,6 +149,21 @@ def _task(tx, actor, endpoint_id, task_id):
     return value
 
 
+def require_worker_authority(tx, run_id):
+    """Revalidate the original caller, endpoint revision and credential at dispatch."""
+    links = tx.query(
+        "SELECT t.PROTOCOL_TASK_ID,t.PRINCIPAL_ID,b.ENDPOINT_ID FROM GRAPH_PROTOCOL_TASKS t "
+        "JOIN CX_A2A_REQUESTS q ON q.PROTOCOL_TASK_ID=t.PROTOCOL_TASK_ID "
+        "LEFT JOIN CX_A2A_TASK_BINDINGS b ON b.PROTOCOL_TASK_ID=t.PROTOCOL_TASK_ID "
+        "WHERE t.RUN_ID=:run", {"run": run_id})
+    for link in links:
+        if not link.get("endpoint_id"):
+            raise PermissionError("Missing A2A endpoint binding")
+        task = _task(tx, link["principal_id"], link["endpoint_id"], link["protocol_task_id"])
+        if task["run_id"] != run_id:
+            raise PermissionError("A2A run binding changed")
+
+
 def _history(value, history_length):
     """Project a bounded A2A message history from the authoritative input."""
     if history_length is None:
@@ -269,7 +284,7 @@ def list_tasks(actor, endpoint_id, *, context_id="", status="", page_size=50,
 def card(actor, endpoint_id):
     record, bound = connection.execute_transaction_callback(lambda tx: authority(tx, actor, endpoint_id))
     return {"name": record["endpoint_name"], "description": "Authorized bounded pure Graph tasks; reconnectable status streams, no push notifications or task continuation messages.",
-            "version": "5.1.1", "supportedInterfaces": [{"url": record["endpoint_url"], "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "tenant": endpoint_id}],
+            "version": "5.1.2", "supportedInterfaces": [{"url": record["endpoint_url"], "protocolBinding": "HTTP+JSON", "protocolVersion": "1.0", "tenant": endpoint_id}],
             "capabilities": {"streaming": True, "pushNotifications": False}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
             "securitySchemes": {"gateway": {"httpAuthSecurityScheme": {"scheme": "bearer"}}}, "securityRequirements": [{"schemes": {"gateway": {"list": ["agents.operate"]}}}],
             "skills": [{"id": bound["graph_version_id"], "name": "Published pure Graph", "description": "Independently approved exact Graph version", "tags": ["graph", "read-only"]}]}

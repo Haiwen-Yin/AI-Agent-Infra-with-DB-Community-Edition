@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Agent API
+"""AI Agent Infra v5.1.2 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, and Admin/Agent separation support.
@@ -791,7 +791,8 @@ def register_agent_via_admin(
 
     from .connection_crypto import generate_agent_crypto_key
     agent_crypto_key = generate_agent_crypto_key()
-    _store_agent_crypto_key(agent_id, agent_crypto_key)
+    from .agent_key_rotation import stored
+    _store_agent_crypto_key(agent_id, stored(agent_id,agent_crypto_key))
     _store_agent_crypto_key_version(agent_id, 1)
 
     recovery_codes = generate_recovery_codes(agent_id)
@@ -990,7 +991,8 @@ def _get_agent_crypto_key(agent_id: str) -> Optional[str]:
         "SELECT config_value FROM system_config WHERE config_key = :k",
         {"k": f"agent_crypto_key:{agent_id}"},
     )
-    return row["config_value"] if row else None
+    from .agent_key_rotation import read
+    return read(agent_id,get_agent_crypto_key_version(agent_id),row["config_value"]) if row else None
 
 
 def _store_agent_crypto_key_version(agent_id: str, version: int) -> None:
@@ -1017,6 +1019,10 @@ def get_agent_crypto_key_version(agent_id: str) -> int:
 
 
 def rotate_agent_crypto_key(agent_id: str) -> Optional[Dict[str, Any]]:
+    from .crypto_policy import configured
+    host=configured()
+    if host and "agent-key" in host.writes:
+        raise PermissionError("Use the governed Agent key rotation request")
     from .connection_crypto import generate_agent_crypto_key
     new_key = generate_agent_crypto_key()
     current_version = get_agent_crypto_key_version(agent_id)

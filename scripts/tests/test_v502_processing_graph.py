@@ -271,11 +271,19 @@ def test_only_native_successful_checkpoint_is_trusted_terminal_reconciliation(le
     assert evidence.kind == "LOCAL_LIFECYCLE" and evidence.outcome == "SUCCEEDED"
 
 
-def test_native_heartbeat_extends_same_task_lease_and_never_revives_expired_lease(ledger):
+@pytest.mark.parametrize("immutable", [False, True])
+def test_native_heartbeat_extends_same_task_lease_and_never_revives_expired_lease(ledger, monkeypatch, immutable):
+    from lib import connection
+    monkeypatch.setattr(connection, "TASK_ATTEMPT_LEASE_IMMUTABLE", immutable, raising=False)
     ledger.native_attempt()
+    initial = tasks._utc_naive(info(ledger)[2]["lease_expires_at"])
     expires = tasks._now() + timedelta(minutes=10)
     assert ledger.run(lambda tx: graph.heartbeat(tx, "ga1", expires))
-    assert tasks._utc_naive(info(ledger)[2]["lease_expires_at"]) == expires
+    assert tasks._utc_naive(info(ledger)[2]["lease_expires_at"]) == (initial if immutable else expires)
+    chain = info(ledger)[1]["continuity_id"]
+    live = ledger.run(lambda tx: tx.query_one("SELECT LEASE_EXPIRES_AT FROM CX_TASK_CONTINUITY_LEASES WHERE "
+                                             "CONTINUITY_ID=:chain", {"chain": chain}))
+    assert tasks._utc_naive(live["lease_expires_at"]) == expires
     ledger.run(lambda tx: tx.execute("UPDATE CX_TASK_CONTINUITY_LEASES SET LEASE_EXPIRES_AT=:expires",
                                     {"expires": tasks._now() - timedelta(minutes=1)}))
     assert not ledger.run(lambda tx: graph.heartbeat(tx, "ga1", expires))

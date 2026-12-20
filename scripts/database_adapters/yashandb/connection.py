@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Database Connection Pool Manager
+"""AI Agent Infra v5.1.2 - Community Edition - Database Connection Pool Manager
 
 Unified yaspy connection pool with bind-variable support.
 Replaces all deploy_yashandb.py subprocess calls with direct yaspy access.
@@ -10,6 +10,8 @@ import json
 import hashlib
 import yaspy
 DATABASE_DIALECT = "yashandb"
+# Migration 101 preserves the initial attempt deadline. Renew only the live lease.
+TASK_ATTEMPT_LEASE_IMMUTABLE = True
 
 
 def utc_wall_clock_expression() -> str:

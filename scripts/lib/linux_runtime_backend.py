@@ -243,6 +243,7 @@ class LinuxRuntimeProcess:
         self.log_path = log_path
 
     def wait_until_active(self, timeout: float = 10) -> dict[str, Any]:
+        from .deployment_adapters import verify_linux_sandbox_evidence
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             properties = _systemctl_properties(self.unit)
@@ -254,7 +255,11 @@ class LinuxRuntimeProcess:
                         sandbox_uid=self.sandbox_uid, sandbox_gid=self.sandbox_gid)
                 except (LinuxRuntimeBackendError, OSError, ValueError):
                     evidence = None
-                if evidence and all(evidence["private_namespaces"].values()) and evidence.get("seccomp"):
+                # The launcher can already have private namespaces and seccomp
+                # before mounts and capability drops are complete.
+                if evidence and verify_linux_sandbox_evidence(
+                        evidence, expected_uid=self.sandbox_uid,
+                        expected_gid=self.sandbox_gid)["verified"]:
                     return evidence
             if self.process.poll() is not None:
                 self.log_handle.flush()

@@ -1,4 +1,4 @@
-# 部署指南 v5.1.1
+# 部署指南 v5.1.2
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -161,7 +161,7 @@ PostgreSQL 迁移 128 恢复授权上下文视图的只读权限，并保护内�
 引入按底座选择的 111–118 尾链；v5.0.4 新增 119 和 PostgreSQL 的 120 前置，120
 在 119 前执行。PostgreSQL 121 恢复 ACTIVE Agent 对自己上下文的原生读取，不授予共享
 上下文或写权限。迁移 122 增加可配置部门可见范围，123 增加上下文合并和任务溯源记录。
-新装及从 v5.1.0 升级均须核验完整链、实际对象、
+新装及从 v5.1.1 升级均须核验完整链、实际对象、
 APPLIED 摘要和原生拒绝检查，精确顺序见[迁移](migration_zh.md)。
 
 v5.0.1 引入的结构仍须在部署后检查，包括时间/便签/复盘、上下文/资产/来源、回答质量的实际对象、
@@ -174,7 +174,7 @@ APPLIED 记录及脚本摘要；不能用终点 105 的账本记录代替缺失�
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.1.1 \
+  --database pg --edition community --version 5.1.2 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ```
@@ -198,7 +198,7 @@ bash scripts/install_platform.sh initialize \
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.1.1 \
+  --database pg --edition community --version 5.1.2 \
   --config "$CX_CONFIG_PATH"
 ./start_web_server.sh start
 ./start_web_server.sh status

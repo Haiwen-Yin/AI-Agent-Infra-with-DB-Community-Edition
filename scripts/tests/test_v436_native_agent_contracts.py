@@ -151,8 +151,8 @@ def test_runtime_claim_keeps_select_and_update_bind_sets_separate(monkeypatch):
     rows = native_agent_api.claim_runtime("worker-1", "node-1", 1)
     assert rows[0]["fencing_token"] == 5
     assert calls[0][0] == "select"
-    assert set(calls[0][1]) == {"limit"}
-    assert set(calls[1][1]) == {"worker", "node", "id"}
+    assert set(calls[0][1]) == {"limit", "node"}
+    assert set(calls[1][1]) == {"worker", "node", "assigned", "id"}
 
 
 def test_yashandb_runtime_claim_uses_timestamp_compatible_expression(monkeypatch):

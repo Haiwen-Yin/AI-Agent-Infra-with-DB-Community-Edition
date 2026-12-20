@@ -14,6 +14,7 @@ import secrets
 import time
 import urllib.error
 import urllib.request
+from .transport_policy import open_request
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import urlsplit
@@ -477,7 +478,7 @@ def probe_profile(actor: str, profile_id: str, *, scope: str = "PLATFORM", timeo
                 data=json.dumps({"model": profile["model_id"], "input": "chuanxu embedding contract probe"}).encode("utf-8"),
                 headers=headers, method="POST",
             )
-            with urllib.request.urlopen(request, timeout=max(1, min(int(timeout), 120))) as response:
+            with open_request("embedding",request,timeout=max(1, min(int(timeout), 120))) as response:
                 payload = json.loads(response.read(2 * 1024 * 1024).decode("utf-8"))
             vector = ((payload.get("data") or [{}])[0] or {}).get("embedding")
             if not isinstance(vector, list) or not vector or not all(isinstance(item, (int, float)) and math.isfinite(float(item)) for item in vector):
@@ -583,7 +584,7 @@ def probe_draft(actor: str, *, profile_key: str, provider_url: str, model_id: st
                 data=json.dumps({"model": _text(model_id, 256), "input": "chuanxu embedding contract probe"}).encode("utf-8"),
                 headers=headers, method="POST",
             )
-            with urllib.request.urlopen(request, timeout=max(1, min(int(timeout), 120))) as response:
+            with open_request("embedding",request,timeout=max(1, min(int(timeout), 120))) as response:
                 payload = json.loads(response.read(2 * 1024 * 1024).decode("utf-8"))
             vector = ((payload.get("data") or [{}])[0] or {}).get("embedding")
             if not isinstance(vector, list) or not vector or not all(isinstance(item, (int, float)) and math.isfinite(float(item)) for item in vector):
@@ -1115,7 +1116,7 @@ def gateway_embeddings(actor: str, input_value: Any, *, requested_model: str = "
         headers=headers, method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        with open_request("embedding",request,timeout=120) as response:
             raw = response.read(8 * 1024 * 1024 + 1)
         if len(raw) > 8 * 1024 * 1024:
             raise EmbeddingGovernanceError("Embedding provider response exceeded the configured limit")

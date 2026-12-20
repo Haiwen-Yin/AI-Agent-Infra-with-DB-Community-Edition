@@ -5,6 +5,9 @@ Import from a Windows/Linux client, supply its protected credential in memory,
 and call maintain() between turns and at most every 30 seconds in long tasks.
 """
 import json
+import os
+from pathlib import Path
+import re
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
@@ -21,6 +24,35 @@ class SessionError(RuntimeError):
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+def sign_challenge(directory,body,challenge,operation="token"):
+    """Sign only the requested operation, using locally provisioned keys."""
+    from dataclasses import asdict
+    import hashlib
+    if __package__=="shared.scripts":
+        from shared.lib import crypto_service as crypto, release_trust
+    else:
+        from lib import crypto_service as crypto, release_trust
+    directory=Path(directory)
+    pin=directory/"agent-proof.json"
+    doc=json.loads(release_trust._read(pin))
+    nonce=challenge["claims"]["challenge"]
+    if operation not in ("token","activation") or not re.fullmatch("[0-9a-f]{64}",nonce):
+        raise ValueError("Invalid proof challenge")
+    claims={name:body.get(name,"") for name in ("agent_id","instance_id","node_id","channel_id","security_domain_id")}
+    claims.update(operation=operation,challenge=nonce,scopes=sorted(set(body.get("scopes",[]))))
+    if operation=="activation":
+        claims["baseline_digest"]=hashlib.sha256(crypto.canonical(body.get("baseline",{}))).hexdigest()
+    scope,policy,mode,public=release_trust.resolve_policy(pin,doc["product"],"agent-proof",
+        body["agent_id"],challenge["scope"]["revision"])
+    if (claims!=challenge["claims"] or challenge["scope"]!=asdict(scope) or
+            challenge["policy"]!=asdict(policy) or challenge["mode"]!=mode):
+        raise ValueError("Agent proof challenge differs from local request or policy")
+    keys={name:release_trust.private_key(directory/("agent-proof."+name+".pem")) for name in crypto.MODES[mode]}
+    signature=crypto.sign(crypto.canonical(claims),scope,policy,mode,keys)
+    crypto.verify(crypto.canonical(claims),signature,scope,policy,mode,public)
+    return dict(nonce=nonce,signature=signature)
 
 
 class AgentSession:
@@ -45,7 +77,15 @@ class AgentSession:
             headers["Authorization"] = "Bearer " + token
         request = Request(self.origin + path, data=data, headers=headers, method=method)
         try:
-            with build_opener(_NoRedirect).open(request, timeout=30) as response:
+            if os.environ.get("CX_TLS_GATEWAY","compatibility") == "compatibility":
+                opened = build_opener(_NoRedirect).open(request, timeout=30)
+            else:
+                if __package__ == "shared.scripts":
+                    from shared.lib.transport_policy import open_request
+                else:
+                    from lib.transport_policy import open_request
+                opened = open_request("gateway",request,timeout=30)
+            with opened as response:
                 return response.status, json.loads(response.read())
         except HTTPError as exc:
             try:
@@ -66,6 +106,29 @@ class AgentSession:
                 correlation_id=str(result.get("correlation_id") or ""))
         return result
 
+    def _attach_proof(self, body, operation):
+        if "CX_AGENT_PROOF_DIRECTORY" not in os.environ:
+            return
+        challenge = self._call("POST", "/api/gateway/proof/" + operation, body)
+        try:
+            body["possession_proof"] = sign_challenge(
+                os.environ["CX_AGENT_PROOF_DIRECTORY"], body, challenge, operation)
+        except Exception:
+            raise SessionError("AGENT_PROOF_UNAVAILABLE", "Registered Agent proof unavailable") from None
+
+    def activate(self, baseline):
+        """Activate a pending enrollment once. Never retry an unknown outcome."""
+        if not isinstance(baseline, dict):
+            raise ValueError("Activation baseline must be an object")
+        body = dict(agent_id=self.agent_id, client_secret=self._secret, baseline=baseline)
+        if self.domain:
+            body["security_domain_id"] = self.domain
+        self._attach_proof(body, "activation")
+        result = self._call("POST", "/api/gateway/activate", body)
+        if result.get("agent_id") != self.agent_id:
+            raise SessionError("IDENTITY_MISMATCH", "Activation response identity mismatch")
+        return result
+
     def token(self, scopes, *, new_instance=False):
         requested = sorted(set(scopes))
         if not requested:
@@ -81,6 +144,7 @@ class AgentSession:
                 body["security_domain_id"] = self.domain
             if self.channel:
                 body["channel_id"] = self.channel
+        self._attach_proof(body, "token")
         sent = self._clock()
         try:
             result = self._call("POST", "/api/gateway/token", body)

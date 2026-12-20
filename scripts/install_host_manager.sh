@@ -44,7 +44,8 @@ cx_prepare_python_environment "$PYTHON_BIN"
 groupadd --system --force chuanxu-admin
 usermod -a -G chuanxu-admin "$MANAGEMENT_USER"
 install -d -o root -g chuanxu-admin -m 0750 /run/chuanxu
-install -d -o root -g root -m 0700 /var/lib/chuanxu-runtime
+# The management group may traverse to evidence but may not list runtime state.
+install -d -o root -g chuanxu-admin -m 0710 /var/lib/chuanxu-runtime
 install -d -o root -g root -m 0755 /usr/local/lib/chuanxu-host-manager
 rm -rf /usr/local/lib/chuanxu-host-manager/lib
 cp -a "$ROOT_DIR/lib" /usr/local/lib/chuanxu-host-manager/lib
@@ -110,6 +111,11 @@ if [[ "$DISABLE_ROOT_SSH" == "yes" ]]; then
   printf 'PermitRootLogin no\n' > /etc/ssh/sshd_config.d/90-chuanxu-no-root.conf
   chmod 0600 /etc/ssh/sshd_config.d/90-chuanxu-no-root.conf
   sshd -t
+  if ! /usr/sbin/sshd -T | grep -x 'permitrootlogin no' >/dev/null ||
+     ! /usr/sbin/sshd -T -C user=root,host=localhost,addr=127.0.0.1 | grep -x 'permitrootlogin no' >/dev/null; then
+    echo "[ERROR] Effective root login policy not confirmed. No handoff receipt issued." >&2
+    exit 1
+  fi
   systemctl reload sshd
   install -d -o root -g chuanxu-admin -m 0750 /var/lib/chuanxu-runtime/evidence
   printf '%s\n' "$RECOVERY_CHANNEL" > /var/lib/chuanxu-runtime/evidence/recovery-channel
@@ -118,6 +124,12 @@ if [[ "$DISABLE_ROOT_SSH" == "yes" ]]; then
   chmod 0640 /var/lib/chuanxu-runtime/evidence/recovery-channel
   chown root:chuanxu-admin /var/lib/chuanxu-runtime/evidence/recovery-channel /var/lib/chuanxu-runtime/evidence/root-ssh-state.json
   chmod 0640 /var/lib/chuanxu-runtime/evidence/root-ssh-state.json
+  for receipt in host-verification.json root-ssh-state.json recovery-channel; do
+    runuser -u "$MANAGEMENT_USER" -- test -r "/var/lib/chuanxu-runtime/evidence/$receipt" || {
+      echo "[ERROR] Management user cannot read the Host Manager handoff evidence." >&2
+      exit 1
+    }
+  done
 fi
 
 echo "[PASS] Host Manager bootstrap completed for management user $MANAGEMENT_USER."

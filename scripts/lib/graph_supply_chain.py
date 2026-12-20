@@ -10,7 +10,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
+import os
 import re
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
 
@@ -105,10 +108,88 @@ def sign_document(document: Dict[str, Any], private_key: bytes, *, key_id: str) 
     return result
 
 
-def verify_document(document: Dict[str, Any], trusted_public_keys: Dict[str, str]) -> Dict[str, Any]:
+def sign_scoped_document(document, *, scope, policy, mode, private_keys):
+    """Sign a Graph export under the publisher's configured policy."""
+    from . import crypto_service as crypto
+    if scope.purpose != "graph-export":
+        raise ValueError("Graph export scope required")
+    result = json.loads(canonical_json(document))
+    envelope = result.setdefault("supply_chain", make_envelope(result))
+    envelope["issued_at"] = datetime.now(timezone.utc).isoformat()
+    payload = _signature_payload(result)
+    result["export_digest"] = digest(payload)
+    envelope["signature"] = crypto.sign(canonical_json(payload).encode(), scope, policy, mode, private_keys)
+    return result
+
+
+def export_policy(document, path, product):
+    from .release_trust import resolve_policy
+    source = document.get("source") or {}
+    return resolve_policy(path, product, "graph-export", source["graph_id"], source["graph_version_id"])
+
+
+def inspect_history(document, path, product):
+    """Verify a retained publisher signature without granting import or publication rights."""
+    from . import release_trust
+    from .crypto_policy import _unique
+    try:
+        pin = json.loads(release_trust._read(path), object_pairs_hook=_unique)
+        if pin["status"] not in {"ACTIVE", "RETIRED", "REVOKED", "EXPIRED"}:
+            raise ValueError()
+        if document["format"] != "chuanxu-graph-definition" or document["format_version"] != "1":
+            raise ValueError()
+        source = document["source"]
+        envelope = document["supply_chain"]
+        now = datetime.now(timezone.utc)
+        start = datetime.fromisoformat(pin["valid_from"])
+        end = datetime.fromisoformat(pin["expires_at"])
+        # Earlier scoped signatures had no signed date. Resolve the retained
+        # public keys inside their window, without claiming a signing date.
+        issued = datetime.fromisoformat(envelope["issued_at"]) if "issued_at" in envelope else None
+        if issued is not None and issued > now:
+            raise ValueError()
+        scope, policy, mode, keys = release_trust._public_policy_at(
+            pin, product, "graph-export", source["graph_id"], source["graph_version_id"], issued or start)
+        verified = verify_document(document, keys, scope=scope, policy=policy, mode=mode)
+        if not verified["verified"]:
+            raise ValueError()
+        return dict(signature_valid=True, grants_authority=False, timestamp_independently_verified=False,
+                    product=product, graph_id=source["graph_id"], graph_version_id=source["graph_version_id"],
+                    export_digest=document["export_digest"], issued_at=envelope.get("issued_at"),
+                    signing_window="WITHIN" if issued else "UNKNOWN", within_window_now=start <= now < end,
+                    retained_status=pin["status"], mode=mode, key_version=policy.key_version,
+                    policy_version=policy.policy_version)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        raise ValueError("Cannot verify retained Graph export") from None
+
+
+def verify_import(document, legacy_keys=None):
+    """A configured trust requirement also applies to preview and draft creation."""
+    if "CX_GRAPH_TRUST_FILE" not in os.environ:
+        result = verify_document(document, legacy_keys or {})
+        signature = (document.get("supply_chain") or {}).get("signature") if isinstance(document.get("supply_chain"),dict) else None
+        if isinstance(signature,dict) and signature.get("schema") == "chuanxu-signature/v2":
+            raise ValueError("Graph signature requires a configured trust policy")
+        return result
+    try:
+        from .product_identity import identity
+        scope,policy,mode,keys = export_policy(document, os.environ["CX_GRAPH_TRUST_FILE"], identity()["product_key"])
+        verification = verify_document(document, keys, scope=scope, policy=policy, mode=mode)
+        if not verification["trusted"]:
+            raise ValueError()
+        return dict(verification,mode=mode,policy_version=policy.policy_version,key_version=policy.key_version)
+    except Exception:
+        logging.getLogger(__name__).warning("Managed Graph Definition import rejected")
+        raise ValueError("Graph signature or trust policy rejected") from None
+
+
+def verify_document(document: Dict[str, Any], trusted_public_keys: Dict[str, str], *,
+                    scope=None, policy=None, mode=None) -> Dict[str, Any]:
     if not isinstance(document, dict):
         return {"verified": False, "trusted": False, "code": "DOCUMENT_REQUIRED"}
     envelope = document.get("supply_chain") or {}
+    if not isinstance(envelope, dict):
+        return {"verified": False, "trusted": False, "code": "SIGNATURE_INVALID"}
     expected = str(envelope.get("document_digest") or "")
     actual = digest({key: value for key, value in document.items() if key not in {"export_digest", "supply_chain"}})
     # The envelope digest covers the export excluding mutable presentation
@@ -116,6 +197,21 @@ def verify_document(document: Dict[str, Any], trusted_public_keys: Dict[str, str
     if expected and expected != actual:
         return {"verified": False, "trusted": False, "code": "DOCUMENT_DIGEST_MISMATCH"}
     signature = envelope.get("signature") or {}
+    if not isinstance(signature, dict):
+        return {"verified": False, "trusted": False, "code": "SIGNATURE_INVALID"}
+    if scope is not None or policy is not None or mode is not None:
+        from . import crypto_service as crypto
+        try:
+            if not isinstance(scope, crypto.Scope) or scope.purpose != "graph-export" or policy is None:
+                raise ValueError()
+            payload = _signature_payload(document)
+            if document.get("export_digest") != digest(payload):
+                raise ValueError()
+            crypto.verify(canonical_json(payload).encode(), signature, scope, policy, mode, trusted_public_keys)
+        except (TypeError, ValueError):
+            return {"verified": False, "trusted": False, "code": "SIGNATURE_INVALID"}
+        return {"verified": True, "trusted": True, "code": "VERIFIED", "key_id": policy.key_ref,
+                "compatibility": str(envelope.get("compatibility") or "COMPATIBLE").upper()}
     key_id = str(signature.get("key_id") or "")
     if not signature:
         return {"verified": False, "trusted": False, "code": "UNSIGNED"}

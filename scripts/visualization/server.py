@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Web Visualization Server
+"""AI Agent Infra v5.1.2 - Community Edition - Web Visualization Server
 
 Lightweight HTTP server providing session-based auth, page routing,
 and JSON API endpoints for knowledge, memory, agents, tasks, workspaces,
@@ -58,7 +58,7 @@ if edition_features.has_feature('governance'):
 else:
     governance_api = None
 
-VERSION = "5.1.1"
+VERSION = "5.1.2"
 
 TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), 'templates')
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'static')
@@ -4125,29 +4125,10 @@ class VisHandler(BaseHTTPRequestHandler):
             self._send_json({'error': str(e)}, 500)
 
     def _handle_admin_crypto_rotate_all(self):
-        if not self._is_admin_session():
-            self._send_error(403, 'Admin session required')
-            return
-        try:
-            from lib.agent_api import rotate_all_crypto_keys
-            results = rotate_all_crypto_keys()
-            self._send_json({'rotated': results, 'count': len(results)})
-        except Exception as e:
-            self._send_error(500, str(e))
+        self._send_error(403, 'Use the governed Dashboard rotation API')
 
     def _handle_admin_crypto_rotate_agent(self, agent_id):
-        if not self._is_admin_session():
-            self._send_error(403, 'Admin session required')
-            return
-        try:
-            from lib.agent_api import rotate_agent_crypto_key
-            result = rotate_agent_crypto_key(agent_id)
-            if result:
-                self._send_json(result)
-            else:
-                self._send_error(404, 'Agent not found: ' + agent_id)
-        except Exception as e:
-            self._send_error(500, str(e))
+        self._send_error(403, 'Use the governed Dashboard rotation API')
 
     def _handle_admin_skill_list(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -5140,8 +5121,8 @@ class VisHandler(BaseHTTPRequestHandler):
             with open(filepath, 'r', encoding='utf-8') as f:
                 html = f.read()
             timeout = _session_timeout()
-            html = html.replace('5.1.1', VERSION)
-            html = html.replace('2026-12-17', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
+            html = html.replace('5.1.2', VERSION)
+            html = html.replace('2026-12-20', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
             html = html.replace('{{DB_DISPLAY}}', _product_database_display())
             html = html.replace('{{EDITION_TIER}}', _product_tier())
             html = html.replace(

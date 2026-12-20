@@ -98,7 +98,8 @@ class DispatchTicket:
         # The controlled alias is the exact destination; redirects must not
         # carry credentials or input to an unregistered inference resource.
         if not self.record:
-            return (default_open or urllib.request.urlopen)(request, timeout=timeout)
+            from .transport_policy import open_request
+            return open_request("llm",request,timeout=timeout,default_open=default_open)
         self.check_deadline()
         # Socket timeouts alone do not bound DNS or a peer that slowly trickles
         # response headers. The caller's absolute deadline also bounds open.
@@ -245,7 +246,8 @@ def _lookup(profile):
 
 
 def open_controlled(request, *, timeout):
-    return opener().open(request, timeout=timeout)
+    from .transport_policy import open_request
+    return open_request("llm",request,timeout=timeout,default_open=opener().open)
 
 
 @contextmanager

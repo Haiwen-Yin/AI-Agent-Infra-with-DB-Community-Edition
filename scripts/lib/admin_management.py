@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import base64
 import hmac
 import re
 import os
@@ -696,33 +695,13 @@ def _verify_package_manifest(archive: zipfile.ZipFile) -> tuple[Dict[str, Any], 
 
 
 def _verify_release_signature(archive: zipfile.ZipFile, root: str, package_digest: str) -> tuple[str, str]:
-    """Verify an optional Ed25519 release signature against an operator key.
-
-    Packaging does not carry private keys. An operator supplies the trusted
-    public key through ``CX_RELEASE_SIGNING_PUBLIC_KEY``. The signature binds
-    the exact file manifest, which binds every payload file. The envelope and
-    manifest are excluded from their own file list to avoid self-reference.
-    The outer archive digest remains the stored transport identity.
-    """
-    signature_name = root + "release-signature.json"
-    public_key = os.environ.get("CX_RELEASE_SIGNING_PUBLIC_KEY", "").strip()
-    if not public_key or signature_name not in archive.namelist():
-        return "UNTRUSTED", "release signing key or signature is unavailable"
+    from .release_trust import verify_manifest
     try:
-        envelope = json.loads(archive.read(signature_name).decode("ascii"))
-        manifest_digest=hashlib.sha256(archive.read(root+'package-files.sha256')).hexdigest()
-        if (envelope.get('schema')!='chuanxu-release-signature/v1'
-            or envelope.get('signed_object')!='package-files.sha256'
-            or str(envelope.get("algorithm") or "").upper() != "ED25519"
-            or envelope.get('digest')!=manifest_digest):
-            return "UNTRUSTED", "release signature envelope does not bind the file manifest"
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-        key = base64.urlsafe_b64decode(public_key + "=" * (-len(public_key) % 4))
-        signature = base64.urlsafe_b64decode(str(envelope.get("signature") or "") + "=" * (-len(str(envelope.get("signature") or "")) % 4))
-        Ed25519PublicKey.from_public_bytes(key).verify(signature, b'chuanxu-release-manifest/v1\n'+manifest_digest.encode('ascii'))
-    except Exception:
+        ref = verify_manifest(archive, root, os.environ.get("CX_RELEASE_SIGNING_PUBLIC_KEY", "").strip(),
+                              package_digest)
+        return "VERIFIED", ref
+    except ValueError:
         return "UNTRUSTED", "release signature verification failed"
-    return "VERIFIED", str(envelope.get("key_id") or "operator-key")[:256]
 
 
 def stage_upgrade_archive(actor: str, filename: str, content: bytes, reason: str,
@@ -741,6 +720,9 @@ def stage_upgrade_archive(actor: str, filename: str, content: bytes, reason: str
                 raise ManagementError("upgrade archive expanded size exceeds the staging limit")
             manifest, root = _verify_package_manifest(archive)
             signature_state, signature_detail = _verify_release_signature(archive, root, package_digest)
+            from .release_trust import ENV
+            if ENV in os.environ and signature_state != "VERIFIED":
+                raise ManagementError("Release trust policy rejected the archive")
     except zipfile.BadZipFile as exc:
         raise ManagementError("upgrade package is not a valid ZIP archive") from exc
     edition = str(manifest.get("edition") or "")

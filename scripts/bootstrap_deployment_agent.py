@@ -15,7 +15,7 @@ SCRIPT_ROOT = Path(__file__).resolve().parent
 if str(SCRIPT_ROOT) not in sys.path:
     sys.path.insert(0, str(SCRIPT_ROOT))
 
-from lib.deployment_orchestrator import DeploymentError, run
+from lib.deployment_orchestrator import DeploymentError, SUPPORTED_UPGRADES, run
 
 
 def _masked_getpass(prompt: str) -> str:
@@ -117,7 +117,7 @@ def main() -> int:
     parser.add_argument("--edition", choices=("community", "enterprise"), required=True)
     parser.add_argument("--config", type=Path, default=SCRIPT_ROOT.parent / "config.json")
     parser.add_argument("--version", default="", help="must match the packaged baseline manifest")
-    parser.add_argument("--from-version", choices=("5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8", "5.1.0"),
+    parser.add_argument("--from-version", choices=sorted({old for old, _ in SUPPORTED_UPGRADES}),
                         help="declare a supported stable upgrade; verify its predecessor and selected application/schema transition")
     parser.add_argument("--run-id", default="", help="required to resume a previous local deployment journal")
     parser.add_argument("--admin-password-file", type=Path,

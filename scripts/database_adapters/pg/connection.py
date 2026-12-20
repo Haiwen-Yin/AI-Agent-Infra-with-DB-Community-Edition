@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Database Connection Pool Manager
+"""AI Agent Infra v5.1.2 - Community Edition - Database Connection Pool Manager
 
 psycopg2-based connection pool with parameterized query support.
 Supports Admin/Agent separation modes (standalone, admin, agent).
@@ -22,6 +22,8 @@ from lib.transaction_reads import TransactionReads, connection_identity
 
 logger = logging.getLogger(__name__)
 DATABASE_DIALECT = "postgresql"
+# Migration 101 preserves the initial attempt deadline. Renew only the live lease.
+TASK_ATTEMPT_LEASE_IMMUTABLE = True
 
 
 def utc_wall_clock_expression() -> str:

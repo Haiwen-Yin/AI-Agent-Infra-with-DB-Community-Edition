@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.1.1 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.1.2 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -38,6 +38,7 @@ from starlette.concurrency import run_in_threadpool
 try:
     from lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins, task_attempt_evidence, defect_evidence
     from lib.continuity_state import ContinuityConflict
+    from lib import crypto_rotation, crypto_cluster, agent_key_rotation, agent_proof
     from lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 except ModuleNotFoundError as exc:
     # Only a missing top-level package means this is the source tree.  Do not
@@ -46,10 +47,11 @@ except ModuleNotFoundError as exc:
         raise
     from shared.lib import effective_capabilities, product_identity, network_access, context_merge, lineage_api, task_origins, task_attempt_evidence, defect_evidence
     from shared.lib.continuity_state import ContinuityConflict
+    from shared.lib import crypto_rotation, crypto_cluster, agent_key_rotation, agent_proof
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.1.1"
+VERSION = "5.1.2"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -1507,7 +1509,13 @@ class ActionCardBody(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=256)
 
 
+class GatewayProofBody(BaseModel):
+    nonce: str = Field(pattern="^[a-f0-9]{64}$")
+    signature: Dict[str,Any]
+
+
 class GatewayTokenBody(BaseModel):
+    possession_proof: Optional[GatewayProofBody] = None
     agent_id: str = Field(min_length=1, max_length=128)
     client_secret: str = Field(default="", max_length=512)
     public_key: str = Field(default="", max_length=10000)
@@ -1718,7 +1726,7 @@ class RuntimeHostPreflightBody(BaseModel):
 class RuntimeHostBootstrapBody(BaseModel):
     host_manager_version: str = Field(min_length=1, max_length=128)
     recovery_channel: str = Field(min_length=3, max_length=512)
-    root_remote_login: str = Field(default="DISABLED", max_length=16)
+    root_remote_login: str = Field(min_length=1, max_length=16)
     uid_min: int = Field(default=200000, ge=100000, le=2000000000)
     uid_max: int = Field(default=299999, ge=100001, le=2000000000)
     reason: str = Field(min_length=3, max_length=2000)
@@ -4101,6 +4109,179 @@ def model_gateway_routing_update(body: ModelRoutingPolicyBody, request: Request,
     except Exception as exc: raise _identity_http_error(exc, "Model routing policy could not be saved") from exc
 
 
+@app.get("/api/security/crypto/status")
+def crypto_readiness_status(session: Dict[str,Any] = Depends(require_action("platform.manage"))):
+    from lib import crypto_readiness
+    return crypto_readiness.status(str(session["principal_id"]))
+
+
+class AgentRotationRequest(BaseModel):
+    reason: str = Field(min_length=1,max_length=500)
+    agent_id: Optional[str] = Field(min_length=1,max_length=64)
+    execute_at: Optional[str] = Field(default=None,min_length=1,max_length=40)
+
+
+class AgentRotationExecution(BaseModel):
+    approval_action_id: str = Field(min_length=1,max_length=128)
+
+
+@app.post("/api/security/crypto/agent-keys/requests")
+def request_agent_key_rotation(body: AgentRotationRequest,
+                               session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    try:
+        return agent_key_rotation.request(str(session["principal_id"]),body.agent_id,body.reason,body.execute_at)
+    except PermissionError:
+        raise HTTPException(403,"Agent rotation unavailable") from None
+    except ValueError:
+        raise HTTPException(409,"Check Agent selection and local policy") from None
+
+
+def _rotate_agent_keys(body,session,agent_id):
+    try:
+        return agent_key_rotation.apply(str(session["principal_id"]),agent_id,body.approval_action_id)
+    except PermissionError:
+        raise HTTPException(403,"Independent Agent key rotation approval required") from None
+    except ValueError:
+        raise HTTPException(409,"Agent selection or key state unavailable") from None
+
+
+@app.post("/api/admin/crypto/rotate")
+def rotate_all_agent_keys(body: AgentRotationExecution,
+                          session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    return _rotate_agent_keys(body,session,None)
+
+
+@app.post("/api/admin/crypto/rotate/{agent_id}")
+def rotate_one_agent_key(agent_id: str,body: AgentRotationExecution,
+                         session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    result=_rotate_agent_keys(body,session,agent_id)
+    return result["rotated"][0] if result["rotated"] else dict(agent_id=agent_id,idempotent=True)
+
+
+class WriterRotationRequest(BaseModel):
+    reason: str = Field(min_length=1,max_length=500)
+
+
+def _transit_action(session,body):
+    if getattr(_edition_features(), "EDITION", None) != "Enterprise":
+        raise HTTPException(403,"Enterprise Transit management required")
+    module=_optional_module("transit_rotation")
+    if module is None:
+        raise HTTPException(403,"Enterprise Transit management required")
+    try:
+        actor=str(session["principal_id"])
+        if isinstance(body,WriterRotationRequest):
+            return module.request(actor,body.reason)
+        return module.apply(actor,body.approval_action_id)
+    except PermissionError:
+        raise HTTPException(403,"Independent approval and original requester required") from None
+    except (ValueError,OSError):
+        raise HTTPException(409,"Verify the active Transit policy and provider metadata") from None
+    except Exception:
+        raise HTTPException(503,"Check the original approval before continuing") from None
+
+
+@app.post("/api/security/crypto/transit/requests")
+def request_transit_rotation(body: WriterRotationRequest,
+                             session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    return _transit_action(session,body)
+
+
+@app.post("/api/security/crypto/transit/apply")
+def apply_transit_rotation(body: AgentRotationExecution,
+                           session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    return _transit_action(session,body)
+
+
+class WriterRotationStep(BaseModel):
+    approval_action_id: str = Field(min_length=1,max_length=128)
+    fence: Optional[int] = Field(default=None,ge=1,strict=True)
+
+
+@app.post("/api/security/crypto/replay/writer/requests")
+def request_writer_rotation(body: WriterRotationRequest,
+                            session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    try:
+        return crypto_cluster.request(str(session["principal_id"]),body.reason)
+    except PermissionError:
+        raise HTTPException(403,"Writer rotation unavailable") from None
+    except (ValueError,crypto_cluster.Blocked):
+        raise HTTPException(409,"Check writer membership and local policy") from None
+
+
+@app.post("/api/security/crypto/replay/writer/advance")
+def advance_writer_rotation(body: WriterRotationStep,
+                            session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    try:
+        return crypto_cluster.advance(str(session["principal_id"]),body.approval_action_id,body.fence)
+    except PermissionError:
+        raise HTTPException(403,"Two independent authorized participants required") from None
+    except (ValueError,crypto_cluster.Blocked):
+        raise HTTPException(409,"Refresh writer policy or acquire a current lease") from None
+
+
+class ReplayEpoch(BaseModel):
+    model_config = {"extra":"forbid"}
+    policy_version: int = Field(strict=True,ge=1,le=2147483647)
+
+
+class ReplayBackup(ReplayEpoch):
+    backup_sha256: str = Field(pattern="^[a-f0-9]{64}$")
+
+
+def _replay_retention(session, body):
+    try:
+        return crypto_cluster.retention(str(session["principal_id"]),body.policy_version,
+                                        getattr(body,"backup_sha256",None))
+    except PermissionError:
+        raise HTTPException(403,"Replay retention unavailable") from None
+    except (ValueError,crypto_cluster.Blocked):
+        raise HTTPException(409,"Check writer policy and registered epoch") from None
+
+
+@app.post("/api/security/crypto/replay/writer/backup-holds")
+def register_replay_backup(body: ReplayBackup, session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    return _replay_retention(session,body)
+
+
+@app.post("/api/security/crypto/replay/writer/destruction-check")
+def check_replay_destruction(body: ReplayEpoch, session: Dict[str,Any] = Depends(require_action("users.security.manage"))):
+    return _replay_retention(session,body)
+
+
+class CryptoRewrapSelection(BaseModel):
+    request_ids: List[str] = Field(min_length=1, max_length=50)
+    reason: str = Field(min_length=1, max_length=500)
+
+
+class CryptoRewrapExecution(BaseModel):
+    request_ids: List[str] = Field(min_length=1, max_length=50)
+    approval_action_id: str = Field(min_length=1, max_length=128)
+
+
+@app.post("/api/security/crypto/replay/requests")
+def request_replay_rewrap(body: CryptoRewrapSelection,
+                          session: Dict[str, Any] = Depends(require_action("users.security.manage"))):
+    try:
+        return crypto_rotation.request_rewrap(str(session["principal_id"]), body.request_ids, body.reason)
+    except PermissionError:
+        raise HTTPException(403, "Replay rewrap unavailable for this principal") from None
+    except ValueError:
+        raise HTTPException(400, "Invalid replay selection or host policy") from None
+
+
+@app.post("/api/security/crypto/replay/apply")
+def apply_replay_rewrap(body: CryptoRewrapExecution,
+                        session: Dict[str, Any] = Depends(require_action("users.security.manage"))):
+    try:
+        return crypto_rotation.apply_rewrap(str(session["principal_id"]), body.request_ids,
+                                            body.approval_action_id)
+    except PermissionError:
+        raise HTTPException(403, "Current independent approval and requester permissions required") from None
+    except ValueError:
+        raise HTTPException(400, "Invalid replay selection or host policy") from None
+
+
 @app.get("/api/model-gateway/quotas")
 def model_quota_list(limit: int = 100, session: Dict[str, Any] = Depends(require_action("model_gateway.manage"))) -> Dict[str, Any]:
     try:
@@ -5397,6 +5578,53 @@ def audit(limit: int = 100, page_size: int = 0, cursor: str = "", resolution_sta
         raise HTTPException(status_code=503, detail="Audit service unavailable") from exc
 
 
+@app.get("/api/audit/crypto")
+def audit_crypto_events(session: Dict[str,Any] = Depends(require_action("audit.read"))):
+    module = _optional_module("crypto_readiness")
+    if module is None:
+        raise HTTPException(status_code=404, detail="Enterprise audit is unavailable")
+    try:
+        return module.audit_view(str(session["principal_id"]))
+    except PermissionError:
+        raise HTTPException(403,"Enterprise audit required") from None
+    except Exception:
+        raise HTTPException(503,"Cryptographic audit unavailable") from None
+
+
+@app.post("/api/audit/crypto/compliance/export")
+def download_crypto_compliance(body: GovernedReasonBody,
+                               session: Dict[str, Any] = Depends(require_action("audit.export"))):
+    if not body.reason.strip():
+        raise HTTPException(422, "Export reason required")
+    module = _optional_module("governance_api")
+    if module is None:
+        raise HTTPException(404, "Enterprise audit is unavailable")
+    try:
+        return module.export_crypto_compliance(str(session["principal_id"]), body.reason)
+    except PermissionError:
+        raise HTTPException(403, "Global audit read and export permissions required") from None
+    except Exception:
+        raise HTTPException(503, "Signed cryptographic compliance report unavailable") from None
+
+
+@app.post("/api/audit/crypto/rotations/{approval_id}/export")
+def download_rotation_evidence(approval_id: str, body: GovernedReasonBody,
+                               session: Dict[str, Any] = Depends(require_action("audit.export"))):
+    if not body.reason.strip() or not approval_id.strip() or len(approval_id) > 128:
+        raise HTTPException(422, "Approval ID and export reason required")
+    module = _optional_module("governance_api")
+    if module is None:
+        raise HTTPException(404, "Enterprise audit is unavailable")
+    try:
+        return module.export_rotation_evidence(str(session["principal_id"]), approval_id, body.reason)
+    except PermissionError:
+        raise HTTPException(403, "Global audit read and export permissions required") from None
+    except module.RotationNotFound:
+        raise HTTPException(404, "Completed rotation not found") from None
+    except Exception:
+        raise HTTPException(503, "Signed rotation evidence unavailable. Check audit signing configuration.") from None
+
+
 @app.get("/api/audit/stats")
 def audit_stats(session: Dict[str, Any] = Depends(require_action("audit.read"))) -> Dict[str, Any]:
     module = _optional_module("audit_api")
@@ -5410,14 +5638,25 @@ def audit_stats(session: Dict[str, Any] = Depends(require_action("audit.read")))
 
 @app.get("/api/governance/evidence/export")
 def evidence_export(limit: int = 1000, reason: str = "", session: Dict[str, Any] = Depends(require_action("audit.export"))) -> Dict[str, Any]:
+    result = _export_audit_bundle(session, limit, reason)
+    return {"success": True, "reason": reason[:2000], **result}
+
+
+@app.post("/api/governance/evidence/export")
+def download_evidence(body: GovernedReasonBody, limit: int = 1000,
+                      session: Dict[str, Any] = Depends(require_action("audit.export"))) -> Dict[str, Any]:
+    return _export_audit_bundle(session, limit, body.reason)
+
+
+def _export_audit_bundle(session, limit, reason):
     if not reason.strip():
         raise HTTPException(status_code=422, detail="Evidence export reason is required")
     module = _optional_module("governance_api")
     if module is None:
         raise HTTPException(status_code=404, detail="Enterprise evidence export is unavailable")
     try:
-        result = module.export_evidence(str(session["principal_id"]), limit=max(1, min(int(limit), 5000)))
-        return {"success": True, "reason": reason[:2000], **result}
+        return module.export_evidence(str(session["principal_id"]), limit=max(1, min(int(limit), 5000)),
+                                      reason=reason.strip()[:2000])
     except (ValueError, PermissionError) as exc:
         raise HTTPException(status_code=403, detail="Evidence export was denied") from exc
     except Exception as exc:
@@ -6831,6 +7070,7 @@ def gateway_activate(body: GatewayActivationBody) -> Dict[str, Any]:
     credential = _gateway_activation_credential(body)
     if not credential:
         raise HTTPException(status_code=401, detail="Agent activation credential is invalid")
+    _require_agent_proof(body,credential,"activation")
     try:
         features = _edition_features()
         if features is not None and not features.has_feature("compliance"):
@@ -6852,11 +7092,7 @@ def _gateway_protocol_error(exc):
         "code":exc.code, "message":str(exc), "recovery_action":exc.recovery_action, "retryable":False})
 
 
-@app.post("/api/gateway/token")
-@app.post("/api/agent-gateway/token")
-@_gateway_request_context
-def gateway_token(body: GatewayTokenBody) -> Dict[str, Any]:
-    """Exchange a one-time bootstrap credential for a short-lived instance token."""
+def _gateway_token_credential(body):
     instance_id = body.instance_id
     try:
         credential = agent_gateway_api.authenticate_client_secret(body.agent_id, body.client_secret)
@@ -6880,8 +7116,45 @@ def gateway_token(body: GatewayTokenBody) -> Dict[str, Any]:
             f"{body.agent_id}|{instance_id}|{body.challenge}",
         ):
             credential = None
+    return credential
+
+
+def _require_agent_proof(body,credential,operation):
+    try:
+        agent_proof.require(body,credential,operation)
+    except ValueError:
+        raise HTTPException(401,detail="Agent proof required or invalid") from None
+    except Exception:
+        raise HTTPException(503,detail="Agent proof service unavailable") from None
+
+
+@app.post("/api/gateway/proof/{operation}")
+@app.post("/api/agent-gateway/proof/{operation}")
+@_gateway_request_context
+def gateway_proof(operation: str,body: GatewayActivationBody):
+    if operation not in ("activation","token") or body.possession_proof is not None:
+        raise HTTPException(400,detail="Invalid proof request")
+    credential=(_gateway_activation_credential(body) if operation=="activation" else _gateway_token_credential(body))
+    if not credential:
+        raise HTTPException(401,detail="Agent credential is invalid")
+    try:
+        return agent_proof.issue(body,credential,operation)
+    except ValueError:
+        raise HTTPException(403,detail="Agent proof unavailable") from None
+    except Exception:
+        raise HTTPException(503,detail="Agent proof service unavailable") from None
+
+
+@app.post("/api/gateway/token")
+@app.post("/api/agent-gateway/token")
+@_gateway_request_context
+def gateway_token(body: GatewayTokenBody) -> Dict[str, Any]:
+    """Authenticate the registered credential and any configured proof before checking scopes."""
+    instance_id=body.instance_id
+    credential=_gateway_token_credential(body)
     if not credential:
         raise HTTPException(status_code=401, detail={"code":"AGENT_CREDENTIAL_INVALID", "message":"Agent credential is invalid", "recovery_action":"CHECK_REGISTERED_CREDENTIAL", "retryable":False})
+    _require_agent_proof(body,credential,"token")
     requested = body.scopes or ["channels.read", "channels.write"]
     allowed = {"channels.read", "channels.write", "barriers.arrive", "actions.propose", "events.read", "compliance.evidence", "compliance.remediation", "embedding.probe", "embedding.generate", "database.endpoint", "skills.read", "tools.read", "memory.propose", "memory.read", "memory.write", "knowledge.read", "knowledge.write", "workspaces.read", "workspaces.write", "agents.operate"}
     from lib import agent_permissions
@@ -7023,7 +7296,8 @@ def gateway_event_stream(request: Request, channel_id: str = "", limit: int = 50
 @app.post("/api/agent-gateway/events/claim")
 @_gateway_request_context
 def gateway_claim(request: Request, limit: int = 50) -> Dict[str, Any]:
-    context = _gateway_context(request, "events.read")
+    # The platform owns delivery state. External Gateway agents need no database login.
+    context = _gateway_context(request, "events.read", attach_agent_database_context=False)
     try:
         items = agent_gateway_api.claim_events(
             str(context["agent_id"]), str(context["instance_id"]), max(1, min(int(limit), 100)),
@@ -7036,7 +7310,7 @@ def gateway_claim(request: Request, limit: int = 50) -> Dict[str, Any]:
 @app.post("/api/gateway/events/{delivery_id}/ack")
 @_gateway_request_context
 def gateway_ack(delivery_id: str, body: GatewayAckBody, request: Request) -> Dict[str, Any]:
-    context = _gateway_context(request, "events.read")
+    context = _gateway_context(request, "events.read", attach_agent_database_context=False)
     try:
         changed = agent_gateway_api.acknowledge_event(
             str(context["agent_id"]), str(context["instance_id"]), delivery_id,

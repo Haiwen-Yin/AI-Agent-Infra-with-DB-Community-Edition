@@ -23,6 +23,20 @@ def validate_product(root: Path) -> list[str]:
         errors.append("package directory differs from the product name")
     if manifest.get("edition") != product.edition or manifest.get("license") != product.license:
         errors.append("product edition or license differs from its registry entry")
+    if manifest.get("version") == "5.1.2":
+        if (root / "vendor-enterprise").exists():
+            errors.append("unexpected duplicate Enterprise wheel directory")
+        enterprise = product.edition == "Enterprise"
+        for pattern in ("vendor/python_pkcs11-*.whl", "vendor/asn1crypto-*.whl",
+                        "scripts/lib/pkcs11_provider.*", "scripts/lib/vault_transit.*", "scripts/lib/transit_rotation.*",
+                        "scripts/lib/audit_proof.*", "scripts/verify_audit_evidence.py",
+                        "scripts/execute_agent_rotation.py", "scripts/lib/commercial_crypto.*", "scripts/lib/sm2_build.*",
+                        "scripts/native/cx-sm2", "scripts/native/OpenSSL-LICENSE.txt"):
+            if len(list(root.glob(pattern))) != int(enterprise):
+                errors.append("key provider payload differs from edition policy: " + pattern)
+        repair = root / "scripts/deploy/128a_v5_1_2_governance_repair.sql"
+        if repair.is_file() != (product.key == "oracle-enterprise"):
+            errors.append("Oracle Enterprise governance repair payload differs from edition policy")
     learning = manifest.get('platform_learning')
     if learning is not None:
         expected_delivery = 'bundled' if product.edition == 'Enterprise' else 'separate'

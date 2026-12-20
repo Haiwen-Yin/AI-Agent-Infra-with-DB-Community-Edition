@@ -67,15 +67,34 @@ def test_invalid_declared_transition_stops_before_config_activation(monkeypatch,
                        config_path=tmp_path / 'config.json', from_version='5.0.2')
 
 
-def test_packaged_cli_forwards_explicit_predecessor(monkeypatch):
+@pytest.mark.parametrize("prior,expected", [
+    ("5.1.1", "deployment journal does not match the requested target"),
+    ("5.1.0", "deployment journal has an unsupported predecessor"),
+])
+def test_resume_rechecks_recorded_predecessor_before_connecting(monkeypatch, tmp_path, prior, expected):
+    monkeypatch.setattr(deployment, "release_baseline", lambda *_: {"required_terminal_migration": "131"})
+    monkeypatch.setattr(deployment, "release_version", lambda *_: "5.1.2")
+    monkeypatch.setattr(deployment, "_read_config", lambda *_: {})
+    monkeypatch.setattr(deployment, "_database_config", lambda *_: {})
+    monkeypatch.setattr(deployment, "_activate_runtime_config", lambda *_: None)
+    monkeypatch.setattr(deployment, "DeploymentJournal", lambda *_: SimpleNamespace(
+        load=lambda: dict(mode="UPGRADE", database="oracle", from_version=prior)))
+    with pytest.raises(deployment.DeploymentError, match=expected):
+        deployment.run("resume", database="pg", edition="community", root=tmp_path,
+                       config_path=tmp_path / "config.json", run_id="VALIDATE_512_CLI")
+
+
+@pytest.mark.parametrize('previous,version', sorted(deployment.SUPPORTED_UPGRADES))
+def test_packaged_cli_forwards_explicit_predecessor(monkeypatch, previous, version):
     calls = []
     monkeypatch.setattr(deployment, 'run', lambda *args, **kwargs: calls.append((args, kwargs)) or {'status': 'VERIFIED'})
     monkeypatch.setattr(sys, 'argv', ['bootstrap_deployment_agent.py', 'upgrade', '--database', 'pg',
-        '--edition', 'community', '--version', '5.0.3', '--from-version', '5.0.2', '--confirm-database-backup'])
+        '--edition', 'community', '--version', version, '--from-version', previous, '--confirm-database-backup'])
     entry = Path(__file__).resolve().parents[1] / 'scripts/bootstrap_deployment_agent.py'
     if not entry.is_file():
         entry = Path(__file__).resolve().parents[1] / 'bootstrap_deployment_agent.py'
     namespace = runpy.run_path(str(entry))
     assert namespace['main']() == 0
-    assert len(calls) == 1 and calls[0][1]['from_version'] == '5.0.2'
+    assert len(calls) == 1 and calls[0][1]['from_version'] == previous
+    assert calls[0][1]['target_version'] == version
     assert calls[0][1]['database_backup_confirmed'] is True

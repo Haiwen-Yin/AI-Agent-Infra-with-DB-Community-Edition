@@ -6,9 +6,9 @@
   "technical_project": "AI Agent Infra with DB",
   "database": "Oracle / PostgreSQL / YashanDB",
   "edition": "Community",
-  "version": "5.1.1",
-  "release_date": "2026-12-17",
-  "source_commit": "e27ef3cca8ba61454ac1674ae8669bd4141d7e15",
+  "version": "5.1.2",
+  "release_date": "2026-12-20",
+  "source_commit": "f11dc1abb14118a7acde5b2ff114eee06ca6bca3",
   "assets": {
     "chuanxu-mark.svg": "20740b21f737fa9ca677486fabdd5d5b7875cd5f5bd98e8295304cc4674a5318",
     "chuanxu-mark.png": "f3f5bd568299d394ffed81dcce303de069d5a1809e5b25815e0d993c6a8a3757",

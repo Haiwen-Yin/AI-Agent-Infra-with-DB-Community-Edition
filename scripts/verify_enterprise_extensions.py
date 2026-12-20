@@ -1,4 +1,4 @@
-"""Verify the v5.1.1 compiled Enterprise module inventory before service start."""
+"""Verify the v5.1.2 compiled Enterprise module inventory before service start."""
 import hashlib
 import json
 import platform
@@ -12,8 +12,8 @@ def verify(package):
     identity = json.loads((package / "build-manifest.json").read_text())
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     if (record.get("schema") != "chuanxu-enterprise-extensions/v1"
-            or record.get("product_version") != "5.1.1"
-            or identity.get("version") != "5.1.1"
+            or record.get("product_version") != "5.1.2"
+            or identity.get("version") != "5.1.2"
             or identity.get("edition") != "Enterprise"
             or record.get("product") != identity["delivery_product"]["key"]
             or record.get("source_revision") != identity["source_commit"]

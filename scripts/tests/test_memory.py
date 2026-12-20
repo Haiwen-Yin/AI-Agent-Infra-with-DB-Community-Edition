@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Memory API Tests"""
+"""AI Agent Infra v5.1.2 - Memory API Tests"""
 
 import sys
 import os

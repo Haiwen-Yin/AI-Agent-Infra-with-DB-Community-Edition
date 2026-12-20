@@ -445,7 +445,7 @@ def claim_events(agent_id: str, instance_id: str, limit: int = 50) -> list[Dict[
         "(d.STATUS = 'CLAIMED' AND d.VISIBILITY_UNTIL <= CURRENT_TIMESTAMP)) "
         "ORDER BY d.CREATED_AT, d.DELIVERY_ID " + suffix
     )
-    rows = identity_api._safe_query(query, params)
+    rows = identity_api._required_query(query, params)
     claimed: list[Dict[str, Any]] = []
     for row in rows:
         delivery_id = str(row.get("delivery_id") or "")

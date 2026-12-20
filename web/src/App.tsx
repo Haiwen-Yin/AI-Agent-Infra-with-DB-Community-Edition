@@ -65,6 +65,7 @@ import { commandDraft } from "./channelCompletion";
 import ComplianceProfileDetail from "./ComplianceProfileDetail";
 import PortalKnowledgePolicy from "./PortalKnowledgePolicy";
 import NetworkAccessPolicy from "./NetworkAccessPolicy";
+import CryptoReadiness from "./CryptoReadiness";
 import ContinuityWorkbench from "./ContinuityWorkbench";
 import PortalContinuity from "./PortalContinuity";
 import { useUIPreferences } from "./uiPreferences";
@@ -249,6 +250,7 @@ function validationMessage(detail: unknown, lang: Lang): string | null {
 async function api<T = Row>(
   path: string,
   options: RequestInit = {},
+  decode?: (response: Response) => Promise<T>,
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
   headers.set("Accept", "application/json");
@@ -378,7 +380,7 @@ async function api<T = Row>(
       (error as Error & { status?: number }).status = response.status;
       throw error;
     }
-    return response.json() as Promise<T>;
+    return decode ? decode(response) : response.json() as Promise<T>;
   } finally {
     requestActivity(-1);
   }
@@ -1315,7 +1317,7 @@ function PlatformConfigurationPage({
     ["session", "会话策略", "Session policies"],
     ["network-access", "访问 IP 限制", "Source IP access"],
   ];
-  type OperationSection = "overview" | "llm-providers" | "model-governance" | "admin-management" | "admission" | "agent-pool" | "upgrade" | "containment";
+  type OperationSection = "overview" | "llm-providers" | "model-governance" | "admin-management" | "admission" | "agent-pool" | "upgrade" | "containment" | "crypto";
   const operationSections: Array<[OperationSection, string, string]> = [
     ["overview", "运行概览", "Runtime overview"],
     ["llm-providers", "LLM 服务商配置", "LLM Provider Profiles"],
@@ -1324,6 +1326,7 @@ function PlatformConfigurationPage({
     ["admission", "Admin Agent 接入", "Admin Agent admission"],
     ["agent-pool", "Agent Pool 配置", "Agent Pool configuration"],
     ["upgrade", "升级与 Skill 分发", "Upgrade & Skill distribution"],
+    ["crypto", "密码与信任", "Cryptography & trust"],
     ["containment", "紧急阻断", "Emergency containment"],
   ];
   const platformTabKeys = ["capabilities", "operations", "deployment"] as const;
@@ -1369,7 +1372,9 @@ function PlatformConfigurationPage({
       ? <NetworkAccessPolicy request={api} text={text} />
       : <PlatformCapabilitiesPage lang={lang} text={text} onNotice={onNotice} onCapabilitiesChanged={onCapabilitiesChanged} activeTab={capabilitySection} embedded />)}
     {section === "deployment" && <DeploymentModelsPage lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} embedded />}
-    {section === "operations" && <PlatformOperationsPage lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} activeTab={operationSection} embedded />}
+    {section === "operations" && (operationSection === "crypto"
+      ? <CryptoReadiness request={api} text={text} />
+      : <PlatformOperationsPage lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} activeTab={operationSection} embedded />)}
   </section>;
 }
 
@@ -1662,7 +1667,7 @@ function PlatformPoolGovernancePanel({
   const allowed = new Set<string>(data.policy?.allowed_profile_ids || []);
   const poolNodes = nodesFor("AGENT_POOL");
   const checkedIn = (data.onboardings || []).filter((item: Row) => String(item.status || "").toUpperCase() === "CHECKED_IN");
-  const bootstrapCommand = bootstrap ? `python3.14 scripts/agent_pool_node.py --platform-url ${window.location.origin} --onboarding-id ${bootstrap.onboarding_id} --token ${bootstrap.bootstrap_token} --shared-path <pool-shared-path> --agent-info-path <agent-info-root> --heartbeat-seconds 60` : "";
+  const bootstrapCommand = bootstrap ? `python3.14 scripts/agent_pool_node.py --platform-url ${window.location.origin} --onboarding-id ${bootstrap.onboarding_id} --shared-path '<pool-shared-path>' --agent-info-path '<agent-info-root>' --heartbeat-seconds 60` : "";
   return <div className="agent-pool-page">{policySaved && <div className="cx-form-notice" role="status">{text("Portal Agent Pool LLM 策略已保存并立即生效。", "Portal Agent Pool LLM policy saved and applied immediately.")}</div>}<InfoPanel title={text("Agent Pool 配置", "Agent Pool configuration")} text={text}>
     <p className="cx-form-hint">{text("按照主机方式接入时，必须完成登记、连通性验证、一次性引导回执、Agent Pool 运行时共享目录绑定、Agent 信息根目录绑定和管理员激活。每个 Agent 的本地文件必须位于其独立子目录，不能把目录内容当作授权。MaaS、SaaS、虚拟化等场景通过部署适配器接入；当前页面只提供适配器边界，不虚构通用自动部署。", "For host onboarding, complete registration, reachability validation, one-time bootstrap receipt, bindings for both the Agent Pool shared runtime directory and the Agent information root, and administrator activation. Each Agent's local files must stay in its own subdirectory; directory contents never grant authority. MaaS, SaaS, and virtualization connect through deployment adapters; this page exposes the adapter boundary and does not claim generic automatic deployment.")}</p>
     <form className="pool-config-block pool-llm-policy-form" onSubmit={savePolicy}><strong>{text("Portal Agent Pool LLM 允许列表", "Portal Agent Pool LLM allowlist")}</strong><p className="cx-form-hint">{text("Portal 只能切换到下方允许的 LLM。默认配置必须在允许列表中。", "Portal can switch only to LLMs allowed below. The default must be allowlisted.")}</p><div className="pool-llm-allowlist">{(data.profiles || []).length ? (data.profiles || []).map((item: Row) => <label className="checkbox-field" key={String(item.profile_id)}><input type="checkbox" name={`profile_${item.profile_id}`} defaultChecked={allowed.has(String(item.profile_id))} />{String(item.profile_key)} · {String(item.model_id)} · {statusLabel(item.health_state || "UNKNOWN", text)}</label>) : <p className="cx-form-hint">{text("请先在部署与模型中配置并测试 LLM。", "Configure and test an LLM in Deployment & models first.")}</p>}</div><div className="pool-policy-fields"><ConfigField label={text("默认 LLM", "Default LLM")} hint={text("只能选择已允许的配置。", "Choose an allowlisted profile.")}><select name="default_profile_id" defaultValue={String(data.policy?.policy?.default_profile_id || "")} required><option value="">{text("请选择", "Select")}</option>{(data.profiles || []).map((item: Row) => <option key={String(item.profile_id)} value={String(item.profile_id)}>{String(item.profile_key)}</option>)}</select></ConfigField><ConfigField label={text("变更原因", "Change reason")} hint={text("至少三个字符并写入审计。", "At least three characters and audited.")}><input name="reason" required /></ConfigField><ConfigField label={text("操作", "Action")} hint={text("保存后立即应用。", "Applied after saving.")} action><button className="small-button" disabled={busy}><Check size={14} />{text("保存策略", "Save policy")}</button></ConfigField></div></form>
@@ -1686,7 +1691,16 @@ function PlatformPoolGovernancePanel({
       <ConfigField label={text("引导原因", "Bootstrap reason")} hint={text("必填并写入审计。", "Required and audited.")}><input name="reason" required /></ConfigField>
       <ConfigField label={text("操作", "Action")} hint={text("平台只保存令牌摘要，原始令牌不会再次显示。", "The platform stores only a token digest; the raw token is never shown again.")} action><button className="small-button" disabled={busy}><PlayCircle size={14} />{text("生成一次性引导", "Issue one-time bootstrap")}</button></ConfigField>
     </form>
-    {bootstrap && <div className="pool-bootstrap-command"><strong>{text("仅显示一次的主机执行命令", "Host command shown once")}</strong><p className="cx-form-hint">{text("在目标主机上执行，将 <pool-shared-path> 替换为 Agent Pool 共享运行目录；Agent 信息根目录已经在节点登记时配置。完成回执后绑定共享运行目录并激活节点。", "Run this on the target host. Replace <pool-shared-path> with the shared Agent Pool runtime directory; the local Agent information directory was configured during node registration. Bind the shared runtime directory and activate the node after check-in.")}</p><code>{bootstrapCommand}</code></div>}
+    {bootstrap && <div className="pool-bootstrap-command">
+      <strong>{text("主机接入命令", "Host onboarding command")}</strong>
+      <p className="cx-form-hint">{text(
+        "在目标主机上，将两个占位符替换为共享目录的挂载路径和节点登记的 Agent 信息根目录。运行命令后按提示输入令牌。签到后，请验证并绑定共享目录，再激活节点。",
+        "Replace both placeholders with the shared mount path and the registered Agent information root on the target host. Enter the token at the prompt. After check-in, validate and bind storage, then activate the node.")}</p>
+      <code>{bootstrapCommand}</code>
+      <details><summary>{text("查看引导令牌（仅本次显示）", "Reveal bootstrap token (shown once)")}</summary>
+        <code>{bootstrap.bootstrap_token}</code>
+      </details>
+    </div>}
     <form className="configuration-form compact-configuration-form" onSubmit={activateBootstrap}>
       <ConfigField label={text("已回执节点", "Checked-in node")} hint={text("必须先在目标主机完成一次性引导回执。", "The target host must complete the one-time bootstrap receipt first.")}><select name="onboarding_id" required><option value="">{text("请选择回执", "Select receipt")}</option>{checkedIn.map((item: Row) => <option key={String(item.onboarding_id)} value={String(item.onboarding_id)}>{String(item.node_key)} · {displayRowValue(lang, item.status)}</option>)}</select></ConfigField>
       <ConfigField label={text("激活原因", "Activation reason")} hint={text("确认本地 Agent 信息目录已在节点登记，并且共享运行目录已绑定。", "Confirm that the local Agent information directory was registered and the shared runtime directory is bound.")}><input name="reason" required /></ConfigField>
@@ -5965,12 +5979,25 @@ function AuditPage({
   onNotice: (value: string) => void;
 }) {
   const [items, setItems] = useState<Row[]>([]);
+  const [cryptoEvents,setCryptoEvents]=useState<Row[]>();
+  const [cryptoError,setCryptoError]=useState(false);
   const [detail, setDetail] = useState<Row | null>(null);
   const [pageSize, setPageSize] = useState(20);
   const [cursorHistory, setCursorHistory] = useState<string[]>([""]);
   const [nextCursor, setNextCursor] = useState("");
   const [totalItems, setTotalItems] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  useEffect(()=>{
+    let active=true;
+    setCryptoEvents(undefined);
+    setCryptoError(false);
+    if(!loading && canAction(capabilities,"audit.read")){
+      void api<Row>("/api/audit/crypto").then(result=>{
+        if(active && result.available) setCryptoEvents(result.events);
+      }).catch(()=>{if(active) setCryptoError(true);});
+    }
+    return ()=>{active=false;};
+  },[capabilities,loading]);
   const load = async (cursor = cursorHistory[cursorHistory.length - 1] || "") => {
     setLoading(true);
     try {
@@ -5992,19 +6019,35 @@ function AuditPage({
   const setPage = (value: number) => { setPageSize(value); setCursorHistory([""]); setNextCursor(""); };
   const nextPage = () => { if (!nextCursor) return; const history = [...cursorHistory, nextCursor]; setCursorHistory(history); void load(nextCursor); };
   const previousPage = () => { if (cursorHistory.length <= 1) return; const history = cursorHistory.slice(0, -1); setCursorHistory(history); void load(history[history.length - 1]); };
-  const exportEvidence = async () => {
+  const exportEvidence = async (approvalId?: string, compliance = false) => {
     const reason = promptInput(
       text("请输入证据导出原因", "Enter evidence export reason"),
       text("合规复核", "Compliance review"),
     );
     if (!reason) return;
     try {
-      await api(
-        `/api/governance/evidence/export?reason=${encodeURIComponent(reason)}`,
-        { method: "GET" },
+      const raw = await api<string>(
+        compliance ? "/api/audit/crypto/compliance/export" :
+          approvalId ? `/api/audit/crypto/rotations/${encodeURIComponent(approvalId)}/export` : "/api/governance/evidence/export",
+        { method: "POST", body: JSON.stringify({reason}) },
+        response => response.text(),
       );
+      const bundle = JSON.parse(raw);
+      if (!bundle?.manifest?.export_id || !Array.isArray(bundle.records) ||
+          (compliance && (!bundle.manifest.signature || bundle.records.length !== 1 ||
+            bundle.records[0]?.schema !== "chuanxu-crypto-compliance/v1")) ||
+          (approvalId && (!bundle.manifest.signature || bundle.records.length !== 1 ||
+            bundle.records[0]?.correlation_id !== approvalId))) {
+        throw new Error(text("证据包不完整", "Incomplete evidence bundle"));
+      }
+      const href = URL.createObjectURL(new Blob([raw], {type:"application/json"}));
+      const link = document.createElement("a");
+      link.href = href;
+      link.download = "audit-" + String(bundle.manifest.export_id).replace(/[^a-zA-Z0-9_-]/g, "_") + ".json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(href), 1000);
       onNotice(
-        text("证据导出请求已提交。", "Evidence export request submitted."),
+        text("已发起审计证据下载。", "Audit evidence download started."),
       );
     } catch (error) {
       onNotice(
@@ -6064,6 +6107,28 @@ function AuditPage({
         />
         <CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={setPage} onPrevious={previousPage} onNext={nextPage} text={text} />
       </InfoPanel>
+      {(cryptoEvents||cryptoError) && <InfoPanel title={text("密码操作审计 · 最近 50 条","Cryptographic audit · Latest 50")} text={text}>
+        {cryptoEvents && canAction(capabilities,"audit.export") && <>
+          <button className="text-button" onClick={()=>void exportEvidence(undefined, true)}>
+            {text("导出密码合规报告","Export cryptographic compliance report")}
+          </button>
+          <p className="cx-form-hint">{text("报告分别列出软件自检、设备登记和证书有效期。设备身份和认证结论需独立核实。",
+            "The report separates software checks, device inventory and certificate dates. Verify device identity and certification independently.")}</p>
+        </>}
+        {cryptoError ? <p role="alert">{text("密码操作记录暂时无法读取，请刷新重试。","Cryptographic events are unavailable. Refresh to retry.")}</p> :
+        <DataTable headers={[text("操作","Operation"),text("主体","Actor"),text("结果","Decision"),
+          text("策略版本","Policy version"),text("范围摘要","Scope digest"),text("关联标识","Correlation ID"),text("时间","Time")]}
+          rows={(cryptoEvents||[]).map(row=>[row.operation_name,row.actor_id,row.decision_code,
+            String(row.policy_version),<span style={{overflowWrap:"anywhere"}}>{row.scope_id}</span>,
+            <span style={{overflowWrap:"anywhere"}}>{row.correlation_id}
+              {row.operation_name==="PLATFORM_AGENT_KEY_ROTATE" && row.decision_code==="COMPLETED" &&
+                row.correlation_id && canAction(capabilities,"audit.export") &&
+                <button className="text-button" onClick={()=>void exportEvidence(String(row.correlation_id))}>
+                  {text("导出签名证据","Export signed evidence")}
+                </button>}
+            </span>,String(row.observed_at)])}
+          empty={text("暂无密码操作记录","No cryptographic events yet")} text={text}/>}
+      </InfoPanel>}
       <InfoPanel
         title={text("留存与证据", "Retention and evidence")}
         text={text}

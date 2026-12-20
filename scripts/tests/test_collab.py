@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Collaboration Group API Tests"""
+"""AI Agent Infra v5.1.2 - Collaboration Group API Tests"""
 
 import sys
 import os

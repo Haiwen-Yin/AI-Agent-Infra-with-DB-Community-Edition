@@ -53,6 +53,25 @@ def _os_release(path: str = "/etc/os-release") -> dict[str, str]:
     return values
 
 
+def root_login_policy() -> str:
+    """Check the local OpenSSH configuration, independently of the install receipt."""
+    if os.geteuid()!=0:
+        return "UNKNOWN"
+    try:
+        for context in ([],["-C","user=root,host=localhost,addr=127.0.0.1"]):
+            result=subprocess.run(["/usr/sbin/sshd","-T",*context],capture_output=True,
+                                  text=True,timeout=3,check=True,env={"LC_ALL":"C"})
+            values=[line.split()[1:] for line in result.stdout.splitlines()
+                    if line.lower().startswith("permitrootlogin ")]
+            if len(values)!=1 or len(values[0])!=1:
+                return "UNKNOWN"
+            if values[0][0]!="no":
+                return "PERMITTED"
+    except (OSError,UnicodeError,subprocess.SubprocessError):
+        return "UNKNOWN"
+    return "DISABLED"
+
+
 def collect_preflight() -> dict[str, Any]:
     """Collect deterministic host capability evidence without changing state."""
     glibc = _glibc_version()
@@ -84,6 +103,7 @@ def collect_preflight() -> dict[str, Any]:
         "kernel": platform.release(),
         "glibc": ".".join(map(str, glibc)) if glibc else "unknown",
         "controllers": sorted(controllers),
+        "root_login_policy": root_login_policy(),
         "checks": checks,
         "passed": all(checks.values()),
     }
@@ -242,15 +262,19 @@ class HostManager:
                 parent.rmdir()
             except OSError:
                 pass
-        for parent in (target.parent, target.parent.parent):
-            try:
-                parent.rmdir()
-            except OSError:
-                pass
+        try:
+            target.parent.rmdir()
+        except OSError:
+            pass
         agents_root = self.config.runtime_root / "agents"
         if agents_root.exists() and not any(agents_root.iterdir()):
             agents_root.rmdir()
-            self.config.runtime_root.chmod(0o700)
+            root = self.config.runtime_root
+            evidence = root / "evidence"
+            # Keep installer-managed receipts reachable after the last lease.
+            handoff = (not evidence.is_symlink() and evidence.is_dir()
+                       and evidence.stat().st_uid == 0 and evidence.stat().st_gid == root.stat().st_gid)
+            root.chmod(0o710 if handoff else 0o700)
         return {"runtime_dir": str(target), "state": "RELEASED"}
 
     def _remove_dynamic_state_directory(self, target: Path, relative: str) -> None:

@@ -1,0 +1,64 @@
+{
+  "version": "5.1.2",
+  "database": "oracle",
+  "migration": "129_v5_1_2_crypto_policy.sql",
+  "tables": {
+    "cx_crypto_policies": [
+      "scope_id",
+      "policy_version",
+      "product_key",
+      "domain_id",
+      "subject_id",
+      "purpose",
+      "key_ref",
+      "key_version",
+      "provider_id",
+      "signature_mode",
+      "policy_status",
+      "created_by",
+      "created_at"
+    ],
+    "cx_crypto_keys": [
+      "key_ref",
+      "key_version",
+      "provider_id",
+      "algorithm_id",
+      "usage_kind",
+      "key_status",
+      "created_at",
+      "expires_at"
+    ],
+    "cx_crypto_rotations": [
+      "rotation_id",
+      "scope_id",
+      "from_version",
+      "to_version",
+      "requested_by",
+      "approved_by",
+      "rotation_status",
+      "lease_owner",
+      "lease_until",
+      "fence_no",
+      "resume_cursor",
+      "requested_at"
+    ],
+    "cx_crypto_node_acks": [
+      "rotation_id",
+      "node_id",
+      "policy_digest",
+      "ack_status",
+      "ack_at"
+    ],
+    "cx_crypto_evidence": [
+      "evidence_id",
+      "scope_id",
+      "policy_version",
+      "actor_id",
+      "correlation_id",
+      "operation_name",
+      "decision_code",
+      "object_digest",
+      "observed_at"
+    ]
+  }
+}

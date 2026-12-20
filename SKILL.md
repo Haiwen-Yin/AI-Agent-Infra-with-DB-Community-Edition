@@ -1,6 +1,6 @@
 # Chuanxu Community Edition / 川序社区版
 
-Version: 5.1.1. Package: `AI-Agent-Infra-with-DB-Community-Edition`.
+Version: 5.1.2. Package: `AI-Agent-Infra-with-DB-Community-Edition`.
 Edition: Community. License: Apache-2.0.
 Supported database keys / 支持的数据库标识: `oracle, pg, yashandb`.
 
@@ -89,15 +89,15 @@ infer a successful action from model text; inspect returned entity/status facts.
 
 ## Install and initialize
 
-Use the complete package with Python 3.14+ on supported Linux/glibc. Select the
+Linux x86-64 packages include Python 3.14. Keep the embedded runtime intact. Select the
 proper example, set explicit `database.type`, protect configuration and run
 `bash scripts/install_offline.sh --database DB`, with `DB` set to `oracle`,
 `pg` or `yashandb` as supported by this product. `CX_DATABASE_DIALECT` and
 `CX_CONFIG_PATH` must select the same supported backend/configuration.
-The unified package's root `requirements.txt` is shared dependencies only;
-the installer selects one complete `requirements/<database>.txt` profile and
-installs native libraries only for that backend. Use a separate virtual
-environment per backend. See the three paths in [deployment](docs/deployment.md).
+The unified package verifies one embedded driver profile per installation.
+For manual dependency builds, the root `requirements.txt` lists shared dependencies
+and `requirements/<database>.txt` lists a complete profile.
+See the three paths in [deployment](docs/deployment.md).
 
 The database administrator prepares the dedicated empty target and native
 prerequisites. On Oracle/YashanDB, SYS separately runs the packaged
@@ -108,12 +108,16 @@ the application does not create it or repair grants. A missing or incompatible
 view blocks preflight; PostgreSQL does not use it. Follow
 [native identity prerequisites](docs/native-identity.md) before proceeding.
 
-For v5.1.0, verify the complete migration chain through 130 on PostgreSQL or
-128 on Oracle and YashanDB. PostgreSQL 128 restores the context-read grant boundary.
+For v5.1.2, verify the complete migration chain through 131 on PostgreSQL or
+129 on Oracle and YashanDB. Both terminal migrations add cryptographic policy and key management.
+Use YashanDB 23.5.8 or later. On Linux x86-64 with 23.5.8.100, keep the resolved
+absolute path of the embedded Python executable within 255 bytes to avoid a
+YAS-00410 connection failure during preflight. Use a short installation directory.
+PostgreSQL 128 restores the context-read grant boundary.
 On PostgreSQL, apply 120 before 119 and verify 121's own-context reads, 122's
 department visibility rules and 123's context/task lineage objects. Oracle and
 YashanDB use 119 followed by 122 and 123. Oracle then applies 124. See [migration](docs/migration.md)
-for the upgrade from v5.1.0 and the historical chains.
+for the upgrade from v5.1.1 and the historical chains.
 Keep every model request bound to its original credential, source,
 Profile revision and Worker fence. Reading diagnostics never authorizes a
 generation. Reconcile unknown effects first, retain consumed budgets and use
@@ -128,7 +132,7 @@ From the package root, run:
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_offline.sh --database pg
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.1.1 \
+  --database pg --edition community --version 5.1.2 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ./start_web_server.sh start
@@ -275,13 +279,13 @@ Schema Owner。是否成功以返回的实体和状态为准。
 
 ### 安装与运行
 
-完整保留软件包与离线依赖，使用 Python 3.14+ 和受支持 Linux/glibc。
+Linux x86-64 平台包内置 Python 3.14。完整保留运行时与离线依赖。
 选取对应配置示例，明确填写 `database.type`，保护配置，再运行
 `bash scripts/install_offline.sh --database DB`，将 `DB` 替换为本产品支持的
 `oracle`、`pg` 或 `yashandb`。环境变量选择必须与配置一致。整合包根目录的
-`requirements.txt` 仅含公共依赖，安装器选择一份完整的
-`requirements/数据库标识.txt`，仅安装对应驱动和客户端。不同底座使用独立虚拟
-环境，三种安装路径见[中文部署](docs/deployment_zh.md)。
+`requirements.txt` 仅含公共依赖，手工构建时使用完整的
+`requirements/数据库标识.txt`。内置运行时每个安装目录选择一套驱动。
+三种安装路径见[中文部署](docs/deployment_zh.md)。
 DBA 先准备专用空 PDB/数据库及最小前置权限。Oracle、YashanDB 无论
 新部署还是已有数据库升级，还需由 SYS 在确切应用 PDB 中单独执行包内
 `0_<database>_v5_0_1_native_identity_prerequisites.sql`。窄视图
@@ -290,9 +294,13 @@ DBA 先准备专用空 PDB/数据库及最小前置权限。Oracle、YashanDB �
 [原生身份前置](docs/native-identity_zh.md)核验，再按实际包替换以下命令中的
 数据库和社区版/企业版参数：
 
-v5.1.1 需安装并验证截至 122 的完整迁移链。PostgreSQL 的 120 在 119 前执行。
+v5.1.2 需核验完整迁移链，PostgreSQL 到 131，Oracle 和 YashanDB 到 129。
+本次末步迁移增加密码策略与密钥管理。YashanDB 要求 23.5.8 及以上版本。
+在 Linux x86-64 上使用 23.5.8.100 时，请选择短安装目录，使内置 Python
+可执行文件的实际绝对路径不超过 255 字节，避免预检连接报 YAS-00410。
+PostgreSQL 的 120 在 119 前执行。
 核验 121 的自有上下文读取，以及其他上下文、伪造身份、
-直接写入拒绝。v5.0.4 升级与历史链见[迁移](docs/migration_zh.md)。每次模型请求保留原凭据、
+直接写入拒绝。从 v5.1.1 升级的步骤与历史链见[迁移](docs/migration_zh.md)。每次模型请求保留原凭据、
 来源、Profile 修订和 Worker 栅栏。读取诊断不授权生成；先核对未知结果，保留
 已用预算，再由 Human 显式批准有限恢复。重放键不授予旧响应读取权限。详见
 [模型容量](docs/model-endpoint-capacity_zh.md)、[受控模型工作流](docs/model-workflows_zh.md)、
@@ -302,7 +310,7 @@ v5.1.1 需安装并验证截至 122 的完整迁移链。PostgreSQL 的 120 在 
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_offline.sh --database pg
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.1.1 \
+  --database pg --edition community --version 5.1.2 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ./start_web_server.sh start

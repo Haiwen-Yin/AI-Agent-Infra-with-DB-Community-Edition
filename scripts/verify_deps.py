@@ -132,7 +132,7 @@ def _wheel_is_python_compatible(
     """Return whether a wheel can run in the active Python 3.14+ runtime."""
     runtime = runtime or _runtime_python()
     python_tag, abi_tag = _wheel_tags(filename)
-    if python_tag == "py3" and abi_tag == "none":
+    if runtime[0] == 3 and "py3" in python_tag.split(".") and abi_tag == "none":
         return True
     expected_tag = f"cp{runtime[0]}{runtime[1]}"
     if python_tag == expected_tag and abi_tag in {expected_tag, "abi3"}:

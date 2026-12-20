@@ -114,7 +114,12 @@ def get_task(task_id: str, principal_id: str) -> Optional[Dict[str, Any]]:
         return None
     value = {str(key).lower(): item for key, item in dict(row).items()}
     run_status = str(value.get("run_status") or "").upper()
-    state = "completed" if run_status == "SUCCEEDED" else ("failed" if run_status in {"FAILED", "CANCELLED", "REVIEW_REQUIRED"} else "working")
+    state = {
+        "SUCCEEDED": "completed",
+        "CANCELLED": "canceled",
+        "FAILED": "failed",
+        "REVIEW_REQUIRED": "failed",
+    }.get(run_status, "working")
     return {"id": value["protocol_task_id"], "status": state, "run_id": value["run_id"], "cursor": value.get("cursor_seq", 0), "updated_at": value.get("updated_at")}
 
 

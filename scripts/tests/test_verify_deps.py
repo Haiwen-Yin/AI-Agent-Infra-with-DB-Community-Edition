@@ -6,6 +6,14 @@ import pytest
 import verify_deps
 
 
+def test_universal_compressed_python_tags():
+    compatible = verify_deps._wheel_is_python_compatible
+    assert compatible("asn1crypto-1.5.1-py2.py3-none-any.whl", (3,14))
+    assert not compatible("example-1-py2-none-any.whl", (3,14))
+    assert not compatible("example-1-py2.py30-none-any.whl", (3,14))
+    assert not compatible("example-1-py2.py3-cp313-any.whl", (3,14))
+
+
 @pytest.fixture
 def dependency_package(tmp_path, monkeypatch):
     (tmp_path / "build-manifest.json").write_text(json.dumps({"delivery_product": {

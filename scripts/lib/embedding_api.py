@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Embedding API
+"""AI Agent Infra v5.1.2 - Community Edition - Embedding API
 
 Generate, store, and search vector embeddings for entities.
 Uses external Embedding API (OpenAI-compatible) + Oracle TO_VECTOR() for storage.
@@ -197,7 +197,8 @@ def generate_embedding(
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        from .transport_policy import open_request
+        with open_request("embedding",req,timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8"))
 
             if "data" in result and len(result["data"]) > 0:

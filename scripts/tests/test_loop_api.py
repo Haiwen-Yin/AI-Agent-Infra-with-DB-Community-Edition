@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Loop Engineering API Tests"""
+"""AI Agent Infra v5.1.2 - Loop Engineering API Tests"""
 
 import sys
 import os

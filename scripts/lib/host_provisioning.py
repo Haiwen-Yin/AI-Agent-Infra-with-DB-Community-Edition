@@ -65,15 +65,16 @@ def record_preflight(actor: str, node_id: str, evidence: Mapping[str, Any],
             raise HostProvisioningError("managed node is unavailable")
         existing = _row(tx.query_one("SELECT NODE_ID FROM CX_RUNTIME_HOST_PROFILES WHERE NODE_ID=:id", {"id": node_id}))
         values = {"id": node_id, "version": str(evidence.get("protocol") or "")[:128],
+                  "root_state": "DISABLED" if passed and evidence.get("root_login_policy")=="DISABLED" else "ENABLED",
                   "state": state, "digest": digest, "actor": actor}
         if existing:
             tx.execute("UPDATE CX_RUNTIME_HOST_PROFILES SET HOST_MANAGER_VERSION=:version,BOOTSTRAP_STATE=:state,"
-                       "PREFLIGHT_DIGEST=:digest,LAST_PREFLIGHT_AT=CURRENT_TIMESTAMP,UPDATED_BY=:actor,"
+                       "ROOT_REMOTE_LOGIN=:root_state,PREFLIGHT_DIGEST=:digest,LAST_PREFLIGHT_AT=CURRENT_TIMESTAMP,UPDATED_BY=:actor,"
                        "UPDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:id", values)
         else:
             tx.execute("INSERT INTO CX_RUNTIME_HOST_PROFILES(NODE_ID,HOST_MANAGER_VERSION,BOOTSTRAP_STATE,"
                        "ROOT_REMOTE_LOGIN,UID_MIN,UID_MAX,PREFLIGHT_DIGEST,CREATED_BY,UPDATED_BY,LAST_PREFLIGHT_AT) "
-                       "VALUES (:id,:version,:state,'ENABLED',200000,299999,:digest,:actor,:actor,CURRENT_TIMESTAMP)", values)
+                       "VALUES (:id,:version,:state,:root_state,200000,299999,:digest,:actor,:actor,CURRENT_TIMESTAMP)", values)
         _audit(tx, actor, "RUNTIME_HOST_PREFLIGHT", "MANAGED_NODE", node_id,
                "ALLOW" if passed else "ERROR", why)
     connection.execute_transaction_callback(work)
@@ -98,16 +99,19 @@ def complete_bootstrap(actor: str, node_id: str, *, host_manager_version: str,
 
     def work(tx: Any) -> None:
         profile = _row(tx.query_one(
-            "SELECT NODE_ID,BOOTSTRAP_STATE FROM CX_RUNTIME_HOST_PROFILES WHERE NODE_ID=:id FOR UPDATE",
+            "SELECT NODE_ID,BOOTSTRAP_STATE,ROOT_REMOTE_LOGIN FROM CX_RUNTIME_HOST_PROFILES WHERE NODE_ID=:id FOR UPDATE",
             {"id": node_id}))
         if not profile or str(profile.get("bootstrap_state") or "") != "PREFLIGHT_PASSED":
             raise HostProvisioningError("a passing host preflight is required")
+        if profile.get("root_remote_login")!="DISABLED":
+            raise HostProvisioningError("repeat Host Manager preflight after disabling remote root login")
         tx.execute("UPDATE CX_RUNTIME_HOST_PROFILES SET HOST_MANAGER_VERSION=:version,"
                    "BOOTSTRAP_STATE='VERIFIED',ROOT_REMOTE_LOGIN='DISABLED',RECOVERY_CHANNEL=:recovery,"
                    "UID_MIN=:uid_min,UID_MAX=:uid_max,UPDATED_BY=:actor,UPDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:id",
                    {"id": node_id, "version": str(host_manager_version)[:128], "recovery": recovery[:512],
                     "uid_min": uid_min, "uid_max": uid_max, "actor": actor})
-        tx.execute("UPDATE CX_MANAGED_NODES SET STATUS='VALIDATED',VALIDATION_STATE='RUNTIME_VERIFIED' WHERE NODE_ID=:id", {"id": node_id})
+        tx.execute("UPDATE CX_MANAGED_NODES SET STATUS='VALIDATED',VALIDATION_STATE='RUNTIME_VERIFIED' "
+                   "WHERE NODE_ID=:id AND STATUS IN ('REGISTERED','VALIDATED')", {"id": node_id})
         _audit(tx, actor, "RUNTIME_HOST_BOOTSTRAP_COMPLETE", "MANAGED_NODE", node_id, "ALLOW", why)
     connection.execute_transaction_callback(work)
     return {"node_id": node_id, "bootstrap_state": "VERIFIED",
@@ -118,7 +122,7 @@ def record_authenticated_host_receipt(node_id: str, evidence: Mapping[str, Any],
                                       lifecycle_passed: bool,
                                       root_remote_login: str,
                                       recovery_channel: str,
-                                      host_manager_version: str) -> dict[str, Any]:
+                                      host_manager_version: str, transaction=None) -> dict[str, Any]:
     """Persist evidence received through an already verified onboarding token."""
     checks = evidence.get("checks")
     required = {"linux_x86_64", "glibc_2_34", "systemd", "cgroup_v2", "bubblewrap", "libseccomp"}
@@ -127,7 +131,7 @@ def record_authenticated_host_receipt(node_id: str, evidence: Mapping[str, Any],
         raise HostProvisioningError("Host Manager preflight evidence is incomplete")
     if lifecycle_passed is not True:
         raise HostProvisioningError("host lifecycle verification has not passed")
-    if str(root_remote_login or "").upper() != "DISABLED":
+    if str(root_remote_login or "").upper() != "DISABLED" or evidence.get("root_login_policy")!="DISABLED":
         raise HostProvisioningError("remote root login must be disabled")
     recovery = str(recovery_channel or "").strip()
     if len(recovery) < 3:
@@ -150,9 +154,12 @@ def record_authenticated_host_receipt(node_id: str, evidence: Mapping[str, Any],
                        "ROOT_REMOTE_LOGIN,RECOVERY_CHANNEL,UID_MIN,UID_MAX,PREFLIGHT_DIGEST,CREATED_BY,UPDATED_BY,LAST_PREFLIGHT_AT) "
                        "VALUES (:id,:version,'VERIFIED','DISABLED',:recovery,200000,299999,:digest,:actor,:actor,CURRENT_TIMESTAMP)", values)
         tx.execute("UPDATE CX_MANAGED_NODES SET STATUS='VALIDATED',VALIDATION_STATE='RUNTIME_VERIFIED',"
-                   "LAST_VALIDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:id", {"id": node_id})
+                   "LAST_VALIDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:id AND STATUS IN ('REGISTERED','VALIDATED')", {"id": node_id})
         _audit(tx, actor, "RUNTIME_HOST_AUTHENTICATED_RECEIPT", "MANAGED_NODE", node_id, "ALLOW", "token-authenticated Host Manager evidence")
-    connection.execute_transaction_callback(work)
+    if transaction is None:
+        connection.execute_transaction_callback(work)
+    else:
+        work(transaction)
     return {"node_id": node_id, "bootstrap_state": "VERIFIED",
             "root_remote_login": "DISABLED", "preflight_digest": digest}
 

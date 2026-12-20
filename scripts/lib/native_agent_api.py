@@ -1958,21 +1958,45 @@ def claim_runtime(worker_id: str, node_id: str, limit: int = 10) -> List[Dict[st
     # incompatibility.
     worker = _text(worker_id, 128)
     node = _text(node_id, 128)
+    from . import native_runtime
+    coordinated = native_runtime._model_runtime_enabled()
+    routing = " AND (NODE_ID IS NULL OR NODE_ID=:node)"
+    if coordinated:
+        routing = (" AND (NODE_ID IS NULL OR NODE_ID=:node OR NODE_ID IN "
+                   "(SELECT NODE_ID FROM CX_MANAGED_NODES WHERE NODE_KEY=:node_key))")
+        params["node_key"] = node
+    params["node"] = node
     rows = connection.execute_query(
         "SELECT EXECUTION_ID,AGENT_ID,TARGET_ID,ISOLATION_LEVEL,STATUS,FENCING_TOKEN,INPUT_JSON FROM CX_RUNTIME_EXECUTIONS "
-        "WHERE STATUS='PENDING' "
-        "ORDER BY CREATED_AT" + suffix, params,
+        "WHERE STATUS='PENDING'" + routing + " ORDER BY CREATED_AT" + suffix, params,
     )
     claimed: List[Dict[str, Any]] = []
     for raw in rows:
         row = _row(raw) or {}
         def claim(tx):
+            from . import platform_agent_pool as pool
+            hosts = tx.query("SELECT NODE_ID,ROLE_JSON,STATUS,AGENT_INFO_PATH FROM CX_MANAGED_NODES "
+                             "WHERE NODE_ID=:node OR NODE_KEY=:node_key FOR UPDATE",
+                             {"node": node, "node_key": node})
+            if len(hosts) > 1:
+                return None
+            destination = node
+            if hosts:
+                host = _row(hosts[0])
+                if host["status"] in ("DRAINING", "RETIRED"):
+                    return None
+                if "AGENT_POOL" in pool._roles(host["role_json"]):
+                    try:
+                        pool.require_live_pool(tx, host)
+                    except pool.AgentPoolError:
+                        return None
+                    destination = host["node_id"]
             changed = tx.execute(
-            "UPDATE CX_RUNTIME_EXECUTIONS SET STATUS='CLAIMED',WORKER_ID=:worker,NODE_ID=:node,"
-            "LEASE_EXPIRES_AT=" + _lease_deadline_sql() + ",FENCING_TOKEN=FENCING_TOKEN+1,"
-            "STARTED_AT=" + _lease_started_sql() + ",UPDATED_AT=CURRENT_TIMESTAMP WHERE EXECUTION_ID=:id AND (STATUS='PENDING' OR "
-            "(STATUS='CLAIMED' AND LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP))",
-            {"worker": worker, "node": node, "id": row.get("execution_id")},
+                "UPDATE CX_RUNTIME_EXECUTIONS SET STATUS='CLAIMED',WORKER_ID=:worker,NODE_ID=:node,"
+                "LEASE_EXPIRES_AT=" + _lease_deadline_sql() + ",FENCING_TOKEN=FENCING_TOKEN+1,"
+                "STARTED_AT=" + _lease_started_sql() + ",UPDATED_AT=CURRENT_TIMESTAMP WHERE EXECUTION_ID=:id AND STATUS='PENDING' "
+                "AND (NODE_ID IS NULL OR NODE_ID=:assigned OR NODE_ID=:alias)",
+                {"worker": worker, "node": destination, "assigned": destination, "alias": node, "id": row.get("execution_id")},
             )
             if changed:
                 current = _row(tx.query_one("SELECT e.*," + connection.session_timestamp_utc_expression("e.LEASE_EXPIRES_AT") +
@@ -1983,8 +2007,7 @@ def claim_runtime(worker_id: str, node_id: str, limit: int = 10) -> List[Dict[st
                     processing_native.claim(tx, current)
                 return current
             return None
-        from . import native_runtime
-        if native_runtime._model_runtime_enabled():
+        if coordinated:
             current = connection.execute_transaction_callback(claim)
             changed = bool(current)
         else:
@@ -1992,8 +2015,9 @@ def claim_runtime(worker_id: str, node_id: str, limit: int = 10) -> List[Dict[st
             changed = connection.execute(
                 "UPDATE CX_RUNTIME_EXECUTIONS SET STATUS='CLAIMED',WORKER_ID=:worker,NODE_ID=:node,"
                 "LEASE_EXPIRES_AT=" + _lease_deadline_sql() + ",FENCING_TOKEN=FENCING_TOKEN+1,"
-                "STARTED_AT=" + _lease_started_sql() + ",UPDATED_AT=CURRENT_TIMESTAMP WHERE EXECUTION_ID=:id AND STATUS='PENDING'",
-                {"worker": worker, "node": node, "id": row.get("execution_id")})
+                "STARTED_AT=" + _lease_started_sql() + ",UPDATED_AT=CURRENT_TIMESTAMP WHERE EXECUTION_ID=:id AND STATUS='PENDING' "
+                "AND (NODE_ID IS NULL OR NODE_ID=:assigned)",
+                {"worker": worker, "node": node, "assigned": node, "id": row.get("execution_id")})
         if changed:
             if current is not None:
                 claimed.append(current)

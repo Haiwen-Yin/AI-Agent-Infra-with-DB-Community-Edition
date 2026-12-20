@@ -900,6 +900,9 @@ def execute_one(worker_id: str = "", node_id: str = "") -> Dict[str, Any]:
     if not claimed:
         return {"status": "IDLE", "worker_id": worker_id}
     execution = claimed[0]
+    # The caller can identify a managed Pool host by its inventory key.
+    # Continue with the canonical node ID persisted in the lease.
+    node_id = execution.get("node_id") or node_id
     execution_id = str(execution.get("execution_id") or "")
     fencing_token = int(execution.get("fencing_token") or 0)
     input_payload: Dict[str, Any] = {}

@@ -155,7 +155,7 @@ IDENTITY_PORTAL_GRAPH_MIGRATION_VERSIONS = frozenset({"4.4.6"})
 PLATFORM_AGENT_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.8"})
 RELEASE_SECURITY_REPAIR_MIGRATION_VERSIONS = frozenset({"4.4.9"})
 MODEL_USAGE_WALLBOARD_MIGRATION_VERSIONS = frozenset({"4.4.10"})
-RUNTIME_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8", "5.1.0", "5.1.1"})
+RUNTIME_ISOLATION_MIGRATION_VERSIONS = frozenset({"4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8", "5.1.0", "5.1.1", "5.1.2"})
 # Only these retained releases share migration 94's checksum-bound successor
 # contract. Never infer a trusted predecessor from a version string alone.
 HANDOFF_POLICY_RELEASE_CHAIN = (
@@ -168,7 +168,23 @@ JOURNALED_MIGRATION_VERSIONS = (
     GRAPH_MIGRATION_VERSIONS | CHANNEL_MIGRATION_VERSIONS | ORGANIZATION_MIGRATION_VERSIONS | MEMORY_LIFECYCLE_MIGRATION_VERSIONS | GRAPH_ASSURANCE_MIGRATION_VERSIONS | COMPLIANCE_MIGRATION_VERSIONS | PLATFORM_CAPABILITY_MIGRATION_VERSIONS | NATIVE_AGENT_MIGRATION_VERSIONS | BOOTSTRAP_EMBEDDING_MIGRATION_VERSIONS | NATIVE_SDD_MIGRATION_VERSIONS | ADMIN_HA_MIGRATION_VERSIONS | GRAPH_OPERATIONS_MIGRATION_VERSIONS | SECURITY_DOMAIN_BINDING_MIGRATION_VERSIONS | AGENT_POOL_CLOUD_MIGRATION_VERSIONS | GRAPH_RUN_CONTRACT_MIGRATION_VERSIONS | IDENTITY_PORTAL_GRAPH_MIGRATION_VERSIONS | PLATFORM_AGENT_ISOLATION_MIGRATION_VERSIONS | RELEASE_SECURITY_REPAIR_MIGRATION_VERSIONS | MODEL_USAGE_WALLBOARD_MIGRATION_VERSIONS | RUNTIME_ISOLATION_MIGRATION_VERSIONS
 )
 
+ORACLE_GOVERNANCE_REPAIR = "128a_v5_1_2_governance_repair.sql"
+ORACLE_GOVERNANCE_COLUMNS = {
+    "GOV_RESOURCES": frozenset("RESOURCE_ID RESOURCE_TYPE OWNER_REF CLASSIFICATION ENVIRONMENT STATUS METADATA_JSON CREATED_AT UPDATED_AT".split()),
+    "GOV_POLICIES": frozenset("POLICY_ID RESOURCE_ID SUBJECTS_JSON ACTIONS_JSON CLASSIFICATION PURPOSE ENVIRONMENT DECISION REQUIRES_APPROVAL POLICY_VERSION STATUS EFFECTIVE_AT EXPIRES_AT CREATED_BY CREATED_AT".split()),
+    "GOV_GRANTS": frozenset("GRANT_ID SUBJECT_ID RESOURCE_ID ACTIONS_JSON PURPOSE ENVIRONMENT POLICY_VERSION ISSUED_BY STATUS STARTS_AT EXPIRES_AT REVOKED_AT REVOKED_BY CREATED_AT".split()),
+    "GOV_DECISIONS": frozenset("DECISION_ID ACTOR_ID RESOURCE_ID ACTION CLASSIFICATION PURPOSE ENVIRONMENT DECISION REASON_CODE POLICY_VERSION CORRELATION_ID CREATED_AT".split()),
+    "GOV_APPROVAL_REQUESTS": frozenset("APPROVAL_ID REQUESTED_BY RESOURCE_ID ACTION DECISION_ID REQUIRED_APPROVALS ELIGIBLE_GROUPS_JSON PROHIBITED_COMBINATIONS_JSON STATUS DEADLINE POST_REVIEW_REQUIRED REQUEST_REASON IDEMPOTENCY_KEY CREATED_AT UPDATED_AT".split()),
+    "GOV_APPROVAL_DECISIONS": frozenset("DECISION_ID APPROVAL_ID ACTOR_ID ACTOR_GROUPS_JSON ROLE_NAME DECISION REASON CREATED_AT".split()),
+    "GOV_EMERGENCY_OPS": frozenset("OPERATION_ID AGENT_ID REQUESTED_BY STATUS REASON IDEMPOTENCY_KEY CORRELATION_ID CREATED_AT UPDATED_AT".split()),
+    "GOV_EMERGENCY_STEPS": frozenset("STEP_ID OPERATION_ID STEP_NAME STATUS OUTCOME STARTED_AT COMPLETED_AT".split()),
+    "GOV_AUDIT_EVENTS": frozenset("AUDIT_ID ACTOR_ID ACTION RESOURCE_ID DECISION REASON_CODE POLICY_VERSION CORRELATION_ID OUTCOME AUDIT_LEVEL DETAIL_JSON PAYLOAD_HASH CREATED_AT".split()),
+    "GOV_AUDIT_RETENTION": frozenset("RETENTION_ID HOT_DAYS ARCHIVE_TARGET DELETE_AFTER_DAYS PARTITION_STRATEGY STATUS CREATED_BY CREATED_AT".split()),
+    "GOV_LEGAL_HOLDS": frozenset("HOLD_ID SCOPE REASON STATUS CREATED_BY CREATED_AT".split()),
+    "GOV_EVIDENCE_EXPORTS": frozenset("EXPORT_ID EXPORTED_BY FILTER_JSON MANIFEST_JSON RECORD_COUNT CONTENT_HASH CREATED_AT".split()),
+}
 NATIVE_SCHEMA_VERIFIED_MIGRATIONS = frozenset({
+    ORACLE_GOVERNANCE_REPAIR,
     "86_v4_4_15_continuity_entities.sql", "87_v4_4_15_continuity_bindings.sql",
     "88_v4_4_15_execution_links.sql", "89_v4_4_15_dynamic_mcp_exposure.sql",
     "90_v4_4_15_mcp_native_boundary.sql", "91_v4_4_15_mcp_owner_binding.sql",
@@ -750,7 +766,7 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
             )
         elif MIGRATION_VERSION in {"4.4.10"} | RUNTIME_ISOLATION_MIGRATION_VERSIONS:
             deploy_dir = scripts[0].parent if scripts else _deployment_script(database, "55_v4_4_10_model_usage_wallboard.sql").parent
-            if MIGRATION_VERSION in {'5.1.0', '5.1.1'}:
+            if MIGRATION_VERSION in {'5.1.0', '5.1.1', '5.1.2'}:
                 full_scripts = sorted(deploy_dir.glob('*.sql'))
             elif MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6', '5.0.7', '5.0.8'}:
                 release_scripts = v504_migration_scripts(database)
@@ -766,7 +782,7 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
                 release_scripts = V452_MIGRATION_SCRIPTS
             else:
                 release_scripts = V411_MIGRATION_SCRIPTS if MIGRATION_VERSION in RUNTIME_ISOLATION_MIGRATION_VERSIONS else V410_MIGRATION_SCRIPTS
-            if MIGRATION_VERSION not in {'5.1.0', '5.1.1'}:
+            if MIGRATION_VERSION not in {'5.1.0', '5.1.1', '5.1.2'}:
                 required_scripts = migration_scripts_for_edition(release_scripts, MIGRATION_EDITION)
                 full_scripts = [deploy_dir / name for name in required_scripts]
                 if database == "pg":
@@ -778,8 +794,10 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
                 missing = [str(path.name) for path in full_scripts if not path.is_file()]
                 if missing:
                     raise RuntimeError("v4.4.11 migration contract is incomplete: " + ",".join(missing))
-                if MIGRATION_VERSION in {'5.1.0', '5.1.1'}:
+                if MIGRATION_VERSION in {'5.1.0', '5.1.1', '5.1.2'}:
                     v43_static_contract = validate_v510_static_contract(database, full_scripts, MIGRATION_EDITION)
+                    if MIGRATION_VERSION == '5.1.2':
+                        validate_crypto_manifest(database, deploy_dir)
                 elif MIGRATION_VERSION in {'5.0.4', '5.0.5', '5.0.6', '5.0.7', '5.0.8'}:
                     v43_static_contract = validate_v504_static_contract(database, full_scripts, MIGRATION_EDITION)
                 elif MIGRATION_VERSION == "5.0.3":
@@ -817,6 +835,8 @@ def _preflight(conn: Any, database: str, scripts: list[Path], tier: int | None =
             predecessor_contract = v508_schema_contract(cursor, database)
         if (MIGRATION_FROM_VERSION, MIGRATION_VERSION) == ('5.1.0', '5.1.1'):
             predecessor_contract = v511_predecessor_contract(cursor, database)
+        if (MIGRATION_FROM_VERSION, MIGRATION_VERSION) == ('5.1.1', '5.1.2'):
+            predecessor_contract = v511_schema_contract(cursor, database, edition=MIGRATION_EDITION)
     passed = bool(identity) and capabilities.get("apache_age_available", True)
     if predecessor_contract is not None and not predecessor_contract["passed"]:
         passed = False
@@ -1772,6 +1792,55 @@ V510_TEMPLATE_VERSION_SCRIPTS = {
 }
 
 
+CRYPTO_SCRIPTS = {db: f"{number}_v5_1_2_crypto_policy.sql"
+                  for db, number in (("oracle",129), ("pg",131), ("yashandb",129))}
+CRYPTO_COLUMNS = {
+    'cx_crypto_policies': 'scope_id policy_version product_key domain_id subject_id purpose key_ref key_version provider_id signature_mode policy_status created_by created_at'.split(),
+    'cx_crypto_keys': 'key_ref key_version provider_id algorithm_id usage_kind key_status created_at expires_at'.split(),
+    'cx_crypto_rotations': 'rotation_id scope_id from_version to_version requested_by approved_by rotation_status lease_owner lease_until fence_no resume_cursor requested_at'.split(),
+    'cx_crypto_node_acks': 'rotation_id node_id policy_digest ack_status ack_at'.split(),
+    'cx_crypto_evidence': 'evidence_id scope_id policy_version actor_id correlation_id operation_name decision_code object_digest observed_at'.split(),
+}
+
+
+def validate_crypto_manifest(database, deploy):
+    sql = deploy / CRYPTO_SCRIPTS[database]
+    spec = json.loads(sql.with_suffix('.schema.json').read_text(encoding='utf-8'))
+    text = sql.read_text(encoding='utf-8').lower()
+    if (spec != dict(version='5.1.2', database=database, migration=sql.name, tables=CRYPTO_COLUMNS)
+            or any(table not in text or any(c not in text for c in columns)
+                   for table, columns in CRYPTO_COLUMNS.items())):
+        raise ValueError('v5.1.2 cryptographic policy schema mismatch')
+
+
+def v512_schema_contract(cursor, database, *, edition):
+    script = _deployment_script(database, CRYPTO_SCRIPTS[database])
+    validate_crypto_manifest(database, script.parent)
+    first = _deployment_script(database, V510_TEMPLATE_VERSION_SCRIPTS[database])
+    fresh = _step_row(cursor, database, first, version='5.1.2') is not None
+    if fresh:
+        if any(_step_row(cursor, database, first, version=v) for v in ('5.1.0','5.1.1')):
+            raise ValueError('Ambiguous installation origin')
+        inherited = None
+        names = release_script_names('5.1.2', database, None, edition.lower())
+    else:
+        inherited = v511_schema_contract(cursor, database, edition=edition)
+        names = release_script_names('5.1.2', database, None, edition.lower(), from_version='5.1.1')
+    steps = {}
+    for name in names:
+        path = _deployment_script(database, name)
+        row = _step_row(cursor, database, path, version='5.1.2')
+        steps[name] = bool(row and row['status']=='APPLIED' and row['checksum']==_checksum(path))
+    objects = _schema_columns_complete(cursor, database, {
+        table.upper(): frozenset(c.upper() for c in columns)
+        for table, columns in CRYPTO_COLUMNS.items()})
+    if database == "oracle" and edition.lower() == "enterprise":
+        objects = objects and _schema_columns_complete(cursor, database, ORACLE_GOVERNANCE_COLUMNS)
+    return dict(version='5.1.2', fresh=fresh, inherited=inherited, steps=steps,
+                objects_complete=objects, passed=bool(objects and steps and all(steps.values())
+                and (fresh or inherited['passed'])))
+
+
 def v511_predecessor_contract(cursor, database):
     return v511_schema_contract(cursor, database, edition=MIGRATION_EDITION, predecessor=True)
 
@@ -1909,6 +1978,14 @@ def v508_schema_contract(cursor, database, *, predecessor=False):
 
 def _step_objects_complete(cursor: Any, database: str, script: Path, *, version: str | None = None) -> bool:
     version = MIGRATION_VERSION if version is None else version
+    if version == "5.1.2" and script.name == ORACLE_GOVERNANCE_REPAIR:
+        return (database == "oracle" and MIGRATION_EDITION.lower() == "enterprise"
+                and _schema_columns_complete(cursor, database, ORACLE_GOVERNANCE_COLUMNS))
+    if version == "5.1.2" and script.name == CRYPTO_SCRIPTS[database]:
+        validate_crypto_manifest(database, script.parent)
+        return _schema_columns_complete(cursor, database, {
+            table.upper(): frozenset(c.upper() for c in columns)
+            for table, columns in CRYPTO_COLUMNS.items()})
     if script.name == V504_INCIDENT_SOURCE_SCRIPT and database == "pg":
         # Migration 119 intentionally widens the accepted values first. The
         # next immutable migration (120) removes the old two-value check and
@@ -2826,6 +2903,10 @@ def release_script_names(version: str, database: str, config_path: Path, edition
     # objects in preflight, then execute only the additive release steps. Do
     # not replay historical seeds or DDL under the new release's journal.
     if from_version is not None:
+        if (from_version, version) == ('5.1.1', '5.1.2'):
+            if database == "oracle" and edition.lower() == "enterprise":
+                return [ORACLE_GOVERNANCE_REPAIR, CRYPTO_SCRIPTS[database]]
+            return [CRYPTO_SCRIPTS[database]]
         if (from_version, version) == ('5.1.0', '5.1.1'):
             return []
         if (from_version, version) == ('5.0.8', '5.1.0'):
@@ -2855,6 +2936,8 @@ def release_script_names(version: str, database: str, config_path: Path, edition
         return release_script_names('5.0.8', database, config_path, edition) + [V510_TEMPLATE_VERSION_SCRIPTS[database]]
     if version == '5.1.1':
         return release_script_names('5.1.0', database, config_path, edition)
+    if version == '5.1.2':
+        return release_script_names('5.1.1', database, config_path, edition) + [CRYPTO_SCRIPTS[database]]
     if version == '5.0.7':
         return release_script_names('5.0.5', database, config_path, edition) + list(v507_release_tail(database))
     if version == '5.0.6':
@@ -3557,8 +3640,8 @@ def _connect_for_preflight(database: str, config: dict[str, Any]) -> Any:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", choices=("all", "oracle", "pg", "yashandb"), default="all")
-    parser.add_argument("--version", choices=("4.0.1", "4.1.0", "4.2.0", "4.2.1", "4.3.0", "4.3.1", "4.3.2", "4.3.3", "4.3.4", "4.3.5", "4.3.6", "4.3.7", "4.4.0", "4.4.1", "4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.4.6", "4.4.8", "4.4.9", "4.4.10", "4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8", "5.1.0", "5.1.1"), default="4.1.0")
-    parser.add_argument("--from-version", choices=("5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8", "5.1.0"),
+    parser.add_argument("--version", choices=("4.0.1", "4.1.0", "4.2.0", "4.2.1", "4.3.0", "4.3.1", "4.3.2", "4.3.3", "4.3.4", "4.3.5", "4.3.6", "4.3.7", "4.4.0", "4.4.1", "4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.4.6", "4.4.8", "4.4.9", "4.4.10", "4.4.11", "4.4.12", "4.4.13", "4.4.14", "4.4.15", "4.4.16", "4.5.0", "4.5.1", "4.5.2", "5.0.0", "5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8", "5.1.0", "5.1.1", "5.1.2"), default="4.1.0")
+    parser.add_argument("--from-version", choices=("5.0.1", "5.0.2", "5.0.3", "5.0.4", "5.0.5", "5.0.6", "5.0.7", "5.0.8", "5.1.0", "5.1.1"),
                         help="declare a supported stable transition and require exact applied predecessor evidence")
     parser.add_argument("--edition", choices=("community", "enterprise"), default="community",
                         help="v4.2 scheduler scope; Community excludes Enterprise HA objects")
@@ -3576,7 +3659,7 @@ def main() -> int:
         help="confirm database-side backup/recovery responsibility before applying migrations",
     )
     args = parser.parse_args()
-    if args.from_version and (args.from_version, args.version) not in {('5.0.1','5.0.2'),('5.0.2','5.0.3'),('5.0.3','5.0.4'),('5.0.4','5.0.5'),('5.0.5','5.0.6'),('5.0.6','5.0.6'),('5.0.6','5.0.7'),('5.0.7','5.0.8'),('5.0.8','5.1.0'),('5.1.0','5.1.1')}:
+    if args.from_version and (args.from_version, args.version) not in {('5.0.1','5.0.2'),('5.0.2','5.0.3'),('5.0.3','5.0.4'),('5.0.4','5.0.5'),('5.0.5','5.0.6'),('5.0.6','5.0.6'),('5.0.6','5.0.7'),('5.0.7','5.0.8'),('5.0.8','5.1.0'),('5.1.0','5.1.1'),('5.1.1','5.1.2')}:
         parser.error('--from-version requires a declared supported stable transition')
 
     global MIGRATION_VERSION, MIGRATION_EDITION, MIGRATION_FROM_VERSION

@@ -9,7 +9,7 @@ import os
 import socket
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
 from . import connection, identity_api, native_agent_api, host_provisioning
@@ -526,6 +526,11 @@ def _command_contract(command_type: str) -> Dict[str, Any]:
     ))
     if not row or str(row.get("status")) != "PUBLISHED":
         raise AgentPoolError("UNKNOWN_PLATFORM_COMMAND")
+    # YashanDB returns integral NUMBER columns as Decimal. Canonicalize both
+    # contract reads before computing and checking the approval digest.
+    for field in ("version", "expiry_seconds"):
+        if row.get(field) is not None:
+            row[field] = int(row[field])
     return row
 
 
@@ -712,11 +717,18 @@ def create_command(actor: str, command_type: str, target: Dict[str, Any], parame
     state = "COMPLETED" if mode == "DIRECT_READ" else "PENDING_APPROVAL"
     command_id = _id("CMD")
     configured_expiry = int(contract.get("expiry_seconds") or 900)
-    expires = datetime.now(timezone.utc) + timedelta(seconds=max(60, min(int(expires_seconds), configured_expiry)))
-    connection.execute_transaction_callback(lambda tx: (
-        tx.execute("INSERT INTO CX_PLATFORM_ADMIN_COMMANDS(COMMAND_ID,COMMAND_TYPE,TARGET_JSON,PARAMETERS_JSON,SECURITY_DOMAIN_ID,REQUESTED_BY,REASON,STATUS,EXPIRES_AT) VALUES (:id,:type,:target,:params,:domain,:actor,:reason,:status,:expires)", {"id": command_id, "type": kind, "target": _json(target), "params": _json(parameters), "domain": security_domain_id or "DEFAULT", "actor": actor, "reason": reason[:2000], "status": state, "expires": expires}),
+    ttl = max(60, min(int(expires_seconds), configured_expiry))
+    def insert(tx):
+        tx.execute("INSERT INTO CX_PLATFORM_ADMIN_COMMANDS(COMMAND_ID,COMMAND_TYPE,TARGET_JSON,PARAMETERS_JSON,"
+                   "SECURITY_DOMAIN_ID,REQUESTED_BY,REASON,STATUS,EXPIRES_AT) "
+                   "VALUES (:id,:type,:target,:params,:domain,:actor,:reason,:status," + _deadline_sql(ttl) + ")",
+                   {"id": command_id, "type": kind, "target": _json(target), "params": _json(parameters),
+                    "domain": security_domain_id or "DEFAULT", "actor": actor, "reason": reason[:2000], "status": state})
         identity_api._audit_tx(tx, actor, "PLATFORM_ADMIN_COMMAND", "ADMIN_COMMAND", command_id, "ALLOW", reason)
-    )[0])
+        return tx.query_one("SELECT " + connection.session_timestamp_utc_expression("EXPIRES_AT") +
+                            " AS DEADLINE FROM CX_PLATFORM_ADMIN_COMMANDS WHERE COMMAND_ID=:id",
+                            {"id": command_id})["deadline"]
+    expires = connection.execute_transaction_callback(insert).replace(tzinfo=timezone.utc)
     result: Dict[str, Any] = {}
     action: Dict[str, Any] = {}
     if state == "COMPLETED":
@@ -788,7 +800,7 @@ def execute_approved_command(actor: str, command_id: str, action_id: str) -> Dic
             raise AgentPoolError("the platform Action Card does not match the requested command")
         claimed = tx.execute(
             "UPDATE CX_PLATFORM_ADMIN_COMMANDS SET STATUS='EXECUTING',UPDATED_AT=CURRENT_TIMESTAMP "
-            "WHERE COMMAND_ID=:id AND STATUS='PENDING_APPROVAL' AND EXPIRES_AT>CURRENT_TIMESTAMP",
+            "WHERE COMMAND_ID=:id AND STATUS='PENDING_APPROVAL' AND EXPIRES_AT>" + _onboarding_now(),
             {"id": command_id},
         )
         if claimed != 1:
@@ -814,18 +826,29 @@ def execute_approved_command(actor: str, command_id: str, action_id: str) -> Dic
         destination = str(params.get("target_node_id") or "").strip()
         if not source or not destination or source == destination:
             raise AgentPoolError("a different source and destination node are required")
-        source_row = _row(tx.query_one("SELECT NODE_ID,STATUS FROM CX_MANAGED_NODES WHERE NODE_ID=:id FOR UPDATE", {"id": source}))
-        destination_row = _row(tx.query_one("SELECT NODE_ID,STATUS,ROLE_JSON FROM CX_MANAGED_NODES WHERE NODE_ID=:id FOR UPDATE", {"id": destination}))
-        if not source_row or str(source_row.get("status") or "").upper() == "RETIRED":
+        nodes = {key: _row(tx.query_one("SELECT NODE_ID,NODE_KEY,STATUS,ROLE_JSON,AGENT_INFO_PATH "
+                                        "FROM CX_MANAGED_NODES WHERE NODE_ID=:id FOR UPDATE", {"id": key}))
+                 for key in sorted((source, destination))}
+        source_row, destination_row = nodes[source], nodes[destination]
+        if (not source_row or source_row["status"] in {"RETIRED","DRAINING"}
+                or "AGENT_POOL" not in _roles(source_row.get("role_json"))):
             raise AgentPoolError("source node is unavailable")
-        if not destination_row or str(destination_row.get("status") or "").upper() not in {"ACTIVE", "VALIDATED"} or "AGENT_POOL" not in _roles(destination_row.get("role_json")):
-            raise AgentPoolError("destination must be an active Agent Pool node")
-        tx.execute("UPDATE CX_RUNTIME_WORKERS SET STATUS='DRAINING',UPDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:id AND STATUS IN ('ONLINE','STARTING')", {"id": source})
-        retried = tx.execute("UPDATE CX_RUNTIME_EXECUTIONS SET STATUS='PENDING',WORKER_ID=NULL,NODE_ID=:destination,LEASE_EXPIRES_AT=NULL,UPDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:source AND STATUS='CLAIMED' AND LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP", {"source": source, "destination": destination})
-        active = _row(tx.query_one("SELECT COUNT(*) AS CNT FROM CX_RUNTIME_EXECUTIONS WHERE NODE_ID=:id AND STATUS IN ('CLAIMED','RUNNING','STREAMING','WAITING')", {"id": source})) or {}
+        require_live_pool(tx, destination_row)
+        ids = {"source": source, "source_key": source_row["node_key"]}
+        tx.execute("UPDATE CX_MANAGED_NODES SET STATUS='DRAINING' WHERE NODE_ID=:id", {"id": source})
+        tx.execute("UPDATE CX_RUNTIME_WORKERS SET STATUS='DRAINING',UPDATED_AT=CURRENT_TIMESTAMP "
+                   "WHERE NODE_ID IN (:source,:source_key) AND STATUS IN ('ONLINE','STARTING')", ids)
+        # CLAIMED may already have sent a request. Only the normal expiry reconciler
+        # can fence it and transition the matching continuity attempt to UNOBSERVED.
+        moved = tx.execute("UPDATE CX_RUNTIME_EXECUTIONS SET NODE_ID=:destination,UPDATED_AT=CURRENT_TIMESTAMP "
+                           "WHERE NODE_ID IN (:source,:source_key) AND STATUS='PENDING' AND STARTED_AT IS NULL "
+                           "AND WORKER_ID IS NULL AND LEASE_EXPIRES_AT IS NULL", dict(ids, destination=destination))
+        active = _row(tx.query_one("SELECT COUNT(*) AS CNT FROM CX_RUNTIME_EXECUTIONS WHERE NODE_ID IN (:source,:source_key) AND STATUS IN ('CLAIMED','RUNNING','STREAMING','WAITING')", ids)) or {}
         tx.execute("UPDATE CX_PLATFORM_ADMIN_COMMANDS SET STATUS='COMPLETED',UPDATED_AT=CURRENT_TIMESTAMP WHERE COMMAND_ID=:id AND STATUS='EXECUTING'", {"id": command_id})
         identity_api._audit_tx(tx, actor, "AGENT_POOL_NODE_DRAIN", "MANAGED_NODE", source, "ALLOW", "confirmed Action Card " + action_id)
-        return {"command_id": command_id, "source_node_id": source, "destination_node_id": destination, "status": "DRAINING", "requeued_expired_tasks": int(retried or 0), "running_tasks_remaining": int(active.get("cnt") or 0)}
+        return {"command_id": command_id, "source_node_id": source, "destination_node_id": destination,
+                "status": "DRAINING", "requeued_expired_tasks": 0, "transferred_pending_tasks": int(moved or 0),
+                "running_tasks_remaining": int(active.get("cnt") or 0)}
     return connection.execute_transaction_callback(work)
 
 
@@ -969,7 +992,7 @@ def retire_node(actor: str, node_id: str, reason: str) -> Dict[str, Any]:
         blockers: list[str] = []
         checks = (
             ("active runtime workers", "SELECT COUNT(*) AS CNT FROM CX_RUNTIME_WORKERS WHERE NODE_ID=:id AND STATUS IN ('ONLINE','STARTING','DRAINING')"),
-            ("active Agent Pool onboarding", "SELECT COUNT(*) AS CNT FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE NODE_ID=:id AND STATUS IN ('PENDING','CHECKED_IN','ACTIVE') AND EXPIRES_AT>CURRENT_TIMESTAMP"),
+            ("active Agent Pool onboarding", "SELECT COUNT(*) AS CNT FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE NODE_ID=:id AND STATUS IN ('PENDING_CHECKIN','CHECKED_IN','ACTIVE') AND EXPIRES_AT>" + _onboarding_now()),
             ("active storage bindings", "SELECT COUNT(*) AS CNT FROM CX_MANAGED_NODE_STORAGE_BINDINGS WHERE NODE_ID=:id AND STATUS IN ('BOUND','ACTIVE')"),
             ("active Admin Agent membership", "SELECT COUNT(*) AS CNT FROM CX_ADMIN_AGENT_MEMBERS WHERE NODE_ID=:id AND STATUS IN ('CANDIDATE','APPROVED','ACTIVE')"),
             ("active executions", "SELECT COUNT(*) AS CNT FROM CX_RUNTIME_EXECUTIONS WHERE NODE_ID=:id AND STATUS IN ('PENDING','CLAIMED','RUNNING','STREAMING','WAITING')"),
@@ -1081,7 +1104,7 @@ def validate_node(actor: str, node_id: str) -> Dict[str, Any]:
     node = _row(connection.execute_query_one(
         "SELECT NODE_ID,HOST_REFERENCE,SSH_PORT,STATUS FROM CX_MANAGED_NODES WHERE NODE_ID=:id",
         {"id": node_id}))
-    if not node:
+    if not node or node["status"] == "RETIRED":
         raise AgentPoolError("managed node is unavailable")
     state, detail = "FAILED", "host could not be reached"
     try:
@@ -1094,10 +1117,15 @@ def validate_node(actor: str, node_id: str) -> Dict[str, Any]:
             state, detail = "REACHABLE", "TCP endpoint reachable; SSH authentication not attempted"
     except (OSError, ValueError):
         pass
-    connection.execute_transaction_callback(lambda tx: (
-        tx.execute("UPDATE CX_MANAGED_NODES SET VALIDATION_STATE=:state,LAST_VALIDATED_AT=CURRENT_TIMESTAMP,STATUS=:status WHERE NODE_ID=:id", {"state": state, "status": "VALIDATED" if state == "REACHABLE" else "REGISTERED", "id": node_id}),
+    def record(tx):
+        current = tx.query_one("SELECT STATUS FROM CX_MANAGED_NODES WHERE NODE_ID=:id FOR UPDATE", {"id": node_id})
+        if not current or current["status"] == "RETIRED":
+            raise AgentPoolError("managed node is unavailable")
+        # A TCP probe cannot replace the authenticated heartbeat of an active host.
+        if current["status"] in {"REGISTERED", "VALIDATED"}:
+            tx.execute("UPDATE CX_MANAGED_NODES SET VALIDATION_STATE=:state,LAST_VALIDATED_AT=CURRENT_TIMESTAMP,STATUS=:status WHERE NODE_ID=:id", {"state": state, "status": "VALIDATED" if state == "REACHABLE" else "REGISTERED", "id": node_id})
         identity_api._audit_tx(tx, actor, "MANAGED_NODE_VALIDATE", "MANAGED_NODE", node_id, "ALLOW" if state == "REACHABLE" else "ERROR", detail)
-    )[0])
+    connection.execute_transaction_callback(record)
     return {"node_id": node_id, "validation_state": state, "detail": detail}
 
 
@@ -1134,8 +1162,12 @@ def create_node_onboarding(actor: str, node_id: str, reason: str, expires_second
         raise AgentPoolError("validate the host reachability before issuing a bootstrap token")
     onboarding_id = _id("POOLONBOARD")
     token = "POOLNODE_" + secrets.token_urlsafe(32)
-    expires = datetime.now(timezone.utc) + timedelta(seconds=max(300, min(int(expires_seconds), 86400)))
-    def work(tx: Any) -> None:
+    ttl = max(300, min(int(expires_seconds), 86400))
+    def work(tx: Any):
+        current = tx.query_one("SELECT STATUS,VALIDATION_STATE FROM CX_MANAGED_NODES "
+                               "WHERE NODE_ID=:node FOR UPDATE", {"node": node["node_id"]})
+        if not current or current["status"] == "RETIRED" or current["validation_state"] not in {"REACHABLE", "ONLINE"}:
+            raise AgentPoolError("Agent Pool node is no longer eligible")
         tx.execute(
             "UPDATE CX_AGENT_POOL_NODE_ONBOARDINGS SET STATUS='SUPERSEDED',UPDATED_AT=CURRENT_TIMESTAMP "
             "WHERE NODE_ID=:node AND STATUS IN ('PENDING_CHECKIN','CHECKED_IN')",
@@ -1143,36 +1175,51 @@ def create_node_onboarding(actor: str, node_id: str, reason: str, expires_second
         )
         tx.execute(
             "INSERT INTO CX_AGENT_POOL_NODE_ONBOARDINGS(ONBOARDING_ID,NODE_ID,INTEGRATION_KIND,TOKEN_DIGEST,STATUS,EXPIRES_AT,RESULT_JSON,CREATED_BY,REASON) "
-            "VALUES (:id,:node,'HOST_BOOTSTRAP',:digest,'PENDING_CHECKIN',:expires,:result,:actor,:reason)",
+            "VALUES (:id,:node,'HOST_BOOTSTRAP',:digest,'PENDING_CHECKIN'," + _deadline_sql(ttl) + ",:result,:actor,:reason)",
             {"id": onboarding_id, "node": node["node_id"], "digest": _digest(token),
-             "expires": expires, "result": _json({"issued": True}), "actor": actor,
+             "result": _json({"issued": True}), "actor": actor,
              "reason": str(reason)[:2000]},
         )
         identity_api._audit_tx(tx, actor, "AGENT_POOL_NODE_BOOTSTRAP_ISSUE", "AGENT_POOL_NODE_ONBOARDING", onboarding_id, "ALLOW", str(reason)[:2000])
-    connection.execute_transaction_callback(work)
+        return tx.query_one("SELECT " + connection.session_timestamp_utc_expression("EXPIRES_AT") +
+                            " AS DEADLINE FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE ONBOARDING_ID=:id",
+                            {"id": onboarding_id})["deadline"]
+    expires = connection.execute_transaction_callback(work).replace(tzinfo=timezone.utc)
     return {"onboarding_id": onboarding_id, "node_id": node["node_id"], "node_key": node["node_key"],
             "bootstrap_token": token, "expires_at": expires.isoformat(), "status": "PENDING_CHECKIN"}
 
 
-def _verify_onboarding_token(onboarding_id: str, token: str, *, allow_active: bool) -> Dict[str, Any]:
-    record = _row(connection.execute_query_one(
-        "SELECT ONBOARDING_ID,NODE_ID,TOKEN_DIGEST,STATUS,EXPIRES_AT FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE ONBOARDING_ID=:id",
-        {"id": str(onboarding_id or "")},
-    ))
-    allowed = {"PENDING_CHECKIN", "CHECKED_IN"}
-    if allow_active:
-        allowed.add("ACTIVE")
-    if not record or str(record.get("status") or "").upper() not in allowed:
+def _deadline_sql(ttl: int) -> str:
+    interval = (f"INTERVAL '{int(ttl)} seconds'" if connection.DATABASE_DIALECT in ("pg", "postgresql")
+                else f"INTERVAL '{int(ttl)}' SECOND")
+    return _onboarding_now() + " + " + interval
+
+
+def _onboarding_now() -> str:
+    # Compare the native session-local TIMESTAMP with a fresh database clock.
+    return "clock_timestamp()" if connection.DATABASE_DIALECT in ("pg", "postgresql") else "CURRENT_TIMESTAMP"
+
+
+def _locked_onboarding(tx, onboarding_id, expected, token=None):
+    params = {"id": str(onboarding_id or "")}
+    ref = tx.query_one("SELECT NODE_ID FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE ONBOARDING_ID=:id", params)
+    if not ref:
         raise PermissionError("Agent Pool node onboarding is unavailable")
-    if not secrets.compare_digest(str(record.get("token_digest") or ""), _digest(token)):
+    node = tx.query_one("SELECT NODE_ID,STATUS,AGENT_INFO_PATH FROM CX_MANAGED_NODES WHERE NODE_ID=:node FOR UPDATE",
+                        {"node": ref["node_id"]})
+    if not node or node["status"] == "RETIRED":
+        raise PermissionError("Agent Pool node is unavailable")
+    record = tx.query_one("SELECT NODE_ID,TOKEN_DIGEST,STATUS,RESULT_JSON FROM CX_AGENT_POOL_NODE_ONBOARDINGS "
+                          "WHERE ONBOARDING_ID=:id FOR UPDATE", params)
+    accepted = (expected,) if isinstance(expected, str) else expected
+    if not record or record["node_id"] != node["node_id"] or record["status"] not in accepted:
+        raise PermissionError("Agent Pool node onboarding is unavailable")
+    if token is not None and not secrets.compare_digest(str(record["token_digest"]), _digest(token)):
         raise PermissionError("Agent Pool node bootstrap token is invalid")
-    valid = _row(connection.execute_query_one(
-        "SELECT ONBOARDING_ID FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE ONBOARDING_ID=:id AND EXPIRES_AT>CURRENT_TIMESTAMP",
-        {"id": str(onboarding_id)},
-    ))
-    if not valid:
+    if not tx.query_one("SELECT NODE_ID FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE ONBOARDING_ID=:id "
+                        "AND EXPIRES_AT>" + _onboarding_now(), params):
         raise PermissionError("Agent Pool node bootstrap token has expired")
-    return record
+    return node, record
 
 
 def node_onboarding_checkin(onboarding_id: str, token: str, runtime_version: str, hostname: str,
@@ -1181,83 +1228,113 @@ def node_onboarding_checkin(onboarding_id: str, token: str, runtime_version: str
                             lifecycle_passed: bool = False,
                             root_remote_login: str = "",
                             recovery_channel: str = "") -> Dict[str, Any]:
-    """Accept a bounded, token-authenticated receipt from the target host."""
-    record = _verify_onboarding_token(onboarding_id, token, allow_active=False)
+    """Consume the first receipt and record the host profile in one transaction."""
     if not str(runtime_version or "").strip() or not str(hostname or "").strip():
         raise AgentPoolError("runtime version and hostname are required for node check-in")
-    try:
-        host_receipt = host_provisioning.record_authenticated_host_receipt(
-            str(record["node_id"]), runtime_preflight or {},
-            lifecycle_passed=lifecycle_passed,
-            root_remote_login=root_remote_login,
-            recovery_channel=recovery_channel,
-            host_manager_version=runtime_version,
-        )
-    except host_provisioning.HostProvisioningError as exc:
-        raise AgentPoolError(str(exc)) from exc
-    evidence = {"hostname": str(hostname)[:128], "shared_path": str(shared_path or "")[:512], "agent_info_path": str(agent_info_path or "")[:512], "receipt": "host_bootstrap"}
-    connection.execute_transaction_callback(lambda tx: (
-        tx.execute(
+    evidence = {"hostname": str(hostname)[:128], "shared_path": str(shared_path or "")[:512],
+                "agent_info_path": str(agent_info_path or "")[:512], "receipt": "host_bootstrap"}
+
+    def work(tx):
+        node, _ = _locked_onboarding(tx, onboarding_id, "PENDING_CHECKIN", token or "")
+        if not shared_path or not agent_info_path or agent_info_path != node["agent_info_path"]:
+            raise AgentPoolError("Check the shared path and registered Agent information directory")
+        try:
+            receipt = host_provisioning.record_authenticated_host_receipt(
+                node["node_id"], runtime_preflight or {}, lifecycle_passed=lifecycle_passed,
+                root_remote_login=root_remote_login, recovery_channel=recovery_channel,
+                host_manager_version=runtime_version, transaction=tx)
+        except host_provisioning.HostProvisioningError as exc:
+            raise AgentPoolError(str(exc)) from exc
+        changed = tx.execute(
             "UPDATE CX_AGENT_POOL_NODE_ONBOARDINGS SET STATUS='CHECKED_IN',CHECKED_IN_AT=CURRENT_TIMESTAMP,"
             "LAST_HEARTBEAT_AT=CURRENT_TIMESTAMP,RUNTIME_VERSION=:version,RESULT_JSON=:result,UPDATED_AT=CURRENT_TIMESTAMP "
-            "WHERE ONBOARDING_ID=:id",
-            {"id": record["onboarding_id"], "version": str(runtime_version)[:128], "result": _json(evidence)},
-        ),
-        identity_api._audit_tx(tx, "POOL_NODE:" + str(record["node_id"]), "AGENT_POOL_NODE_CHECKIN", "AGENT_POOL_NODE_ONBOARDING", str(record["onboarding_id"]), "ALLOW", "host bootstrap receipt"),
-    )[0])
-    return {"onboarding_id": record["onboarding_id"], "status": "CHECKED_IN",
-            "runtime_host": host_receipt, "next_step": "administrator_activation"}
+            "WHERE ONBOARDING_ID=:id AND STATUS='PENDING_CHECKIN' AND EXPIRES_AT>" + _onboarding_now(),
+            {"id": onboarding_id, "version": str(runtime_version)[:128], "result": _json(evidence)})
+        if changed != 1:
+            raise PermissionError("Agent Pool node check-in expired")
+        identity_api._audit_tx(tx, "POOL_NODE:" + node["node_id"], "AGENT_POOL_NODE_CHECKIN",
+                               "AGENT_POOL_NODE_ONBOARDING", onboarding_id, "ALLOW", "host bootstrap receipt")
+        return {"onboarding_id": onboarding_id, "status": "CHECKED_IN",
+                "runtime_host": receipt, "next_step": "administrator_activation"}
+    return connection.execute_transaction_callback(work)
+
+
+def require_live_pool(tx, node):
+    """Caller holds the managed node lock through dispatch or drain."""
+    if not node or node["status"] != "ACTIVE" or "AGENT_POOL" not in _roles(node.get("role_json")):
+        raise AgentPoolError("An active Agent Pool node is required")
+    records = tx.query("SELECT RESULT_JSON FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE NODE_ID=:node "
+                       "AND STATUS='ACTIVE' AND EXPIRES_AT>" + _onboarding_now() + " FOR UPDATE",
+                       {"node": node["node_id"]})
+    if len(records) != 1:
+        raise AgentPoolError("Renew the Agent Pool node receipt")
+    _require_pool_bindings(tx, node, records[0])
+
+
+def _require_pool_bindings(tx, node, record):
+    params = {"node": node["node_id"]}
+    profile = tx.query_one("SELECT BOOTSTRAP_STATE,ROOT_REMOTE_LOGIN FROM CX_RUNTIME_HOST_PROFILES "
+                           "WHERE NODE_ID=:node FOR UPDATE", params)
+    if not profile or profile["bootstrap_state"] != "VERIFIED" or profile["root_remote_login"] != "DISABLED":
+        raise AgentPoolError("Verify the Host Manager and disable remote root login before activation")
+    raw = record["result_json"]
+    receipt = _parse(raw.read() if hasattr(raw, "read") else raw, {})
+    if not node["agent_info_path"] or node["agent_info_path"] != receipt.get("agent_info_path"):
+        raise AgentPoolError("A matching local Agent information directory is required")
+    bindings = tx.query("SELECT STORAGE_ID,MOUNT_REFERENCE FROM CX_MANAGED_NODE_STORAGE_BINDINGS "
+                        "WHERE NODE_ID=:node AND STATUS='BOUND' AND ROLE_SCOPE IN ('AGENT_POOL','ALL_PLATFORM_AGENTS') "
+                        "FOR UPDATE", params)
+    for binding in bindings:
+        if not binding["mount_reference"] or binding["mount_reference"] != receipt.get("shared_path"):
+            continue
+        storage = tx.query_one("SELECT STORAGE_PURPOSE,VALIDATION_STATE FROM CX_SHARED_STORAGE_PROFILES "
+                               "WHERE STORAGE_ID=:sid FOR UPDATE", {"sid": binding["storage_id"]})
+        if storage and storage["storage_purpose"] == "AGENT_POOL_RUNTIME" and storage["validation_state"] == "READY":
+            break
+    else:
+        raise AgentPoolError("Bind validated Agent Pool storage matching the checked-in shared path")
 
 
 def activate_node_onboarding(actor: str, onboarding_id: str, reason: str) -> Dict[str, Any]:
-    """Activate only a checked-in, runtime-verified Pool node."""
     _require_admin(actor)
     if len(str(reason or "").strip()) < 3:
         raise AgentPoolError("an activation reason is required")
-    record = _row(connection.execute_query_one(
-        "SELECT ONBOARDING_ID,NODE_ID,STATUS FROM CX_AGENT_POOL_NODE_ONBOARDINGS WHERE ONBOARDING_ID=:id",
-        {"id": str(onboarding_id or "")},
-    ))
-    if not record or str(record.get("status") or "").upper() != "CHECKED_IN":
-        raise AgentPoolError("a checked-in Agent Pool node onboarding is required")
-    runtime_host = _row(connection.execute_query_one(
-        "SELECT BOOTSTRAP_STATE,ROOT_REMOTE_LOGIN FROM CX_RUNTIME_HOST_PROFILES WHERE NODE_ID=:node",
-        {"node": record["node_id"]},
-    ))
-    if (not runtime_host or str(runtime_host.get("bootstrap_state") or "").upper() != "VERIFIED"
-            or str(runtime_host.get("root_remote_login") or "").upper() != "DISABLED"):
-        raise AgentPoolError("complete verified Host Manager bootstrap and disable remote root login before activation")
-    bindings = _rows(connection.execute_query(
-        "SELECT s.STORAGE_PURPOSE FROM CX_MANAGED_NODE_STORAGE_BINDINGS b "
-        "JOIN CX_SHARED_STORAGE_PROFILES s ON s.STORAGE_ID=b.STORAGE_ID "
-        "WHERE b.NODE_ID=:node AND b.STATUS='BOUND' AND b.ROLE_SCOPE IN ('AGENT_POOL','ALL_PLATFORM_AGENTS') "
-        "AND s.STORAGE_PURPOSE='AGENT_POOL_RUNTIME'",
-        {"node": record["node_id"]},
-    ))
-    purposes = {str(item.get("storage_purpose") or "").upper() for item in bindings}
-    node = _row(connection.execute_query_one("SELECT AGENT_INFO_PATH FROM CX_MANAGED_NODES WHERE NODE_ID=:node", {"node": record["node_id"]}))
-    required = {"AGENT_POOL_RUNTIME"}
-    if not str(node.get("agent_info_path") or "").strip():
-        raise AgentPoolError("the Agent Pool node must have a local Agent information directory")
-    if not required.issubset(purposes):
-        raise AgentPoolError("bind both Agent Pool shared and Agent information directories before activation")
-    def work(tx: Any) -> None:
-        tx.execute("UPDATE CX_AGENT_POOL_NODE_ONBOARDINGS SET STATUS='ACTIVE',LAST_HEARTBEAT_AT=CURRENT_TIMESTAMP,UPDATED_AT=CURRENT_TIMESTAMP WHERE ONBOARDING_ID=:id", {"id": record["onboarding_id"]})
-        tx.execute("UPDATE CX_MANAGED_NODES SET STATUS='ACTIVE',VALIDATION_STATE='ONLINE',LAST_VALIDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:node", {"node": record["node_id"]})
-        identity_api._audit_tx(tx, actor, "AGENT_POOL_NODE_ACTIVATE", "AGENT_POOL_NODE_ONBOARDING", str(record["onboarding_id"]), "ALLOW", str(reason)[:2000])
-    connection.execute_transaction_callback(work)
-    return {"onboarding_id": record["onboarding_id"], "status": "ACTIVE"}
+
+    def work(tx):
+        node, record = _locked_onboarding(tx, onboarding_id, "CHECKED_IN")
+        params = {"node": node["node_id"]}
+        _require_pool_bindings(tx, node, record)
+        if tx.execute("UPDATE CX_AGENT_POOL_NODE_ONBOARDINGS SET STATUS='ACTIVE',LAST_HEARTBEAT_AT=CURRENT_TIMESTAMP,"
+                      "UPDATED_AT=CURRENT_TIMESTAMP WHERE ONBOARDING_ID=:id AND STATUS='CHECKED_IN' AND EXPIRES_AT>"
+                      + _onboarding_now(), {"id": onboarding_id}) != 1:
+            raise AgentPoolError("Agent Pool node onboarding expired")
+        tx.execute("UPDATE CX_AGENT_POOL_NODE_ONBOARDINGS SET STATUS='SUPERSEDED',UPDATED_AT=CURRENT_TIMESTAMP "
+                   "WHERE NODE_ID=:node AND STATUS='ACTIVE' AND ONBOARDING_ID<>:id",
+                   {"node": node["node_id"], "id": onboarding_id})
+        tx.execute("UPDATE CX_MANAGED_NODES SET STATUS='ACTIVE',VALIDATION_STATE='ONLINE',"
+                   "LAST_VALIDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:node", params)
+        identity_api._audit_tx(tx, actor, "AGENT_POOL_NODE_ACTIVATE", "AGENT_POOL_NODE_ONBOARDING",
+                               onboarding_id, "ALLOW", str(reason)[:2000])
+        return {"onboarding_id": onboarding_id, "status": "ACTIVE"}
+    return connection.execute_transaction_callback(work)
 
 
 def node_onboarding_heartbeat(onboarding_id: str, token: str, runtime_version: str) -> Dict[str, Any]:
-    record = _verify_onboarding_token(onboarding_id, token, allow_active=True)
-    if str(record.get("status") or "").upper() != "ACTIVE":
-        raise PermissionError("Agent Pool node is not active")
-    connection.execute_transaction_callback(lambda tx: (
-        tx.execute("UPDATE CX_AGENT_POOL_NODE_ONBOARDINGS SET LAST_HEARTBEAT_AT=CURRENT_TIMESTAMP,RUNTIME_VERSION=:version,UPDATED_AT=CURRENT_TIMESTAMP WHERE ONBOARDING_ID=:id", {"id": record["onboarding_id"], "version": str(runtime_version or "unknown")[:128]}),
-        tx.execute("UPDATE CX_MANAGED_NODES SET STATUS='ACTIVE',VALIDATION_STATE='ONLINE',LAST_VALIDATED_AT=CURRENT_TIMESTAMP WHERE NODE_ID=:node", {"node": record["node_id"]}),
-    )[0])
-    return {"onboarding_id": record["onboarding_id"], "status": "ACTIVE"}
+    def work(tx):
+        node, receipt = _locked_onboarding(tx, onboarding_id, ("CHECKED_IN", "ACTIVE"), token or "")
+        if receipt["status"] == "CHECKED_IN":
+            return {"onboarding_id": onboarding_id, "status": "CHECKED_IN"}
+        if node["status"] != "ACTIVE":
+            raise PermissionError("Agent Pool node is not active")
+        if tx.execute("UPDATE CX_AGENT_POOL_NODE_ONBOARDINGS SET LAST_HEARTBEAT_AT=CURRENT_TIMESTAMP,"
+                      "RUNTIME_VERSION=:version,UPDATED_AT=CURRENT_TIMESTAMP WHERE ONBOARDING_ID=:id "
+                      "AND STATUS='ACTIVE' AND EXPIRES_AT>" + _onboarding_now(),
+                      {"id": onboarding_id, "version": str(runtime_version or "unknown")[:128]}) != 1:
+            raise PermissionError("Agent Pool heartbeat expired")
+        tx.execute("UPDATE CX_MANAGED_NODES SET VALIDATION_STATE='ONLINE',LAST_VALIDATED_AT=CURRENT_TIMESTAMP "
+                   "WHERE NODE_ID=:node", {"node": node["node_id"]})
+        return {"onboarding_id": onboarding_id, "status": "ACTIVE"}
+    return connection.execute_transaction_callback(work)
 
 
 def list_storage(actor: str) -> list[Dict[str, Any]]:
@@ -1327,7 +1404,7 @@ def bind_node_storage(actor: str, body: Dict[str, Any]) -> Dict[str, Any]:
         raise AgentPoolError("unsupported storage role scope")
     binding_id = _id("BIND")
     def work(tx: Any) -> None:
-        if not _row(tx.query_one("SELECT NODE_ID FROM CX_MANAGED_NODES WHERE NODE_ID=:id", {"id": node_id})):
+        if not _row(tx.query_one("SELECT NODE_ID FROM CX_MANAGED_NODES WHERE NODE_ID=:id AND STATUS<>'RETIRED' FOR UPDATE", {"id": node_id})):
             raise AgentPoolError("managed node is unavailable")
         if not _row(tx.query_one("SELECT STORAGE_ID FROM CX_SHARED_STORAGE_PROFILES WHERE STORAGE_ID=:id", {"id": storage_id})):
             raise AgentPoolError("shared storage profile is unavailable")

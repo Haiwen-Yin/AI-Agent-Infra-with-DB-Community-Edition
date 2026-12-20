@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.1 - Community Edition - Database Connection Pool Manager
+"""AI Agent Infra v5.1.2 - Community Edition - Database Connection Pool Manager
 
 Unified oracledb connection pool with bind-variable support.
 Replaces all SQLcl subprocess calls with direct oracledb access.
@@ -9,6 +9,8 @@ Supports Admin/Agent separation modes (standalone, admin, agent).
 import json
 import oracledb
 DATABASE_DIALECT = "oracle"
+# Migration 101 preserves the initial attempt deadline. Renew only the live lease.
+TASK_ATTEMPT_LEASE_IMMUTABLE = True
 
 
 def utc_wall_clock_expression() -> str:

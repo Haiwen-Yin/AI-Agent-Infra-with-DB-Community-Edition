@@ -3602,6 +3602,23 @@ form:has(input[name="roles"][value="ADMIN_AGENT"]) {
 }
 /* Source policy forms keep long IPv6 rules and history inside their panel. */
 .ip-access-panel { min-width: 0; }
+.crypto-readiness, .crypto-readiness > .panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
+.crypto-readiness > .panel { border-radius: 12px; }
+html[data-theme="dark"] .crypto-readiness .small-button { color: var(--page); }
+.crypto-readiness > .panel { background: var(--surface); border: 1px solid var(--line); padding: clamp(12px, 2vw, 22px); }
+.crypto-readiness h3 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.crypto-readiness p { overflow-wrap: anywhere; margin: 0; }
+.crypto-readiness .metric-grid { margin: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); }
+.crypto-readiness .configuration-form { grid-template-columns: minmax(0, 1fr); }
+.crypto-readiness .ip-access-fields { margin: 0; padding: 16px; border: 1px solid var(--line); align-items: end; }
+.crypto-readiness .ip-access-fields button { min-height: 40px; }
+.crypto-readiness .ip-access-fields legend { color: var(--muted); padding: 0 6px; }
+.crypto-readiness .table-scroll { overflow-x: auto; }
+.crypto-readiness td, .crypto-readiness th { white-space: nowrap; }
+@media (min-width: 1050px) {
+  .crypto-readiness .ip-access-fields { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .crypto-readiness .ip-access-fields label:first-of-type:has(+ label input[maxlength="500"]) { grid-column: 1 / -1; }
+}
 .ip-access-panel .configuration-form { grid-template-columns: minmax(0, 1fr); }
 .ip-access-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .ip-access-heading h3 { margin-top: 0; }
