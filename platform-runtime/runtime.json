@@ -1,9 +1,9 @@
 {
   "schema": "chuanxu-platform-python-runtime/v1",
   "product": "unified-community",
-  "product_version": "5.1.2",
-  "source_revision": "f11dc1abb14118a7acde5b2ff114eee06ca6bca3",
-  "build_manifest_sha256": "c723db90c8f28d8c598b085ef173b3009d12d3fba887d3f590668bb285e5f229",
+  "product_version": "5.1.3",
+  "source_revision": "d24bc95dcd85df2442cce4d681bdd821cb08d427",
+  "build_manifest_sha256": "998e483dcbfa69bad4068c00263e4d8887de720632f49ca18d3f412a21a15d3e",
   "python": "3.14.7",
   "os": "linux",
   "architecture": "x86_64",

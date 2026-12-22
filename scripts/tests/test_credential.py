@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.2 - Credential & Pool Agent Tests"""
+"""AI Agent Infra v5.1.3 - Credential & Pool Agent Tests"""
 
 import sys
 import os

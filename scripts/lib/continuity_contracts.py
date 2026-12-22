@@ -317,6 +317,27 @@ class SourcePassage(Contract):
         return self
 
 
+class CodeGraphQuery(Contract):
+    security_domain_id: Identifier
+    source_ids: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=4)]
+    previous_source_id: Identifier | None = None
+    include_lineage: StrictBool = False
+    adapter: Literal['pg', 'oracle', 'yashandb'] | None = None
+    symbol: Identifier | None = None
+    depth: Annotated[StrictInt, Field(ge=0, le=4)] = 2
+    limit: Annotated[StrictInt, Field(ge=1, le=80)] = 24
+    byte_budget: Annotated[StrictInt, Field(ge=1, le=65536)] = 8192
+    token_budget: Annotated[StrictInt, Field(ge=1, le=65536)] = 8192
+
+    @model_validator(mode='after')
+    def validate_comparison(self):
+        if len(set(self.source_ids)) != len(self.source_ids) or self.previous_source_id in self.source_ids:
+            raise ValueError('Provide distinct repository snapshots')
+        if not self.symbol and not self.previous_source_id:
+            raise ValueError('Provide a symbol or a comparison snapshot')
+        return self
+
+
 class SourcePassageRead(Contract):
     security_domain_id: Identifier
     passage: SourcePassage

@@ -642,44 +642,79 @@ def wallboard(actor: str, definition_id: str = "") -> Dict[str, Any]:
     access = identity_api.effective_access(actor, "wallboard.read")
     if access.get("decision") != "ALLOW": raise PermissionError("wallboard permission is required")
     definition = model_governance_api.resolve_wallboard_definition(actor, definition_id)
-    usage = usage_summary(actor, 10, definition["scope"])
-    visibility, params = _usage_scope(actor, resource_scope=definition["scope"])
-    from datetime import date, timedelta
-    today = date.today()
-    trend_rows = connection.execute_query(
-        "SELECT CREATED_AT,TOTAL_TOKENS,COST,CURRENCY,USAGE_PROVENANCE FROM CX_MODEL_USAGE "
-        "u WHERE (" + visibility + ") AND u.CREATED_AT >= :trend_since "
-        "ORDER BY CREATED_AT DESC FETCH FIRST 2001 ROWS ONLY",
-        dict(params, trend_since=today - timedelta(days=13)),
-    )
-    trend, trend_source = _bounded_trend(trend_rows, today)
-    from . import monitor_api
-    runtime_error = False
-    try:
-        runtime = monitor_api.get_system_overview(actor, definition["scope"])
-    except Exception:
-        # An unavailable source is not an empty source. Keep the public error
-        # bounded while allowing readers to distinguish degraded data from a
-        # genuine, successfully queried zero.
-        runtime_error = True
-        runtime = {"agents": {"total": None, "online": None, "busy": None, "idle": None, "dormant": None}, "sessions": {"active": None}, "tasks": {"running_plans": None, "running_loops": None}, "stalled_count": None}
-    native_scope, native_params = monitor_api._overview_agent_scope(actor, "n", definition["scope"])
-    native_agents = _row(connection.execute_query_one(
-        "SELECT COUNT(*) AS TOTAL, SUM(CASE WHEN n.STATUS='ACTIVE' THEN 1 ELSE 0 END) AS ACTIVE "
-        "FROM CX_NATIVE_AGENTS n WHERE " + native_scope, native_params,
-    ))
-    runtime_agents = _row(runtime.get("agents") or {})
-    quota_scope, quota_params = _usage_scope(actor, "r", definition["scope"])
-    budget = _row(connection.execute_query_one("SELECT COUNT(*) AS POLICIES,COALESCE(SUM(CASE WHEN q.WARNING IS NOT NULL THEN 1 ELSE 0 END),0) AS WARNINGS,COALESCE(SUM(CASE WHEN r.STATUS='QUOTA_REJECTED' THEN 1 ELSE 0 END),0) AS REJECTIONS FROM CX_MODEL_QUOTA_RESERVATIONS q JOIN CX_MODEL_REQUESTS r ON r.REQUEST_ID=q.REQUEST_ID WHERE " + quota_scope, quota_params))
-    runtime_metric = lambda key: None if runtime_error else int(runtime_agents.get(key) or 0)
-    payload = {"definition_id": definition["definition_id"], "definition_version": definition["version"], "definition_name": definition["display_name"], "widgets": definition["config"]["widgets"], "refresh_seconds": definition["config"]["refresh_seconds"], "generated_at": usage["generated_at"], "freshness": "DEGRADED" if runtime_error else "CURRENT", "scope": "authorized", "partial": runtime_error,
-            "sources": {"runtime": {"status": "UNAVAILABLE" if runtime_error else "CURRENT", "error_code": "RUNTIME_OVERVIEW_UNAVAILABLE" if runtime_error else None}, "model_usage": {"status": "CURRENT", "error_code": None}},
-            "agents": {"total": runtime_metric("total"), "online": runtime_metric("online"), "busy": runtime_metric("busy"), "native_total": int(native_agents.get("total") or 0), "native_active": int(native_agents.get("active") or 0)},
-            "runtime": runtime, "model_usage": usage["items"], "usage_trend": trend, "coverage": usage["coverage"], "budget": {"policies": int(budget.get("policies") or 0), "warnings": int(budget.get("warnings") or 0), "rejections": int(budget.get("rejections") or 0)}}
-    if "usage_trend" in payload["widgets"]:
-        payload["sources"]["usage_trend"] = trend_source
-        if trend_source["status"] == "PARTIAL":
-            payload.update(partial=True, freshness="DEGRADED")
+    widgets = list(definition["config"]["widgets"])
+    scope = definition["scope"]
+    payload = dict(definition_id=definition["definition_id"], definition_version=definition["version"],
+                   definition_name=definition["display_name"], widgets=widgets,
+                   refresh_seconds=definition["config"]["refresh_seconds"],
+                   generated_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   freshness="CURRENT", scope="authorized", partial=False, sources={})
+
+    def unavailable(source, code):
+        payload.update(partial=True, freshness="DEGRADED")
+        payload["sources"][source] = dict(status="UNAVAILABLE", error_code=code)
+
+    metered = {"model_usage", "coverage", "usage_trend", "budget_risk"}
+    if metered.intersection(widgets):
+        if identity_api.effective_access(actor, "model_usage.read").get("decision") != "ALLOW":
+            widgets[:] = [w for w in widgets if w not in metered]
+    if {"model_usage", "coverage"}.intersection(widgets):
+        try:
+            usage = usage_summary(actor, 10, scope)
+            payload.update(model_usage=usage["items"], coverage=usage["coverage"])
+            payload["sources"]["model_usage"] = dict(status="CURRENT", error_code=None)
+        except Exception:
+            unavailable("model_usage", "MODEL_USAGE_UNAVAILABLE")
+    if "usage_trend" in widgets:
+        from datetime import date, timedelta
+        try:
+            visibility, params = _usage_scope(actor, resource_scope=scope)
+            today = date.today()
+            rows = connection.execute_query(
+                "SELECT CREATED_AT,TOTAL_TOKENS,COST,CURRENCY,USAGE_PROVENANCE FROM CX_MODEL_USAGE "
+                "u WHERE (" + visibility + ") AND u.CREATED_AT >= :trend_since "
+                "ORDER BY CREATED_AT DESC FETCH FIRST 2001 ROWS ONLY",
+                dict(params, trend_since=today - timedelta(days=13)))
+            trend, source = _bounded_trend(rows, today)
+            payload["usage_trend"] = trend
+            payload["sources"]["usage_trend"] = source
+            if source["status"] == "PARTIAL":
+                payload.update(partial=True, freshness="DEGRADED")
+        except Exception:
+            unavailable("usage_trend", "TREND_UNAVAILABLE")
+    if "budget_risk" in widgets:
+        try:
+            visibility, params = _usage_scope(actor, "r", scope)
+            budget = _row(connection.execute_query_one(
+                "SELECT COUNT(*) AS POLICIES,COALESCE(SUM(CASE WHEN q.WARNING IS NOT NULL THEN 1 ELSE 0 END),0) AS WARNINGS,"
+                "COALESCE(SUM(CASE WHEN r.STATUS='QUOTA_REJECTED' THEN 1 ELSE 0 END),0) AS REJECTIONS "
+                "FROM CX_MODEL_QUOTA_RESERVATIONS q JOIN CX_MODEL_REQUESTS r ON r.REQUEST_ID=q.REQUEST_ID WHERE "
+                + visibility, params))
+            payload["budget"] = {key: int(budget[key]) if budget.get(key) is not None else None
+                                 for key in ("policies", "warnings", "rejections")}
+        except Exception:
+            unavailable("budget", "BUDGET_UNAVAILABLE")
+    if {"runtime", "agent_overview"}.intersection(widgets):
+        from . import monitor_api
+        try:
+            runtime = monitor_api.get_system_overview(actor, scope)
+            agents = _row(runtime["agents"])
+            if "agent_overview" in widgets:
+                if "platform_total" not in agents:
+                    visibility, params = monitor_api._overview_agent_scope(actor, "n", scope)
+                    native = _row(connection.execute_query_one(
+                        "SELECT COUNT(*) AS TOTAL, SUM(CASE WHEN n.STATUS='ACTIVE' THEN 1 ELSE 0 END) AS ACTIVE "
+                        "FROM CX_NATIVE_AGENTS n WHERE " + visibility, params))
+                    agents.update(platform_total=native["total"], platform_active=native.get("active") or 0)
+                payload["agents"] = {key: agents.get(key) for key in ("total", "online", "busy")}
+                payload["agents"].update(native_total=agents["platform_total"], native_active=agents.get("platform_active"))
+            payload["runtime"] = {k:v for k,v in runtime.items() if k != "agents" or "agent_overview" in widgets}
+            payload["sources"]["runtime"] = dict(status="CURRENT", error_code=None)
+        except Exception:
+            unavailable("runtime", "RUNTIME_OVERVIEW_UNAVAILABLE")
+            payload["agents"] = dict.fromkeys(("total","online","busy","native_total","native_active"))
+            payload["runtime"] = dict(sessions=dict(active=None), tasks=dict(running_plans=None,running_loops=None),
+                                      stalled_count=None)
     payload["population"] = {"backend": getattr(connection, "DATABASE_DIALECT", None),
                              **{k: v for k, v in definition["scope"].items()
                                 if k in ("organization_id", "security_domain_id")}}

@@ -17,6 +17,7 @@ OPERATIONS={
     'knowledge_intake_preview':('POST','/knowledge-intake/preview',dto.NewCandidate,None,False),
     'source_read':('GET','/sources/{source_id}',dto.Contract,'source_id',False),
     'source_passage_read':('POST','/source-passages/read',dto.SourcePassageRead,None,False),
+    'code_graph_query':('POST','/code-graph/query',dto.CodeGraphQuery,None,False),
     'source_curated_import':('POST','/sources/{source_id}/curated-import',CuratedImport,'source_id',False),
     'context_native_capture':('POST','/context/native-sources',CaptureRequest,None,False),
     'context_runtime_enqueue':('POST','/context/runtime-executions',ContextExecutionRequest,None,False),

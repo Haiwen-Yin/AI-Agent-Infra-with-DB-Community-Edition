@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.2 - Property Graph API Tests"""
+"""AI Agent Infra v5.1.3 - Property Graph API Tests"""
 
 import sys
 import os

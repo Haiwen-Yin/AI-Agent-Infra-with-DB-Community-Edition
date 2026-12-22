@@ -23,7 +23,7 @@ def validate_product(root: Path) -> list[str]:
         errors.append("package directory differs from the product name")
     if manifest.get("edition") != product.edition or manifest.get("license") != product.license:
         errors.append("product edition or license differs from its registry entry")
-    if manifest.get("version") == "5.1.2":
+    if manifest.get("version") in {"5.1.2", "5.1.3"}:
         if (root / "vendor-enterprise").exists():
             errors.append("unexpected duplicate Enterprise wheel directory")
         enterprise = product.edition == "Enterprise"

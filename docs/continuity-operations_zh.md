@@ -1,4 +1,4 @@
-# 工作交接与上下文连续性操作 v5.1.2
+# 工作交接与上下文连续性操作 v5.1.3
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -87,6 +87,21 @@ MCP 还需要在 `AI_AGENT_TOKEN`（或 `MCP_AGENT_TOKEN`）中提供现有注�
 `verify-context` 必须提供上下文组装标识或 `--sources-file`，也可以同时提供。来源文件是 JSON 数组，每个引用包含 `family`、`entity_id`、`revision_id`、`content_digest`。服务端按指定用途重新授权每一个精确来源。只有存在内容摘要和条目数一致、已完成的模型输入回执，才确认上下文实际送达；仅完成组装会返回未观测。
 
 诊断命令只有在 PASS（通过）时退出码为 0。FAIL（失败）、UNAVAILABLE（不可用）和 UNOBSERVED（未观测）均以退出码 1 返回，并在 JSON 中保留具体状态。客户端错误只返回经过脱敏的错误码，不输出远端数据库错误明细。客户端不会跟随重定向，也不会在发送结果不确定时自动重试。
+
+## 用代码图谱检查变更
+
+先将 GitHub 来源固定到完整的 40 位提交号，选择需要的目录，等待同步成功。每次同步最多选取 50 个合规文本文件，每个文件最多 4000 个字符。较大的文件需由维护者拆成语义完整的单元。未提交的本地修改不会进入快照。同步失败时请查看最近尝试时间和状态。若检查点与导入记录不一致，请重新同步固定提交。
+
+例如，排查修改订单计价接口的影响时，向 `POST /api/agent-gateway/continuity/code-graph/query` 提交以下请求。请替换示例域和来源编号。客户端操作名为 `code_graph_query`。
+
+```json
+{"security_domain_id":"engineering","source_ids":["SR_MAIN"],"symbol":"price","depth":3,"include_lineage":true}
+```
+
+- 读取需要 `workspaces.read`、`agents.read`、`knowledge.read` 及当前域、Agent 与来源的访问资格。交接时传递来源编号，接收者重新查询。每次交付前复核权限。成功查询记录 `CODE_GRAPH_READ`。
+- 比较提交时，将同仓库、同选择策略的基准来源填入 `previous_source_id`，当前来源放在首位。最多提供四个当前来源。省略符号可以按差异检索。旧定义单列在 `previous_definitions`，不参与现行调用解析。重叠修改只提示潜在冲突。
+- Python 使用语法树。TypeScript、JavaScript 和 SQL 的词法结果无法确认运行时派发。可用 `adapter` 限定适配器目录中的证据，共享路径仍保留。动态 SQL 和不确定调用会标为未解析。先检查 `incomplete` 和 `truncated`，必要时缩小范围。小文件直接阅读可能更省 Token。
+- 任务和规格记录各自复核权限。仅有管理权限且符合范围的人工审阅者能看到关联规格、门禁及执行材料。测试文件只表示建议。要关联执行结果，登记有效的 `TEST_RESULT` 或 `COVERAGE` 证据，其详情需包含 `source_id`、`commit`、`environment`、`run_id`、`artifact_id`、`result`（PASS 或 FAIL），对应已结束运行和相同任务、类型、摘要的有效制品。文件覆盖还需匹配 `path` 和 `content_digest`。系统区分已上报结果与未验证路径，不由任务完成推断全量覆盖。
 
 ## 结构化操作
 

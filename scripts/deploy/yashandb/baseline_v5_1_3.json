@@ -1,6 +1,6 @@
 {
-  "version": "5.1.2",
-  "database": "oracle",
+  "version": "5.1.3",
+  "database": "yashandb",
   "fresh_install": true,
   "deployment": "bootstrap-deployment-agent",
   "required_terminal_migration": "129_v5_1_2_crypto_policy.sql",

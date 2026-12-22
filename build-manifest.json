@@ -11,13 +11,13 @@
     "display": "Oracle / PostgreSQL / YashanDB"
   },
   "edition": "Community",
-  "version": "5.1.2",
+  "version": "5.1.3",
   "python_requirement": ">=3.14",
   "profile": "production",
   "graph_engineering": true,
   "graph_preview": false,
-  "release_date": "2026-12-20",
-  "source_commit": "f11dc1abb14118a7acde5b2ff114eee06ca6bca3",
+  "release_date": "2026-12-22",
+  "source_commit": "d24bc95dcd85df2442cce4d681bdd821cb08d427",
   "license": "Apache-2.0",
   "features": [],
   "session_timeout_seconds": 300,
@@ -33,7 +33,7 @@
     "chuanxu-logo-en-on-dark.svg": "1881844286f7b58622de866e73b5995b6375f5cf89766944982657f36f9dd864",
     "chuanxu-logo-en-on-dark.png": "06e7325b4e483053700ede31be5b1cea6abf9c06146aa6dd565a00aa203a5eb7"
   },
-  "notes": "RELEASE_NOTES_v5.1.2.md",
+  "notes": "RELEASE_NOTES_v5.1.3.md",
   "generated_package_guard": "build.py",
   "graph_migrations": [
     "9_v4_2_0_graph_engineering.sql",
@@ -75,16 +75,16 @@
     "delivery": "separate",
     "snapshots": {
       "oracle": {
-        "revision": "e9e8eb942799081a4f580a3f1605299a6f9d5762b8fd78d7d72c91e593d33429",
-        "sha256": "ece1de2b3b130c177186bd596685b4fb462c0f47c83f4e54fb65c65ed9f9c663"
+        "revision": "a0aa30b96866159474b74a59a112c21df1a69911a0de03bfcc9994d6e12c7ecc",
+        "sha256": "3500e5cdabc546e8e11d7e22fa3ad8d588532f395aefce605edbff7a0d7a68d1"
       },
       "pg": {
-        "revision": "358e0f3c1b2f115b6bfe7ee206db57f85408ee0abe75ed379e3a3ab2c695792d",
-        "sha256": "2bc13b03989c7486718caeeadf4bdf8b1462a43d0c38d7d6421a781cc7c03650"
+        "revision": "30df405eda8a95dc41983124c04564d3143d65c53c080e2a36942e3b3441e6e2",
+        "sha256": "2a6448cbefbb0bf69321686c97a11a28f36c13789155da308209aad6ca8f5754"
       },
       "yashandb": {
-        "revision": "9042c71fa82e7e432c00cb7dd5bd12866420f623105375e2f40844772995495b",
-        "sha256": "49036e9ba892c88c87d55a0018bb70ca3efb7e461878db9c5c0b6b35e1091fef"
+        "revision": "2f8121116797ff41d30fb26b765a39e4bb6bf121f092c2127f2ba9df38948ec4",
+        "sha256": "30f9ca7f3102d8761471870efe4aefe5aadda4a5d18189b11545c0b58803075f"
       }
     }
   }

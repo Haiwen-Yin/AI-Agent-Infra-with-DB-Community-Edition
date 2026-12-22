@@ -59,6 +59,7 @@ import {
   X,
 } from "lucide-react";
 import "./app.css";
+import { FleetOverview, MonitorSummary, Presentation } from "./Operations";
 import ChannelComposer from "./ChannelComposer";
 import type { ChannelComposerHandle } from "./ChannelComposer";
 import { commandDraft } from "./channelCompletion";
@@ -1239,7 +1240,8 @@ function PageView({
       />
     );
   if (page === "wallboard")
-    return <ExecutiveWallboard lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} />;
+    return <ExecutiveWallboard key={new URLSearchParams(window.location.search).get("definition_id") || ""}
+      lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} />;
   if (page === "workspaces")
     return <WorkspacesAndContinuity lang={lang} me={me} capabilities={capabilities} text={text} onNotice={onNotice} />;
   if (page === "memory")
@@ -6196,29 +6198,28 @@ function MonitorPage({
   const [data, setData] = useState<Row>({});
   const [profile, setProfile] = useState<Row>({});
   const [notifications, setNotifications] = useState<Row[]>([]);
+  const [notificationsAvailable, setNotificationsAvailable] = useState(false);
+  const [inventoryFilter, setInventoryFilter] = useState("ALL");
   const [loading, setLoading] = useState(true);
+  const generation = useRef(0);
   const load = async () => {
+    const current = ++generation.current;
     setLoading(true);
-    try {
-      const [overview, runtimeProfile, notificationData] = await Promise.all([
-        api<Row>("/api/monitor/overview"),
-        api<Row>("/api/runtime/profile"),
-        api<Row>("/api/notifications"),
-      ]);
-      setData(overview);
-      setProfile(runtimeProfile);
-      setNotifications(listPayload(notificationData));
-    } catch (error) {
-      onNotice(
-        error instanceof Error
-          ? error.message
-          : text("监控加载失败", "Monitor loading failed"),
-      );
-      setProfile({});
-      setData({});
-      setNotifications([]);
-    } finally {
-      setLoading(false);
+    const results = await Promise.allSettled([
+      api<Row>("/api/monitor/overview"),
+      api<Row>("/api/runtime/profile"),
+      api<Row>("/api/notifications"),
+    ]);
+    if (current !== generation.current) return;
+    const [overview, runtimeProfile, notificationData] = results;
+    const signedOut = results.some(r => r.status === "rejected" && r.reason?.status === 401);
+    setData(!signedOut && overview.status === "fulfilled" ? overview.value : {});
+    setProfile(!signedOut && runtimeProfile.status === "fulfilled" ? runtimeProfile.value : {});
+    setNotificationsAvailable(!signedOut && notificationData.status === "fulfilled");
+    setNotifications(!signedOut && notificationData.status === "fulfilled" ? listPayload(notificationData.value) : []);
+    setLoading(false);
+    if (results.some(r => r.status === "rejected")) {
+      onNotice(text("部分监控数据不可用", "Some monitor data is unavailable"));
     }
   };
   useEffect(() => {
@@ -6273,7 +6274,7 @@ function MonitorPage({
           : text("不可用", "Unavailable"), "governance"],
   ];
   return (
-    <section>
+    <section className="monitor-overview">
       <SectionHeading
         title={text("监控", "Monitor")}
         subtitle={text(
@@ -6286,6 +6287,8 @@ function MonitorPage({
         <PageLoading text={text} />
       ) : (
         <>
+          <MonitorSummary data={data} profile={profile} text={text} onStalled={()=>setInventoryFilter("STALLED")}
+            pending={notificationsAvailable ? notifications.filter(item=>!item.acknowledged_at).length : null} />
           <div className="metric-grid">
             {metrics.map(([label, value, metricKey]) => (
               <div className="metric" key={String(label)}>
@@ -6299,6 +6302,7 @@ function MonitorPage({
               </div>
             ))}
           </div>
+          <details className="ops-boundary"><summary>{text("稳定能力与运行边界","Capabilities and runtime boundaries")}</summary>
           <div className="split-grid">
             <InfoPanel
               title={text("稳定能力", "Stable capabilities")}
@@ -6322,11 +6326,12 @@ function MonitorPage({
                 )}
               </p>
             </InfoPanel>
-          </div>
+          </div></details>
         </>
       )}
       {!loading && (
         <>
+          <div id="monitor-notifications" />
           <InfoPanel
             title={text("通知与待办", "Notifications and work items")}
             text={text}
@@ -6355,13 +6360,14 @@ function MonitorPage({
               ))
             ) : (
               <div className="empty-state">
-                {text("暂无待办通知", "No pending notifications")}
+                {notificationsAvailable ? text("暂无待办通知", "No pending notifications")
+                  : text("通知数据不可用", "Notifications unavailable")}
               </div>
             )}
           </InfoPanel>
         </>
       )}
-      <MonitorDetails lang={lang} text={text} onNotice={onNotice} />
+      <MonitorDetails lang={lang} text={text} onNotice={onNotice} filter={inventoryFilter} setFilter={setInventoryFilter} />
     </section>
   );
 }
@@ -6518,9 +6524,13 @@ function ExecutiveWallboard({
       ? text("平台运行总览", "Platform operations overview")
       : String(data?.definition_name || text("企业 Agent 运行大屏", "Enterprise Agent Operations"))}
       subtitle={text(`只读聚合视图 · ${refreshSeconds} 秒刷新 · 数据范围由服务端授权`, `Read-only aggregate view · ${refreshSeconds}s refresh · server-authorized scope`)} text={text} />
+    <div className="ops-actions">
     <div className={`wallboard-freshness ${data?.partial ? "stale" : state}`} role="status">{data?.partial ? text("部分数据源不可用", "Some data sources unavailable") : state === "current" ? text("数据最新", "Current") : state === "stale" ? text("数据可能已过期", "Data may be stale") : state === "error" ? text("数据不可用", "Data unavailable") : text("正在更新", "Refreshing")} · {String(data?.generated_at || "-")}</div>
+      {data && <Presentation data={data} state={state} text={text} brand={<ProductWordmark lang={lang} theme="dark"/>}/>}
+    </div>
     {data?.population && <p className="cx-form-hint">{[data.population.backend, data.population.organization_id && text("组织 ", "Organization ") + data.population.organization_id, data.population.security_domain_id && text("安全域 ", "Security domain ") + data.population.security_domain_id, text("仅当前可见 Agent", "Currently visible Agents only")].filter(Boolean).join(" · ")}</p>}
-    {activities.some(key => data?.[key]) && <div className="metric-grid wallboard-metrics">
+    {data?.agents && <FleetOverview data={data} text={text}/>}
+    {activities.some(key => data?.[key]) && <div className="metric-grid wallboard-metrics ops-activities">
       {activities.filter(key => data?.[key]).map(key => <div className="metric" key={key}>
         <span>{drilldownLabels[key]}</span>
         <strong>{data?.[key].count ?? "—"}</strong>
@@ -6533,7 +6543,7 @@ function ExecutiveWallboard({
       {data?.widgets?.includes("runtime") && canAction(capabilities, "tasks.read") && <button className="small-button" type="button" onClick={() => void loadDrilldown("tasks")}>{text("查看授权任务明细", "View authorized task details")}</button>}
       {data?.widgets?.includes("model_usage") && canAction(capabilities, "model_usage.read") && <button className="small-button" type="button" onClick={() => void loadDrilldown("model_usage")}>{text("查看模型用量明细", "View model usage details")}</button>}
     </div>
-    {(data?.agents || data?.runtime || data?.coverage || data?.budget) && <div className="metric-grid wallboard-metrics">{data?.agents && <><div className="metric"><span>{text("Agent 总数", "Total Agents")}</span><strong>{displayMetric(data.agents.total)}</strong></div><div className="metric"><span>{text("在线 / 忙碌 Agent", "Online / busy Agents")}</span><strong>{displayMetric(data.agents.online)} / {displayMetric(data.agents.busy)}</strong></div></>}{data?.runtime && <><div className="metric"><span>{text("活动会话", "Active sessions")}</span><strong>{displayMetric(runtime.sessions?.active)}</strong></div><div className="metric"><span>{text("运行计划 / 循环", "Plans / loops")}</span><strong>{displayMetric(runtime.tasks?.running_plans)} / {displayMetric(runtime.tasks?.running_loops)}</strong></div><div className="metric"><span>{text("停滞 Agent", "Stalled Agents")}</span><strong>{displayMetric(runtime.stalled_count)}</strong></div></>}{data?.coverage && <div className="metric"><span>{text("网关 / 外部已验证请求", "Gateway / externally verified")}</span><strong>{data.coverage.gateway_observed_requests ?? 0} / {data.coverage.externally_verified_requests ?? 0}</strong><small>{data.coverage.unknown_direct_activity ? text("直连活动仍可能未知", "Direct activity may remain unknown") : text("覆盖已确认", "Coverage confirmed")}</small></div>}{data?.budget && <><div className="metric"><span>{text("预算预警", "Budget warnings")}</span><strong>{data.budget.warnings ?? 0}</strong></div><div className="metric"><span>{text("配额拒绝", "Quota rejections")}</span><strong>{data.budget.rejections ?? 0}</strong></div></>}</div>}
+    {(data?.runtime || data?.coverage || data?.budget) && <div className="metric-grid wallboard-metrics">{data?.runtime && <><div className="metric"><span>{text("活动会话", "Active sessions")}</span><strong>{displayMetric(runtime.sessions?.active)}</strong></div><div className="metric"><span>{text("运行计划 / 循环", "Plans / loops")}</span><strong>{displayMetric(runtime.tasks?.running_plans)} / {displayMetric(runtime.tasks?.running_loops)}</strong></div><div className="metric"><span>{text("停滞 Agent", "Stalled Agents")}</span><strong>{displayMetric(runtime.stalled_count)}</strong></div></>}{data?.coverage && <div className="metric"><span>{text("网关 / 外部已验证请求", "Gateway / externally verified")}</span><strong>{data.coverage.gateway_observed_requests ?? "—"} / {data.coverage.externally_verified_requests ?? "—"}</strong><small>{data.coverage.unknown_direct_activity !== false ? text("直连活动仍可能未知", "Direct activity may remain unknown") : text("覆盖已确认", "Coverage confirmed")}</small></div>}{data?.budget && <><div className="metric"><span>{text("预算预警", "Budget warnings")}</span><strong>{data.budget.warnings ?? "—"}</strong></div><div className="metric"><span>{text("配额拒绝", "Quota rejections")}</span><strong>{data.budget.rejections ?? "—"}</strong></div></>}</div>}
     {data?.usage_trend && <section className="cx-usage-section">
       <div className="cx-trend-controls">
         <strong>{text("模型用量 · 授权范围", "Model usage · Authorized scope")}</strong>
@@ -9896,6 +9906,7 @@ function UsersPage({
 }
 
 function MonitorDetails({
+  filter, setFilter,
   lang,
   text,
   onNotice,
@@ -9903,10 +9914,11 @@ function MonitorDetails({
   lang: Lang;
   text: (zh: string, en: string) => string;
   onNotice: (value: string) => void;
+  filter: string;
+  setFilter: (value:string)=>void;
 }) {
   const [agents, setAgents] = useState<Row[]>([]);
   const [metrics, setMetrics] = useState<Row>({});
-  const [filter, setFilter] = useState("ALL");
   const [loading, setLoading] = useState(true);
   const [pageSize, setPageSize] = useState(20);
   const [cursorHistory, setCursorHistory] = useState<string[]>([""]);
@@ -9932,7 +9944,7 @@ function MonitorDetails({
       setMetrics(metricData);
     } catch (error) {
       if (request !== healthRequest.current) return;
-      setAgents([]); setNextCursor(""); setTotalItems(undefined);
+      setMetrics({}); setAgents([]); setNextCursor(""); setTotalItems(undefined);
       onNotice(
         error instanceof Error
           ? error.message
@@ -9987,10 +9999,11 @@ function MonitorDetails({
           </div>
           <div className="metric">
             <span>{text("24 小时实体访问", "24h entity access")}</span>
-            <strong>{metrics.entity_access_count_24h ?? 0}</strong>
+            <strong>{metrics.entity_access_count_24h ?? "—"}</strong>
           </div>
         </div>
       </InfoPanel>
+      <div id="monitor-inventory" tabIndex={-1}/>
       <InfoPanel title={text("注册智能体列表", "Registry Agent inventory")} text={text}>
         <p>{text("筛选覆盖全部可见注册记录。外部智能体以有效实例租约判断在线，其他启用的注册智能体也可按最近 10 分钟的活动判断。平台智能体单独统计。", "Filters cover all visible registry records. External Agents need a live instance lease. Other active registry Agents can also qualify through activity in the last 10 minutes. Platform Agents are counted separately.")}</p>
         <CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={setPage} onPrevious={previousPage} onNext={nextPage} text={text} />

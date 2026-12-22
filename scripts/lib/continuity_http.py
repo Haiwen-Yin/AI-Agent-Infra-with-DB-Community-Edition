@@ -10,7 +10,7 @@ from .continuity_contracts import NewWork, WorkRevision, WorkStateChange, NewHan
 from .continuity_state import ContinuityError, ContinuityConflict
 from . import continuity_candidates as candidates,continuity_publications as publications
 from .continuity_contracts import NewCandidate,CandidateRevision,CandidateReview,CandidatePromotion,NewPublication,PublicationRevocation
-from .continuity_contracts import NewDiagnosticRun,Identifier,SourcePassageRead
+from .continuity_contracts import NewDiagnosticRun,Identifier,SourcePassageRead,CodeGraphQuery
 from . import continuity_diagnostics as diagnostics
 from . import continuity_retirement as retirement
 from .continuity_contracts import ArtifactRetirement
@@ -74,6 +74,11 @@ def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
     @router.get('/sources/{source_id}')
     def read_curated_source(source_id:Identifier,session:dict=Depends(require_action('workspaces.read'))):
         return invoke(agent_source_sync.read_source,session,source_id)
+
+    @router.post('/code-graph/query')
+    def code_graph_query(body:CodeGraphQuery,session:dict=Depends(require_action('workspaces.read'))):
+        from . import code_graph
+        return invoke(code_graph.query,session,body)
 
     @router.post('/source-passages/read')
     def read_source_passage(body:SourcePassageRead,session:dict=Depends(require_action('workspaces.read'))):

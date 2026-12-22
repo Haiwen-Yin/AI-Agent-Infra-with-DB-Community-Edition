@@ -1,4 +1,4 @@
-# Work continuity operations v5.1.2
+# Work continuity operations v5.1.3
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -232,6 +232,21 @@ Diagnostic commands exit 0 only for PASS. FAIL, UNAVAILABLE and UNOBSERVED
 exit 1 and retain their distinct JSON status. Client errors return sanitized
 codes without remote driver details. Clients do not follow redirects or
 automatically replay requests after uncertain delivery.
+
+## Review a change with the code graph
+
+Pin the GitHub source to a full 40-character commit ID, select the relevant directories and wait for a successful sync. A sync accepts up to 50 eligible text files with up to 4,000 characters each. Have the maintainer split larger documents into self-contained units. Local uncommitted changes stay outside the snapshot. Check the last attempt time and status after a failure. Resync the pinned commit if the checkpoint and imports disagree.
+
+To investigate a pricing change, send this body to `POST /api/agent-gateway/continuity/code-graph/query`. Replace both example IDs. The client operation is `code_graph_query`.
+
+```json
+{"security_domain_id":"engineering","source_ids":["SR_MAIN"],"symbol":"price","depth":3,"include_lineage":true}
+```
+
+- Reads require `workspaces.read`, `agents.read`, `knowledge.read` and current access to the domain, Agent and source. Hand off source IDs so the recipient can query again. The platform rechecks access before delivery and logs successful reads as `CODE_GRAPH_READ`.
+- To compare commits, supply a baseline from the same repository and selection policy as `previous_source_id`. Put the main source first among up to four current sources. Omit the symbol to search by changes. Retired definitions appear separately under `previous_definitions` and cannot resolve current calls. Overlaps indicate possible conflicts.
+- Python uses a syntax tree. Lexical TypeScript, JavaScript and SQL matches cannot confirm runtime dispatch. Use `adapter` to focus evidence on an adapter directory while retaining shared paths. Dynamic SQL and uncertain calls remain unresolved. Check `incomplete` and `truncated` before drawing conclusions. Reading small files directly can use fewer tokens.
+- Task and specification permissions are checked separately. Only authorized human administrators in scope can inspect linked specifications, gates and execution artifacts. Test files suggest checks. For a valid `TEST_RESULT` or `COVERAGE` record, provide `source_id`, `commit`, `environment`, `run_id`, `artifact_id` and `result` (PASS or FAIL) in the details. The completed run and valid artifact must match the revision, task, type and digest. File coverage additionally requires matching `path` and `content_digest`. Reported results are distinct from unverified paths. Task completion alone cannot establish coverage.
 
 ## Typed operations
 

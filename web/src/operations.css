@@ -1,0 +1,90 @@
+.ops-actions,.ops-monitor,.ops-monitor>div,.ops-monitor a,.ops-stage header,.ops-stage footer,.ops-scope,.ops-panel h3,.ops-panel>div:not(.ops-bars) {
+  display:flex; align-items:center; justify-content:space-between; gap:1rem;
+}
+.ops-actions,.ops-monitor { flex-wrap:wrap }
+.ops-fleet {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1.2em;border-radius:16px;padding:1.45em; background:radial-gradient(ellipse at top right,#155861,#0c3545 55%,#0c2639);color:#c9ebf5}
+.ops-fleet>div {display:grid;gap:.5em;align-content:space-between;overflow-wrap:anywhere}
+.ops-fleet strong {font-variant-numeric:tabular-nums;font-size:clamp(1.4rem,2.3vw,2.6rem);color:white}
+.ops-fleet meter {width:92%;height:1rem}
+.ops-fleet meter::-webkit-meter-bar {background:#325669;border:none}
+.ops-fleet meter::-webkit-meter-optimum-value {background:linear-gradient(90deg,#259abb,#69f2d1)}
+.wallboard-page .wallboard-metrics,.monitor-overview>.metric-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+@media(max-width:850px){.ops-fleet {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:460px){.ops-fleet {grid-template-columns:1fr}}
+.ops-actions .wallboard-freshness {align-self:center}
+.ops-monitor,.ops-boundary {
+  background:var(--surface-strong); border:1px solid var(--line); border-radius:14px;
+  padding:16px 22px; margin:16px 0;
+}
+.ops-monitor {background:linear-gradient(108deg,color-mix(in srgb,var(--brand) 10%,var(--surface-strong)),var(--surface-strong));border-inline-start:4px solid var(--brand)}
+.ops-monitor>div {margin-right:auto;color:var(--brand-deep)}
+.ops-monitor strong,.ops-monitor small {display:block}
+.ops-monitor strong {font-size:1.16rem}
+.ops-monitor small,.ops-boundary summary {color:var(--muted)}
+.ops-monitor.ops-attention {border-inline-start-color:var(--danger)}
+.ops-attention>div strong,.ops-attention svg {color:var(--danger)}
+.ops-monitor a {color:var(--brand-deep);font-weight:600;text-underline-offset:4px}
+.ops-monitor a b {font-size:1.35rem}
+.ops-boundary summary {cursor:pointer;font-weight:600}
+.ops-boundary[open] summary {margin-bottom:14px}
+.monitor-overview [id^=monitor-] {scroll-margin-top:90px}
+.monitor-overview .metric,.wallboard-page .metric {border-radius:12px;border:1px solid var(--line);background:linear-gradient(145deg,var(--surface-strong),var(--surface));box-shadow:0 4px 12px #0c314208}
+.monitor-overview .metric strong,.wallboard-page .metric strong {font-variant-numeric:tabular-nums;color:var(--brand-deep)}
+.ops-dialog {margin:0;padding:0;border:0;max-width:none;max-height:none;width:100%;height:100dvh;background:#071728;color:#f1f8ff}
+body:has(.ops-dialog[open]) {overflow:hidden}
+.ops-stage {
+  --glow:#60e7f5;--dim:#adcbdf;--gap:clamp(10px,1.7vh,32px);
+  display:flex;flex-direction:column;gap:var(--gap);justify-content:center;
+  box-sizing:border-box;min-height:100dvh;width:100%;padding:3vh 3.3vw;
+  color:#f1f8ff;font:500 clamp(15px,min(1.22vw,2.05vh),44px)/1.35 "Noto Sans SC",sans-serif;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+  background:radial-gradient(ellipse at 50% 52%,#11476666,transparent 54%),
+    linear-gradient(#478bbb0a 1px,transparent 1px),linear-gradient(90deg,#478bbb0a 1px,transparent 1px),#061627;
+  background-size:auto,3em 3em,3em 3em,auto;
+}
+.ops-stage:fullscreen {overflow:auto;justify-content:safe center}
+.ops-stage header {flex-wrap:wrap}
+.ops-stage header img {max-width:8em;height:1.6em;width:auto}
+.ops-stage h2,.ops-stage h3 {margin:0;color:inherit;line-height:1.28}
+.ops-stage h2 {margin-right:auto; font-size:1.55em;max-width:49vw}
+.ops-stage button {color:#e8f6fa;background:#112c45;border:1px solid #395973;display:grid;place-items:center;min-width:42px;min-height:42px;padding:.4em;border-radius:9px;cursor:pointer}
+.ops-stage button:focus-visible {outline:3px solid var(--glow)}
+.ops-stage header [role=status],.ops-stage small,.ops-stage footer,.ops-scope {font-size:.89em;color:var(--dim)}
+.ops-stage .ops-warn,.ops-stage header .ops-warn {color:#ffbf70}
+.ops-scope strong {font-weight:650}
+.ops-top,.ops-core,.ops-history {display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:var(--gap)}
+.ops-top>div,.ops-panel {
+  background:linear-gradient(115deg,#122f4aeb,#0b2036ed);border:1px solid #294b65;
+  border-radius:.85em;box-shadow:inset 0 1px #4881ab24,0 .5em 1.5em #0001;
+  padding:1em 1.35em;min-width:0;color:var(--dim);
+}
+.ops-top b {display:block;font-size:2em;color:#f2faff;font-weight:650;letter-spacing:-.025em}
+.ops-panel {display:flex;flex-direction:column;justify-content:space-between;gap:.48em}
+.ops-panel h3 {font-size:1.08em;color:#ebf6ff}
+.ops-panel b {color:var(--glow);font-size:1.24em}
+.ops-core:has(.ops-gauge) {min-height:34vh}
+.ops-core:has(.ops-gauge) .ops-panel {justify-content:space-evenly}
+.ops-gauge {position:relative;display:grid;place-items:center;min-height:30vh;background:radial-gradient(circle,#0e405a80,transparent 70%)}
+.ops-gauge svg {position:absolute;width:100%;height:100%;fill:none;stroke:#28516c}
+.ops-gauge .ops-fill {stroke:var(--glow);filter:drop-shadow(0 0 4px #5ee4ff63)}
+.ops-gauge>div {text-align:center;position:relative;color:var(--dim)}
+.ops-gauge b {display:block;color:white;font-size:2.45em;line-height:1.6}
+.ops-trend h3 b {font-size:1em}
+.ops-bars {display:flex;align-items:flex-end;gap:.5em;height:9vh}
+.ops-bars span {display:flex;align-items:flex-end;justify-content:center;height:100%;flex:1;min-width:0}
+.ops-bars i {display:block;background:linear-gradient(#59dcf1,#147ba699);width:87%;border-radius:.2em .2em 0 0}
+.ops-trend+section i {background:linear-gradient(#79aaff,#365abc99)}
+@media (prefers-reduced-motion:no-preference) {
+ .ops-fill {transition:stroke-dasharray .45s ease-out}
+ .ops-bars i {transition:height .45s ease-out}
+}
+@media(max-width:960px),(max-aspect-ratio:6/5) {
+ .ops-stage {justify-content:flex-start}
+ .ops-stage>* {flex-shrink:0}
+ .ops-stage h2 {max-width:100%}
+ .ops-core,.ops-history,.ops-top {grid-auto-flow:row;grid-template-columns:minmax(0,1fr)}
+ .ops-top {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .ops-gauge {order:-1;min-height:260px}
+ .ops-monitor a {width:100%}
+ .ops-stage header,.ops-stage footer,.ops-scope {flex-wrap:wrap}
+}

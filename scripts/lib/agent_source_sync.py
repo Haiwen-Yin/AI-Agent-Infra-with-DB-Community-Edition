@@ -463,7 +463,8 @@ def _fetch(source, get):
         selected.append({'path': path, 'version': commit, 'title': path, 'text': text})
     if not selected:
         raise ContinuityError('SOURCE_EMPTY', 'No eligible pinned text files were found')
-    return selected
+    # Canonical order makes the checkpoint reproducible across database collations.
+    return sorted(selected, key=lambda item: item['path'])
 
 
 def _assert_lease(tx, job, attempt, worker):
@@ -473,6 +474,36 @@ def _assert_lease(tx, job, attempt, worker):
     expiry = task_continuity._utc_naive(lease['lease_expires_at'])
     if expiry is None or expiry <= task_continuity._now():
         raise ContinuityConflict('LEASE_EXPIRED', 'Source sync lease expired before import')
+
+
+def _index_source(tx, actor, source, path, text, content_hash):
+    """Reuse only authenticated syntax facts for identical text within this source policy."""
+    from . import code_index
+    if PurePosixPath(path).suffix.lower() not in code_index.LANGUAGES:
+        return {}
+    prior = tx.query_one(
+        "SELECT r.SOURCE_ID,r.CONTENT_CIPHER FROM CX_AGENT_SOURCE_REVISIONS r "
+        "JOIN CX_AGENT_SOURCES s ON s.SOURCE_ID=r.SOURCE_ID "
+        "WHERE s.ENDPOINT=:endpoint AND s.SECURITY_DOMAIN_ID=:domain AND s.AGENT_ID=:agent "
+        "AND s.OWNER_PRINCIPAL_ID=:owner AND s.CONTENT_POLICY_DIGEST=:policy AND s.STATUS='ACTIVE' "
+        "AND r.SOURCE_PATH=:path AND r.CONTENT_DIGEST=:digest AND r.LIFECYCLE_STATE='AVAILABLE' "
+        "ORDER BY r.OBSERVED_AT DESC" + identity_api._limit_clause("n"),
+        dict(endpoint=source['endpoint'], domain=source['security_domain_id'], agent=source['agent_id'],
+             owner=source['owner_principal_id'], policy=source['content_policy_digest'], path=path,
+             digest=content_hash, n=1))
+    if prior:
+        raw = prior['content_cipher']
+        raw = raw.read() if hasattr(raw, 'read') else raw
+        try:
+            _source(tx, actor, prior['source_id'])
+        except PermissionError:
+            pass
+        else:
+            saved = decrypt_section(raw)
+            index = saved.get('code_index', {})
+            if saved.get('text') == text and index.get('parser') == code_index.VERSION:
+                return {'code_index': index}
+    return {'code_index': code_index.extract(path, text)}
 
 
 def run(actor, job_id, *, get=None):
@@ -537,6 +568,8 @@ def run(actor, job_id, *, get=None):
                                    "VALUES(:revision,:source,:source_version,:path,:title,:digest,:cipher,'AVAILABLE')",
                                    {'revision': revision, 'source': source['source_id'], 'source_version': document['version'], 'path': path,
                                     'title': document['title'][:500], 'digest': content_hash, 'cipher': encrypt_section({'text': chunk,
+                                        **(_index_source(tx, actor, current, path, chunk, content_hash)
+                                           if current['source_kind'] == 'GITHUB' else {}),
                                         **({'statuspage': document['statuspage']} if 'statuspage' in document else {})})})
                     evidence = {'family': 'SOURCE', 'entity_id': source['source_id'], 'revision_id': revision, 'content_digest': content_hash}
                     candidate = continuity_candidates._create_candidate(tx, actor, NewCandidate.model_validate({

@@ -49,7 +49,7 @@ SUPPORTED_UPGRADES = frozenset({
     ("5.0.2", "5.0.3"), ("5.0.3", "5.0.4"), ("5.0.4", "5.0.5"),
     ("5.0.5", "5.0.6"), ("5.0.6", "5.0.6"), ("5.0.6", "5.0.7"),
     ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"), ("5.1.0", "5.1.1"),
-    ("5.1.1", "5.1.2"),
+    ("5.1.1", "5.1.2"), ("5.1.2", "5.1.3"),
 })
 
 
@@ -737,14 +737,16 @@ def _migration_apply(target_version: str, database: str, edition: str, config_pa
             names = [name for name in names if name in pending]
         if not names and (from_version, target_version) in {
                 ("5.0.4", "5.0.5"), ("5.0.5", "5.0.6"), ("5.0.6", "5.0.7"),
-                ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"), ("5.1.0", "5.1.1")}:
+                ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"), ("5.1.0", "5.1.1"),
+                ("5.1.2", "5.1.3")}:
             # This terminal was verified by the exact predecessor contract. It
             # was applied under the stable release, not executed by this run.
             # Keep that distinction in deployment evidence; never manufacture
             # a new SQL-ledger row for an application-only upgrade.
             terminal = release_baseline(database, root)["required_terminal_migration"]
             predecessor = checked.get("predecessor_contract") or {}
-            applied = predecessor.get("steps", {}).get(terminal, {}).get("version") or from_version
+            step = predecessor.get("steps", {}).get(terminal)
+            applied = (step.get("version") if isinstance(step, dict) else None) or from_version
             return [{"script": terminal, "passed": True, "ledger_status": "already_applied",
                      "checksum": hashlib.sha256((deploy / terminal).read_bytes()).hexdigest(), "error": None,
                      "applied_version": applied, "statements_executed": 0,
@@ -928,7 +930,14 @@ def postflight(database: str, edition: str, config: Dict[str, Any], terminal_mig
                 "Resolve failed migration steps before handoff.", {"count": failed},
             ))
 
-            if release_baseline(database, root).get("version") == "5.1.2":
+            if release_baseline(database, root).get("version") == "5.1.3":
+                import migration_runner
+                facts = migration_runner.v513_schema_contract(cursor, database, edition=edition)
+                checks.append(_check(
+                    "V513_SCHEMA", "PASS" if facts["passed"] else "BLOCKED",
+                    "Verify installation origin, policy objects and migration checksums",
+                    "Review the installation ledger and deployed schema.", facts))
+            elif release_baseline(database, root).get("version") == "5.1.2":
                 import migration_runner
                 facts = migration_runner.v512_schema_contract(cursor, database, edition=edition)
                 checks.append(_check(

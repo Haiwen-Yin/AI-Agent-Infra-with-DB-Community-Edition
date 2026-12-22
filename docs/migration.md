@@ -1,4 +1,4 @@
-# Migration guide v5.1.2
+# Migration guide v5.1.3
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -6,9 +6,9 @@
 
 ## Current contract
 
-**Check the verifier version first.** The v5.1.1 verifier accepts the legacy Ed25519 format. It rejects managed signatures even when the only algorithm is Ed25519. For upgrades initiated on the old system, obtain a compatible signed archive through an established trusted channel and independently confirm the public key and archive digest. After upgrading, distribute and confirm the managed trust policy before switching verifiers. Stop if the source cannot be trusted or verification fails.
+Verify the archive digest and signature against the existing trusted policy. Stop if verification fails.
 
-Upgrade from v5.1.1 to v5.1.2 using the matching edition. Back up the database, private configuration and historical keys separately. Verify the migration ledger through 131 on PostgreSQL or 129 on Oracle and YashanDB. Oracle Enterprise upgrades also run governance repair 128a before 129. The new policy tables do not automatically rewrap historical data. Test recovery with the original keys before retiring them.
+Upgrade from v5.1.2 to v5.1.3 using the matching edition. Back up the database, private configuration and historical keys separately. Verify the migration ledger through 131 on PostgreSQL or 129 on Oracle and YashanDB. This upgrade verifies the existing records and checksums without running new SQL or repeating the prior Oracle Enterprise repair 128a. Test recovery with the original keys before retiring them.
 
 With Enterprise replay writer coordination enabled, a Dashboard operator with `users.security.manage` and `model_usage.manage` can register recovery dependencies in the current policy scope. POST an integer `policy_version` and the backup file's lowercase 64-digit hexadecimal `backup_sha256` to `/api/security/crypto/replay/writer/backup-holds`. Register each affected epoch separately. Repeating a registration returns the same reference. Never send backup contents or keys.
 
@@ -41,12 +41,12 @@ ROLLBACK;
 In v5.0.7, PostgreSQL migration 128 restores read-only access to the authorized
 context view and keeps its grant table internal. Oracle and YashanDB end at 127.
 
-For v5.1.2, use the generated baseline and the explicit upgrade source
-v5.1.1. On PostgreSQL, Oracle and YashanDB, migration 122
+For v5.1.3, use the generated baseline and the explicit upgrade source
+v5.1.2. On PostgreSQL, Oracle and YashanDB, migration 122
 adds department leader visibility settings and 123 adds context merge and task
 provenance records. Oracle and PostgreSQL append migration 124 for individual context read grants. Migration 125 reconciles checkpoint-derived branch parents. Upgrade verifies predecessor objects and applied SQL
 digests before applying the missing migrations. Back up the database before
-running `upgrade --from-version 5.1.1` with the new package.
+running `upgrade --from-version 5.1.2` with the new package.
 Run `verify` independently after the upgrade.
 [Property graph guide](property-graph-lineage.md)
 
@@ -161,8 +161,8 @@ Use the installed package's Python environment and work from its root:
 
 ```bash
 bash scripts/install_platform.sh upgrade \
-  --database pg --edition community --version 5.1.2 \
-  --from-version 5.1.1 \
+  --database pg --edition community --version 5.1.3 \
+  --from-version 5.1.2 \
   --config /absolute/path/config.json \
   --confirm-database-backup
 ```
@@ -243,10 +243,10 @@ checksum, skip a failed fragment or assume an interrupted statement committed.
 
 ```bash
 bash scripts/install_platform.sh status \
-  --database pg --edition community --version 5.1.2 \
+  --database pg --edition community --version 5.1.3 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 bash scripts/install_platform.sh resume \
-  --database pg --edition community --version 5.1.2 \
+  --database pg --edition community --version 5.1.3 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 ```
 
@@ -260,7 +260,7 @@ verified, stop and use the database's documented recovery procedure.
 
 ```bash
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.1.2 \
+  --database pg --edition community --version 5.1.3 \
   --config /absolute/path/config.json
 ```
 
