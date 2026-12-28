@@ -100,7 +100,51 @@ export default function CryptoReadiness({ request, text: t }: {
     HYBRID_REQUIRED:t("未确认混合协商","Hybrid negotiation unconfirmed"),
   };
   const chosen=!!mode && (mode==="all" || mode==="writer" || mode==="transit" || !!target.trim());
+  const site=data?.desktop_site;
+  const saveSitePort=async(event:React.FormEvent<HTMLFormElement>)=>{
+    event.preventDefault(); if(busy)return;
+    const port=Number(new FormData(event.currentTarget).get("port"));
+    setBusy(true);setError("");setNotice("");
+    try {
+      const result=await request(root+"desktop-site/port",{method:"PUT",body:JSON.stringify({port})});
+      setData(await request(root+"status"));
+      setNotice(result.restart_required
+        ? t("HTTPS 端口已保存。请在维护窗口重启服务后生效。","HTTPS port saved. Restart the service during a maintenance window to apply it.")
+        : result.changed && result.desktop_site?.mode==="proxy"
+          ? t("公网 HTTPS 端口信息已保存。还需由代理管理员将入口监听端口配置为该值。","Public HTTPS port saved. The proxy administrator must also configure its listener to this value.")
+        : t("HTTPS 端口未变化。","HTTPS port is unchanged."));
+    } catch(err) {setError((err as Error).message);}
+    finally {setBusy(false);}
+  };
+  const exportSite=()=>{
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([site.connection+"\n"],{type:"text/plain"}));
+    link.download="chuanxu.site";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  };
   return <section className="page-stack crypto-readiness" data-testid="crypto-readiness">
+    {site && <div className="panel page-stack">
+      <h3><ShieldCheck size={18}/> {t("Desktop 站点","Desktop site")}</h3>
+      {site.origin ? <>
+        <p>{site.origin} · {site.mode==="auto"?t("内网自动证书","Automatic intranet certificate"):site.mode==="managed"?t("企业证书","Managed certificate"):t("反向代理","Reverse proxy")}</p>
+        {site.port && <p>{t("配置端口","Configured port")} · {site.port}{site.runtime_port && site.runtime_port!==site.port ? ` · ${t("当前进程","Running process")} ${site.runtime_port}` : ""}</p>}
+        {site.restart_required && <p className="cx-form-hint">{t("端口配置尚未应用。维护窗口重启服务后，新端口才开始监听。","The configured port is pending. The service must restart before it listens on the new port.")}</p>}
+        {site.sha256 && <p>SHA-256 · <code style={{overflowWrap:"anywhere"}}>{site.sha256}</code></p>}
+        {site.fingerprint_observation==="presented-certificate-unverified" && <p className="cx-form-hint">{t("这是当前 HTTPS 入口呈现的证书指纹，只作显示和连接配置用途。请通过独立可信渠道核对，证书轮换后重新确认。","Observed from the current HTTPS endpoint for display and profile export only. Confirm it independently and recheck after certificate rotation.")}</p>}
+        {site.mode==="proxy" && !site.sha256 && <p className="cx-form-hint">{t("暂时无法读取代理证书指纹。请检查 HTTPS 入口可达性和端口，然后刷新。","The proxy certificate fingerprint is unavailable. Check HTTPS endpoint reachability and port, then refresh.")}</p>}
+        {site.expires && <p>{t("到期时间","Expires")} · {site.expires}</p>}
+        {site.renew_soon && <strong role="alert">{t("证书将在 30 天内到期，请安排轮换。","Certificate expires within 30 days. Schedule rotation.")}</strong>}
+        <p>{t("配置变更需重启。请通过独立可信渠道核对站点和指纹后再导入。","Restart after changes. Confirm the site and fingerprint through a separate trusted channel before importing.")}</p>
+        <button className="small-button" onClick={exportSite}><Download size={14}/>{t("下载连接配置","Download connection profile")}</button>
+        {(site.mode==="auto" || site.mode==="managed" || site.mode==="proxy") && <form className="configuration-form compact-configuration-form" onSubmit={saveSitePort}>
+          <label>{t("HTTPS 监听端口","HTTPS listener port")}<input name="port" type="number" min="1" max="65535" step="1" defaultValue={site.port} required /></label>
+          <button className="small-button" type="submit" disabled={busy}>{busy?t("保存中…","Saving…"):t("保存端口","Save port")}</button>
+        </form>}
+        {site.mode==="proxy" && <p className="cx-form-hint">{t("此处只更新 Desktop 公布的 HTTPS 站点地址。反向代理本身的监听端口还需由代理管理员设置。","This updates the HTTPS origin advertised to Desktop. The proxy listener itself must also be configured by its administrator.")}</p>}
+        {notice && <p role="status">{notice}</p>}
+      </> : <p>{site.mode==="http"?t("当前为 HTTP，使用 Desktop 前请配置 HTTPS。","Configure HTTPS before using Desktop."):t("证书配置异常，请检查有效期与站点。","Check certificate validity and site configuration.")}</p>}
+    </div>}
     <div className="panel page-stack">
       <div className="ip-access-heading"><div><h3><ShieldCheck size={18}/> {t("密码与信任","Cryptography & trust")}</h3>
         <p>{t("当前服务进程的策略与连接观测。证书认证、密钥协商和发布签名分别核验。","Local process observations. Certificate authentication, key exchange and release signatures are checked separately.")}</p></div>

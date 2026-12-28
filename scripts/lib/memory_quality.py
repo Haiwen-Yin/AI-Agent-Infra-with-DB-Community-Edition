@@ -273,6 +273,7 @@ def read_time(actor, value):
     def perform(tx):
         from .continuity_sources import locate,resolve
         metadata=locate(tx,source)
+        resolve(tx,actor,metadata['security_domain_id'],source)
         work._authorize(tx,actor,metadata['security_domain_id'],write=False)
         access=identity_api.effective_access(actor,'memory.read',resource={'security_domain_id':metadata['security_domain_id']})
         if (access.get('decision')!='ALLOW' or
@@ -300,6 +301,148 @@ def read_time(actor, value):
     return connection.execute_transaction_callback(perform)
 
 
+def _expiry(tx, *versions):
+    """A successor must respect both the current and the source deadlines."""
+    deadlines = []
+    for version in versions:
+        require_applicable(tx, version)
+        row = tx.query_one(
+            "SELECT v.VALID_UNTIL,t.APPLIES_UNTIL FROM CX_MEMORY_VERSIONS v "
+            "LEFT JOIN CX_MEMORY_TIME_FACTS t ON t.VERSION_ID=v.VERSION_ID "
+            "WHERE v.VERSION_ID=:version AND (v.VALID_UNTIL IS NULL OR v.VALID_UNTIL>CURRENT_TIMESTAMP)",
+            {'version': version})
+        if not row:
+            raise PermissionError('Memory history unavailable')
+        deadlines.append(row)
+    valid = min((r['valid_until'] for r in deadlines if r['valid_until']), default=None)
+    until = min((r['applies_until'] for r in deadlines if r['applies_until']), default=None)
+    if isinstance(until, str):
+        until = datetime.fromisoformat(until)
+    return dict(valid_until=valid, applies_until=until.replace(tzinfo=timezone.utc) if until else None)
+
+
+def _effective_start(tx):
+    # PostgreSQL CURRENT_TIMESTAMP is fixed at transaction start. Use the
+    # same UTC clock as require_applicable, including within one transaction.
+    row = tx.query_one("SELECT " + utc_now_expression() + " AS EFFECTIVE_AT" +
+                       connection.scalar_select_suffix(), {})
+    instant = row['effective_at']
+    if isinstance(instant, str):
+        instant = datetime.fromisoformat(instant)
+    return instant.replace(tzinfo=timezone.utc)
+
+
+def _restore_target(tx, actor, family_id, *, allow_forgotten=True):
+    from . import memory_lifecycle as memory
+    from .continuity_promotions import require_memory_original_sources
+    work._lock_actor(tx, actor)
+    root = tx.query_one("SELECT * FROM CX_MEMORY_FAMILIES WHERE FAMILY_ID=:family FOR UPDATE",
+                        {'family': family_id})
+    if not root:
+        raise PermissionError('Memory history unavailable')
+    domain = root.get('security_domain_id')
+    if domain:
+        work._authorize(tx, actor, domain, write=True)
+    if identity_api.effective_access(actor, 'memory.write', resource={'security_domain_id': domain}).get('decision') != 'ALLOW':
+        raise PermissionError('Memory restoration denied')
+    current = tx.query_one("SELECT * FROM CX_MEMORY_VERSIONS WHERE VERSION_ID=:version AND FAMILY_ID=:family",
+                           {'version': root['current_version_id'], 'family': family_id})
+    if not current or current.get('security_domain_id') != domain:
+        raise PermissionError('Memory history unavailable')
+    access_row = current
+    if (allow_forgotten and current['lifecycle_state'] == 'UNAVAILABLE'
+            and root['family_state'] == 'UNAVAILABLE' and current.get('owner_principal_id') == actor
+            and root.get('owner_principal_id') == actor and current.get('created_by') == actor
+            and (current.get('source_ref') or '').startswith('USER_FORGET:')
+            and tx.query_one("SELECT EVENT_ID FROM CX_SECURITY_EVENTS WHERE PRINCIPAL_ID=:actor "
+                             "AND ACTION_NAME='MEMORY_FORGET' AND RESOURCE_TYPE='MEMORY_VERSION' "
+                             "AND RESOURCE_ID=:version AND OUTCOME='ALLOW'",
+                             {'actor': actor, 'version': current['version_id']})):
+        access_row = dict(current, lifecycle_state='ACTIVE')
+    elif root['family_state'] not in memory.ORDINARY_VISIBLE_STATES:
+        raise PermissionError('Memory history unavailable')
+    try:
+        memory._require_memory_access(actor, access_row, purpose='MEMORY_RESTORE')
+    except memory.MemoryLifecycleError as exc:
+        raise PermissionError('Memory history unavailable') from exc
+    require_memory_original_sources(tx, actor, family_id, current['version_id'], current)
+    current['owned'] = root.get('owner_principal_id') == current.get('owner_principal_id') == actor
+    return current
+
+
+def change_owned_memory(actor, family_id, value):
+    """Record a correction or a content-free withdrawal under the family lock."""
+    from . import memory_lifecycle as memory
+    action = value.get('action')
+    fields = {'action', 'expected_version_id', 'reason'}
+    if action == 'EDIT':
+        fields.update({'title', 'body'})
+    if action not in ('EDIT', 'FORGET') or set(value) != fields or not all(isinstance(v, str) for v in value.values()):
+        raise ValueError('Expected an exact memory change')
+    reason = _text(value['reason'], 'reason', 1000)
+    expected = _text(value['expected_version_id'], 'expected_version_id')
+
+    def perform(tx):
+        current = _restore_target(tx, actor, family_id, allow_forgotten=False)
+        if not current['owned']:
+            raise PermissionError('Only the memory owner may change this version')
+        if current['version_id'] != expected:
+            raise ContinuityConflict('STALE_VERSION', 'The current memory revision changed')
+        expiry = _expiry(tx, expected)
+        if action == 'EDIT':
+            title = _text(value['title'], 'title', 500)
+            body = _text(value['body'], 'body', 16000)
+            if memory.inspect_ingestion(title + '\n' + body)['quarantine_recommended']:
+                raise ContinuityConflict('INGESTION_REVIEW_REQUIRED', 'Memory correction requires review')
+        else:
+            title, body = 'Withdrawn', '[withdrawn]'
+        request = memory._request(dict(
+            current, title=title, body=body, reason=reason, source_ref='USER_' + action + ':' + expected,
+            source_digest=current['content_digest'], corrects_version_id=expected, correction_scope=reason,
+            applies_from=_effective_start(tx), **expiry,
+        ))
+        result = memory.create_successor(
+            family_id, expected, request, actor=actor, transaction=tx,
+            lifecycle_state='UNAVAILABLE' if action == 'FORGET' else 'ACTIVE',
+        )
+        identity_api._audit_tx(tx, actor, 'MEMORY_' + action, 'MEMORY_VERSION', result['version_id'], 'ALLOW', reason)
+        return result
+    return connection.execute_transaction_callback(perform)
+
+
+def restorable_versions(actor, family_id):
+    """Return bounded metadata under the same grants needed to restore."""
+    from . import memory_lifecycle as memory
+    from .continuity_promotions import require_memory_original_sources
+
+    def perform(tx):
+        current = _restore_target(tx, actor, family_id)
+        _expiry(tx, current['version_id'])
+        rows = tx.query(
+            "SELECT VERSION_ID,VERSION_NUMBER,TITLE,CREATED_AT,OWNER_PRINCIPAL_ID,MEMORY_SCOPE,"
+            "CLASSIFICATION,SECURITY_DOMAIN_ID FROM CX_MEMORY_VERSIONS WHERE FAMILY_ID=:family "
+            "AND VERSION_NUMBER<:current_number AND LIFECYCLE_STATE IN ('SUPERSEDED','ARCHIVED') "
+            "ORDER BY VERSION_NUMBER DESC" + identity_api._limit_clause('lim'),
+            {'family': family_id, 'current_number': current['version_number'], 'lim': 20},
+        )
+        items = []
+        for row in rows:
+            if row.get('security_domain_id') != current.get('security_domain_id'):
+                continue
+            try:
+                _expiry(tx, row['version_id'])
+                memory._require_memory_access(actor, dict(row, lifecycle_state='ACTIVE'), purpose='MEMORY_RESTORE')
+                require_memory_original_sources(tx, actor, family_id, row['version_id'], row)
+            except (memory.MemoryLifecycleError, PermissionError, ContinuityConflict):
+                continue
+            items.append({key: row[key] for key in ('version_id', 'version_number', 'title', 'created_at')})
+        identity_api._audit_tx(tx, actor, 'MEMORY_HISTORY', 'MEMORY', family_id, 'ALLOW', 'Review restore options')
+        return dict(family_id=family_id, current_version_id=current['version_id'], items=items,
+                    can_change=current['owned'] and current['lifecycle_state'] != 'UNAVAILABLE')
+
+    return connection.execute_transaction_callback(perform)
+
+
 def restore_version(actor, family_id, value):
     """Restore authorized history as a new immutable version, never a rewind."""
     allowed={'expected_version_id','historical_version_id','reason','idempotency_key'}
@@ -309,36 +452,28 @@ def restore_version(actor, family_id, value):
     digest=content_digest(dict(fields,family_id=family_id))
     def perform(tx):
         from . import memory_lifecycle as memory
-        work._lock_actor(tx,actor)
-        root=tx.query_one("SELECT * FROM CX_MEMORY_FAMILIES WHERE FAMILY_ID=:family FOR UPDATE",{'family':family_id})
-        if not root:
-            raise PermissionError('Memory history unavailable')
-        domain=root.get('security_domain_id')
-        if domain:
-            work._authorize(tx,actor,domain,write=True)
-        if identity_api.effective_access(actor,'memory.write',resource={'security_domain_id':domain}).get('decision')!='ALLOW':
-            raise PermissionError('Memory restoration denied')
-        current=tx.query_one("SELECT * FROM CX_MEMORY_VERSIONS WHERE VERSION_ID=:version AND FAMILY_ID=:family",
-                             {'version':root['current_version_id'],'family':family_id})
-        if not current:
-            raise PermissionError('Memory history unavailable')
-        memory._require_memory_access(actor,current,purpose='MEMORY_RESTORE')
+        from .continuity_promotions import require_memory_original_sources
+        current = _restore_target(tx, actor, family_id)
+        domain = current.get('security_domain_id')
         prior=tx.query_one("SELECT * FROM CX_MEMORY_RESTORE_REQUESTS WHERE ACTOR_ID=:actor AND IDEMPOTENCY_KEY=:idem",
                            {'actor':actor,'idem':fields['idempotency_key']})
         if prior:
             if prior['request_digest']!=digest or prior['family_id']!=family_id:
                 raise ContinuityConflict('IDEMPOTENCY_CONFLICT','The restore key belongs to different history')
-            return dict(family_id=family_id,version_id=prior['result_version_id'],origin_version_id=prior['origin_version_id'],replayed=True)
-        if current['version_id']!=fields['expected_version_id']:
+        if not prior and current['version_id']!=fields['expected_version_id']:
             raise ContinuityConflict('STALE_VERSION','The current memory revision changed')
         historical=tx.query_one("SELECT * FROM CX_MEMORY_VERSIONS WHERE VERSION_ID=:version AND FAMILY_ID=:family",
                                 {'version':fields['historical_version_id'],'family':family_id})
-        if (not historical or historical['lifecycle_state'] not in {'ACTIVE','STALE','CONFLICTED','MIGRATED','SUPERSEDED','ARCHIVED'}
-                or historical.get('security_domain_id')!=domain):
+        if (not historical or historical['lifecycle_state'] not in {'SUPERSEDED','ARCHIVED'}
+                or historical.get('security_domain_id')!=domain or historical['version_number']>=current['version_number']):
             raise PermissionError('Memory history unavailable')
+        expiry = _expiry(tx, current['version_id'], historical['version_id'])
         # Current domain/owner authority is still required for historical bodies;
         # lifecycle eligibility alone is relaxed, never the reader's grant.
         memory._require_memory_access(actor,dict(historical,lifecycle_state='ACTIVE'),purpose='MEMORY_RESTORE')
+        require_memory_original_sources(tx, actor, family_id, historical['version_id'], historical)
+        if prior:
+            return dict(family_id=family_id,version_id=prior['result_version_id'],origin_version_id=prior['origin_version_id'],replayed=True)
         text=lambda value:value.read() if hasattr(value,'read') else value
         facts={name:text(historical[name]) for name in ['title','body_text','memory_type','memory_scope','classification']}
         if memory._digest(*(facts[name] for name in facts))!=historical['content_digest']:
@@ -348,7 +483,8 @@ def restore_version(actor, family_id, value):
             memory_scope=facts['memory_scope'],classification=classification,owner_principal_id=historical.get('owner_principal_id'),
             owner_agent_id=historical.get('owner_agent_id'),workspace_id=historical.get('workspace_id'),security_domain_id=domain,
             source_ref='RESTORE:'+historical['version_id'],source_digest=historical['content_digest'],reason=fields['reason'],
-            applies_from=datetime.now(timezone.utc).isoformat(),corrects_version_id=current['version_id'],correction_scope=fields['reason']))
+            applies_from=_effective_start(tx),corrects_version_id=current['version_id'],correction_scope=fields['reason'],
+            **expiry))
         version_id=memory._id('MV')
         number=tx.query_one("SELECT COALESCE(MAX(VERSION_NUMBER),0) AS VERSION_NUMBER FROM CX_MEMORY_VERSIONS WHERE FAMILY_ID=:family",{'family':family_id})
         version=int(number['version_number'])+1
@@ -357,11 +493,14 @@ def restore_version(actor, family_id, value):
         memory._insert_source_representation(tx,version_id,request.body,new_digest)
         tx.execute("UPDATE CX_MEMORY_FAMILIES SET CURRENT_VERSION_ID=:version,FAMILY_STATE='ACTIVE',ROW_VERSION=ROW_VERSION+1,UPDATED_AT=CURRENT_TIMESTAMP "
                    "WHERE FAMILY_ID=:family",{'version':version_id,'family':family_id})
-        tx.execute("UPDATE CX_MEMORY_VERSIONS SET LIFECYCLE_STATE='SUPERSEDED' WHERE VERSION_ID=:version",{'version':current['version_id']})
+        tx.execute("UPDATE CX_MEMORY_VERSIONS SET LIFECYCLE_STATE='SUPERSEDED' WHERE VERSION_ID=:version "
+                   "AND LIFECYCLE_STATE<>'UNAVAILABLE'",{'version':current['version_id']})
         memory._relation(tx,historical['version_id'],version_id,'DERIVED_FROM',deterministic=True,actor=actor)
         tx.execute("INSERT INTO CX_MEMORY_RESTORE_REQUESTS(ACTOR_ID,IDEMPOTENCY_KEY,REQUEST_DIGEST,FAMILY_ID,ORIGIN_VERSION_ID,RESULT_VERSION_ID,REASON) "
                    "VALUES(:actor,:idem,:digest,:family,:origin,:result,:reason)",dict(actor=actor,idem=fields['idempotency_key'],digest=digest,
                    family=family_id,origin=historical['version_id'],result=version_id,reason=fields['reason']))
+        # Verify the new chain inside the transaction, including the depth bound.
+        require_memory_original_sources(tx, actor, family_id, version_id, {'security_domain_id': domain})
         memory._outbox(tx,'FAMILY',family_id,'CURRENT_VERSION_CHANGED',dict(family_id=family_id,version_id=version_id,origin_version_id=historical['version_id']))
         identity_api._audit_tx(tx,actor,'MEMORY_RESTORE','MEMORY',family_id,'ALLOW',fields['reason'])
         return dict(family_id=family_id,version_id=version_id,version_number=version,origin_version_id=historical['version_id'],replayed=False)

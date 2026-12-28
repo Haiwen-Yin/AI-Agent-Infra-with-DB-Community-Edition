@@ -135,9 +135,11 @@ import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as stream:
-    server = (json.load(stream).get("server") or {})
+    config = json.load(stream)
+    server = config.get("server") or {}
 print(server.get("host") or "0.0.0.0")
 print(server.get("port") or 8000)
+print((config.get("database") or {}).get("port") or 5432)
 PYEOF
 )
 DEFAULT_SERVER_HOST="${SERVER_DEFAULTS[0]:-0.0.0.0}"
@@ -155,8 +157,13 @@ if [ "$DB_SHAPE" = "dsn" ]; then
 else
     read -r -p "  DB host: " DB_HOST
     DB_HOST="${DB_HOST:-<DB_HOST>}"
-    read -r -p "  DB port [5432]: " DB_PORT
-    DB_PORT="${DB_PORT:-5432}"
+    DEFAULT_DB_PORT="${SERVER_DEFAULTS[2]:-5432}"
+    read -r -p "  DB port [$DEFAULT_DB_PORT]: " DB_PORT
+    DB_PORT="${DB_PORT:-$DEFAULT_DB_PORT}"
+    if ! [[ "$DB_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$DB_PORT < 1 || 10#$DB_PORT > 65535 )); then
+        echo "[wizard] Invalid database port" >&2
+        exit 2
+    fi
     read -r -p "  DB name [ai_agent]: " DB_NAME
     DB_NAME="${DB_NAME:-ai_agent}"
 fi
@@ -174,6 +181,31 @@ fi
 if ! [[ "$SERVER_PORT" =~ ^[0-9]+$ ]] || (( SERVER_PORT < 1 || SERVER_PORT > 65535 )); then
     echo -e "${RED}[wizard] ERROR: web port must be an integer from 1 to 65535${NC}" >&2
     exit 2
+fi
+
+TLS_MODE=http
+export CX_SITE_TLS_DIR="${CX_SITE_TLS_DIR:-$(dirname "$CONFIG_FILE")/.runtime/site-tls}"
+if [[ -t 0 && ! -e "$CX_SITE_TLS_DIR/active.json" ]] &&
+   PYTHONPATH="$SCRIPT_DIR:${PYTHONPATH:-}" "$PY_BIN" -c 'from lib.edition_features import EDITION; import sys; sys.exit(EDITION!="Enterprise")'; then
+    read -r -p "  Desktop HTTPS: auto (recommended), managed, proxy, http (web only) [auto]: " TLS_MODE || exit 2
+    TLS_MODE="${TLS_MODE:-auto}"
+    case "$TLS_MODE" in
+        auto|managed|proxy)
+            read -r -p "  Employee-facing host (IPv4 for auto, no scheme or port): " TLS_HOST || exit 2
+            TLS_ARGS=(init "$TLS_MODE" "$TLS_HOST" --port "$SERVER_PORT")
+            if [[ "$TLS_MODE" == managed ]]; then
+                read -r -p "  Certificate chain PEM path: " TLS_CERT || exit 2
+                read -r -p "  Private key PEM path: " TLS_KEY || exit 2
+                TLS_ARGS+=(--cert "$TLS_CERT" --key "$TLS_KEY")
+            elif [[ "$TLS_MODE" == proxy ]]; then
+                read -r -p "  External proxy HTTPS port [443]: " TLS_PORT || exit 2
+                TLS_ARGS=(init proxy "$TLS_HOST" --port "${TLS_PORT:-443}")
+                SERVER_HOST=127.0.0.1
+            fi
+            ;;
+        http) ;;
+        *) echo 'Unknown HTTPS mode' >&2; exit 2 ;;
+    esac
 fi
 
 echo ""
@@ -295,6 +327,9 @@ export SERVER_HOST SERVER_PORT
 export LLM_URL LLM_MODEL LLM_KEY
 export EMB_URL EMB_MODEL EMB_DIM EMB_KEY EMB_MODE EMB_PROFILE_KEY EMB_DISTANCE EMB_NORMALIZE EMB_SECRET_REF
 export CONFIG_FILE
+if [[ "$TLS_MODE" != http ]]; then
+    PYTHONPATH="$SCRIPT_DIR:${PYTHONPATH:-}" "$PY_BIN" -c 'from lib.site_tls import main; main()' "${TLS_ARGS[@]}" || exit 2
+fi
 
 "$PY_BIN" <<'PYEOF'
 import json, os, secrets
@@ -310,7 +345,7 @@ if os.environ["DB_SHAPE"] == "dsn":
 else:
     c["database"]["host"] = os.environ["DB_HOST"]
     c["database"]["port"] = int(os.environ["DB_PORT"])
-    c["database"]["database"] = os.environ["DB_NAME"]
+    c["database"]["dbname"] = os.environ["DB_NAME"]
 
 c.setdefault("server", {})
 c["server"]["host"] = os.environ["SERVER_HOST"]

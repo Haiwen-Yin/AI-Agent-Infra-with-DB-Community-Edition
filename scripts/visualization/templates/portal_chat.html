@@ -1,23 +1,28 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.3">
+<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.4">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chuanxu v5.1.3 - Portal Chat</title>
+<title>Chuanxu v5.1.4 - Portal Chat</title>
 <link rel="stylesheet" href="/static/pages/portal_chat.css">
 <script src="/static/chuanxu-prepaint.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
-<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.3", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
+<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.4", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
 </head>
 <body class="cx-ui">
+<div id="desktopPrivacy" role="status" hidden>
+  <p id="desktopPrivacyStatus"></p>
+  <button class="action-btn" type="button" id="desktopResume" hidden><span data-zh>重新验证</span><span data-en>Check again</span></button>
+</div>
 <div class="top-bar">
   <div class="cx-chat-brand">
     <span class="cx-chat-platform"><span data-zh>AI Agent 管理平台</span><span data-en>AI Agent Management Platform</span></span>
     <!-- cx-selected-database -->
   </div>
   <div class="actions">
+    <button class="action-btn" id="desktopChannels" hidden type="button"><span data-zh>频道</span><span data-en>Channels</span></button>
     <button class="action-btn" onclick="openKnowledge()"><span data-zh>我的知识</span><span data-en>My knowledge</span></button>
     <button class="action-btn" id="currentExpert" onclick="newChat()"><span data-zh>选择专家</span><span data-en>Choose expert</span></button>
     <label class="portal-llm-switch"><span data-zh>LLM</span><span data-en>LLM</span><select id="portalLlmSelect" onchange="switchPortalLlm(this.value)" aria-label="LLM"><option value="">--</option></select></label>
@@ -56,6 +61,12 @@
       <span data-zh>正在回复…</span><span data-en>Preparing a reply…</span>
     </div>
     <div class="input-area">
+      <div id="fileControls" hidden>
+        <label><span data-zh>单个 UTF-8 文本，最多 4 KiB。发送给所选模型，回答会保存。</span><span data-en>One UTF-8 text file up to 4 KiB. Sent to the selected model. Replies are saved.</span>
+          <input type="file" id="textFile" accept=".txt" style="max-width:100%">
+        </label>
+        <button type="button" onclick="clearFile()"><span data-zh>移除</span><span data-en>Remove</span></button>
+      </div>
       <button type="button" hidden id="selectedKnowledge" onclick="selectKnowledge(null)"></button>
       <div class="input-row">
         <textarea id="msgInput" placeholder="Type a message..." rows="1" onkeydown="handleKey(event)"></textarea>
@@ -64,6 +75,13 @@
     </div>
   </div>
 </div>
+<dialog id="desktopWorkspace" aria-labelledby="desktopTitle">
+  <form method="dialog"><h3 id="desktopTitle"><span data-zh>频道</span><span data-en>Channels</span></h3><button aria-label="Portal">Portal ×</button></form>
+  <div class="employee-layout">
+    <aside id="employeeTargets"></aside>
+    <section id="employeeHistory" aria-live="polite"></section>
+  </div>
+</dialog>
 <dialog id="knowledgeDialog" aria-labelledby="knowledgeTitle">
   <form method="dialog"><h3 id="knowledgeTitle"><span data-zh>我的知识</span><span data-en>My knowledge</span></h3><button aria-label="Close" title="Close">×</button></form>
   <form onsubmit="event.preventDefault();searchKnowledge()"><input id="knowledgeQuery" aria-label="Search knowledge" type="search"><select id="knowledgeStrategy" aria-label="Retrieval strategy"><option value="hybrid">复合检索 / Hybrid</option><option value="keyword">关键词 / Keyword</option><option value="fulltext">全文 / Full text</option><option value="vector">向量 / Vector</option></select><button><span data-zh>搜索</span><span data-en>Search</span></button></form>
@@ -145,27 +163,360 @@ function loadUserInfo(){
   }).catch(function(){});
 }
 
+var fileProfiles=[], fileSequence=0;
+function clearFile(){
+  fileSequence++;
+  document.getElementById('textFile').value='';
+}
+function updateFileControls(){
+  clearFile();
+  document.getElementById('fileControls').hidden=!fileProfiles.includes(document.getElementById('portalLlmSelect').value);
+}
 function loadPortalLlmProfiles(){
   portalFetch('/portal/api/llm-profiles').then(function(r){return r.json()}).then(function(d){
     var select=document.getElementById('portalLlmSelect'); if(!select)return;
     select.innerHTML='';
     (d.items||[]).forEach(function(item){var option=document.createElement('option');option.value=item.profile_id;option.textContent=(item.profile_key||item.profile_id)+' · '+(item.model_id||'');option.selected=item.profile_id===d.default_profile_id;select.appendChild(option)});
     if(!d.items||!d.items.length){var empty=document.createElement('option');empty.textContent=document.documentElement.getAttribute('data-lang')==='zh'?'未配置可用 LLM':'No LLM available';empty.value='';select.appendChild(empty)}
+    fileProfiles=Array.isArray(d.text_file_profiles)?d.text_file_profiles:[];
+    updateFileControls();
   }).catch(function(){});
 }
 function switchPortalLlm(profileId){
+  updateFileControls();
   if(!profileId)return;
   portalFetch('/portal/api/llm-profile/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({profile_id:profileId})}).then(function(r){return r.json()}).then(function(d){if(!d.success){alert(d.error||'LLM switch failed')}}).catch(function(){alert('LLM switch failed')});
 }
 
 function localText(zh,en){return document.documentElement.dataset.lang==='zh'?zh:en}
+
+(function desktopNavigation(){
+  if(sessionStorage.getItem('cxDesktop')!=='1')return;
+  const button=document.getElementById('desktopChannels'),dialog=document.getElementById('desktopWorkspace');
+  const targets=document.getElementById('employeeTargets'),historyBox=document.getElementById('employeeHistory');
+  let generation=0,selection=0,shareTargets=[];
+  function clear(){
+    generation++;selection++;
+    shareTargets=[];
+    button.hidden=true;
+    targets.replaceChildren();historyBox.replaceChildren();
+    if(dialog.open)dialog.close();
+  }
+  async function read(path){
+    const response=await portalFetch('/portal/api/desktop/'+path,{cache:'no-store'});
+    if(!response.ok)throw new Error('Access unavailable');
+    return response.json();
+  }
+  async function channelReads(body){
+    const response=await portalFetch('/portal/api/desktop/channel-reads',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    });
+    if(!response.ok)throw new Error('Channel read status unavailable');
+    return response.json();
+  }
+  function showUnread(channel,count){
+    channel.target.textContent=channel.channel_name+(count?' · '+count+localText(' 条未读',' unread'):'');
+    channel.target.title=localText('最近 100 条可见消息','Latest 100 visible messages');
+  }
+  function append(parent,tag,label){
+    const el=document.createElement(tag);el.textContent=label;parent.append(el);return el;
+  }
+  async function selectDirect(agent,receipt,draft){
+    const current=++selection;
+    const path='agents/'+encodeURIComponent(agent.agent_id)+'/turns';
+    historyBox.replaceChildren();
+    try{
+      let data;
+      try{
+        data=await read(path);
+      }catch(error){
+        if(current!==selection)return;
+        if(!receipt||!(error instanceof TypeError))throw error;
+        append(historyBox,'p',localText('连接中断。恢复连接后请核对记录。','Disconnected. Check history after reconnecting.'));
+        append(historyBox,'button',localText('核对记录','Check history')).onclick=()=>selectDirect(agent,receipt);
+        return;
+      }
+      if(current!==selection)return;
+      append(historyBox,'h4',agent.display_name+localText(' · 私聊',' · Private chat'));
+      for(const item of data.items){
+        append(historyBox,'strong',localText('我','Me'));
+        append(historyBox,'p',item.body);
+        append(historyBox,'strong',agent.display_name);
+        append(historyBox,'p',item.reply||item.status);
+        if(item.reply_digest&&item.status==='COMPLETED'&&shareTargets.length){
+          const chooser=append(historyBox,'select','');
+          const label=localText('选择分享频道','Choose a channel');
+          chooser.setAttribute('aria-label',label);
+          chooser.add(new Option(label,''));
+          for(const target of shareTargets)chooser.add(new Option(target.channel_name+' · '+target.channel_id,target.channel_id));
+          const share=append(historyBox,'button',localText('分享回答','Share reply'));
+          const feedback=append(historyBox,'div','');
+          share.disabled=true;
+          chooser.onchange=()=>{share.disabled=!chooser.value;feedback.textContent=''};
+          share.onclick=async()=>{
+            if(current!==selection||!chooser.value||share.disabled)return;
+            const target=chooser.selectedOptions[0].text;
+            if(!confirm(localText('将这条完整回答发送给频道所有成员？','Send this entire reply to all channel members?')+' '+target))return;
+            chooser.disabled=share.disabled=true;
+            try{
+              const response=await portalFetch('/portal/api/desktop/'+path+'/'+encodeURIComponent(item.execution_id)+'/share',{
+                method:'POST',headers:{'Content-Type':'application/json'},
+                body:JSON.stringify({reply_digest:item.reply_digest,channel_id:chooser.value})});
+              if(current!==selection)return;
+              if([401,403].includes(response.status)){clear();return}
+              if(!response.ok)throw Error();
+              feedback.textContent=localText('已分享至 ','Shared with ')+target;
+            }catch{
+              if(current===selection)feedback.textContent=localText('分享未确认，请核对频道。','Share unconfirmed. Check the channel.');
+            }finally{chooser.disabled=false}
+          };
+        }
+        if(item.unread&&!document.hidden){
+          void portalFetch('/portal/api/desktop/'+path+'/'+encodeURIComponent(item.execution_id)+'/read',
+            {method:'POST'}).catch(()=>{});
+        }
+      }
+      const last=data.items[data.items.length-1];
+      const waiting=last&&!['COMPLETED','FAILED','CANCELLED'].includes(last.status);
+      async function submit(payload,button,status,input){
+        if(current!==selection||button.disabled||payload.conversation!==data.conversation)return;
+        button.disabled=true;
+        if(input)input.disabled=true;
+        status.textContent=localText('发送中…','Sending…');
+        try{
+          const result=await portalFetch('/portal/api/desktop/'+path,{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify(payload)});
+          if(current!==selection)return;
+          if([401,403].includes(result.status)){clear();return}
+          if(result.status>=400&&result.status<500){
+            if(input)input.disabled=false;
+            button.disabled=false;
+            status.textContent=localText('发送未获接受，请核对消息或刷新。','Message rejected. Check the message or refresh.');
+            return;
+          }
+        }catch{ /* Reconcile the same request before offering a manual retry. */ }
+        if(current===selection)await selectDirect(agent,payload);
+      }
+      if(receipt && receipt.conversation!==data.conversation){clear();return}
+      if(receipt&&!data.items.some(row=>row.request_id===receipt.request_id)){
+        append(historyBox,'p',localText('送达待确认，未自动重发。','Delivery unconfirmed. No automatic resend.'));
+        append(historyBox,'button',localText('核对记录','Check history')).onclick=()=>selectDirect(agent,receipt);
+        if(!waiting){
+          const retry=append(historyBox,'button',localText('重试原消息','Retry original message'));
+          const status=append(historyBox,'div','');
+          retry.onclick=()=>submit(receipt,retry,status);
+        }
+      }else if(waiting){
+        setTimeout(()=>{if(current===selection&&dialog.open)selectDirect(agent)},2500);
+      }else{
+        const input=append(historyBox,'textarea','');
+        input.placeholder=localText('直接发送给 Agent','Message this Agent');
+        if(draft?.conversation===data.conversation)input.value=draft.text;
+        input.setAttribute('aria-label',input.placeholder);
+        input.maxLength=49152;
+        const send=append(historyBox,'button',localText('发送','Send'));
+        const status=append(historyBox,'div','');
+        async function syncDirect(){
+          if(current!==selection||document.hidden||!dialog.open)return;
+          try{
+            const fresh=await read(path);
+            if(current!==selection)return;
+            if(fresh.conversation!==data.conversation){clear();return}
+            const signature=items=>JSON.stringify(items.map(row=>[row.execution_id,row.status,row.reply_digest]));
+            if(!input.disabled&&signature(fresh.items)!==signature(data.items)){
+              await selectDirect(agent,null,{conversation:data.conversation,text:input.value});
+              return;
+            }
+            setTimeout(syncDirect,10000);
+          }catch{if(current===selection)clear()}
+        }
+        setTimeout(syncDirect,10000);
+        send.onclick=async()=>{
+          if(current!==selection||!input.value.trim()||send.disabled)return;
+          const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+          await submit({body:input.value,request_id:id,conversation:data.conversation,
+            language:document.documentElement.dataset.lang==='zh'?'zh':'en'},send,status,input);
+        };
+      }
+      historyBox.scrollTop=historyBox.scrollHeight;
+    }catch{if(current===selection)clear()}
+  }
+  async function selectChannel(channel,receipt){
+    const current=++selection;
+    historyBox.replaceChildren();
+    try{
+      const path='channels/'+encodeURIComponent(channel.channel_id)+'/messages?composer=true';
+      const data=await read(path);
+      if(current!==selection)return;
+      append(historyBox,'h4',channel.channel_name);
+      const timeline=append(historyBox,'div','');
+      let acknowledged='';
+      function render(snapshot){
+        timeline.replaceChildren();
+        for(const item of [...snapshot.items].reverse()){
+          append(timeline,'strong',item.sender_display_name+(item.thread_id?' · '+item.thread_type+' / '+item.thread_id:''));
+          append(timeline,'p',item.body_text);
+        }
+        const ids=snapshot.items.filter(m=>m.message_id&&m.message_type!=='AGENT_RESPONSE_STREAMING').map(m=>m.message_id);
+        const page=JSON.stringify(ids);
+        if(ids.length&&page!==acknowledged&&!document.hidden&&dialog.open&&channel.reader){
+          channelReads({channel_ids:[channel.channel_id],message_ids:ids,reader:channel.reader}).then(result=>{
+            if(current!==selection)return;
+            acknowledged=page;
+            showUnread(channel,result[channel.channel_id].unread);
+          }).catch(()=>{if(current===selection)clear()});
+        }
+      }
+      render(data);
+      if(receipt?.agent_dispatch_errors?.length){
+        append(historyBox,'p',localText('消息已送达，部分 Agent 未接单。请核对权限和状态。','Message sent. Some Agents could not accept work. Check permissions and status.'));
+      }
+      if(data.can_write){
+        function picker(label,rows,key,display){
+          const select=append(historyBox,'select','');
+          select.setAttribute('aria-label',label);
+          append(select,'option',label).value='';
+          for(const row of rows)append(select,'option',display(row)).value=row[key];
+          return select;
+        }
+        const thread=picker(localText('频道消息','Channel message'),data.threads,'thread_id',r=>r.thread_type+' · '+r.thread_id);
+        const mention=picker(localText('不提及 Agent','No Agent mention'),data.agents,'principal_id',r=>'@'+r.display_name+' · '+r.principal_id);
+        const input=append(historyBox,'textarea','');
+        input.placeholder=localText('发送频道消息','Write to channel');
+        input.setAttribute('aria-label',input.placeholder);
+        input.maxLength=100000;
+        const send=append(historyBox,'button',localText('发送','Send'));
+        const status=append(historyBox,'div','');
+        send.onclick=async()=>{
+          if(current!==selection||!input.value.trim()||send.disabled)return;
+          thread.disabled=mention.disabled=input.disabled=send.disabled=true;
+          const target=data.threads.find(r=>r.thread_id===thread.value);
+          status.textContent=localText('发送中…','Sending…');
+          try{
+            const response=await portalFetch('/portal/api/desktop/channels/'+encodeURIComponent(channel.channel_id)+'/messages',{
+              method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({body:input.value,thread_id:thread.value,thread_type:target?.thread_type||'CHANNEL',
+                mentions:mention.value?[mention.value]:[],response_language:document.documentElement.dataset.lang})
+            });
+            if(current!==selection)return;
+            if([401,403].includes(response.status)){clear();return}
+            const acknowledgement=response.ok?await response.json():null;
+            if(!acknowledgement?.message_id)throw new Error('No receipt');
+            if(current===selection)await selectChannel(channel,acknowledgement);
+          }catch{
+            if(current===selection)status.textContent=localText('送达待确认，请先查看频道记录。','Delivery unconfirmed. Check channel history first.');
+          }
+        };
+      }
+      async function sync(){
+        if(current!==selection||document.hidden)return;
+        try{
+          const fresh=await read(path);
+          if(current!==selection)return;
+          if(fresh.can_write!==data.can_write||JSON.stringify([data.agents,data.threads])!==JSON.stringify([fresh.agents,fresh.threads])){
+            clear();return;
+          }
+          render(fresh);
+          setTimeout(sync,10000);
+        }catch{if(current===selection)clear()}
+      }
+      setTimeout(sync,10000);
+      historyBox.scrollTop=historyBox.scrollHeight;
+    }catch{if(current===selection)clear()}
+  }
+  async function refresh(open){
+    clear();
+    const current=generation;
+    try{
+      const access=await read('access');
+      if(current!==generation||(!access.channels&&!access.direct))return;
+      button.hidden=false;
+      if(!open)return;
+      const channels=access.channels?(await read('channels')).items:[];
+      if(current!==generation)return;
+      shareTargets=channels.filter(channel=>channel.can_write);
+      const agents=access.direct?(await read('agents')).agents:[];
+      if(current!==generation)return;
+      if(access.channels){
+        append(targets,'h4',localText('频道','Channels'));
+        for(let offset=0;offset<channels.length;offset+=100){
+          const batch=channels.slice(offset,offset+100);
+          const counts=await channelReads({channel_ids:batch.map(c=>c.channel_id)});
+          if(current!==generation)return;
+          for(const channel of batch){
+            const state=counts[channel.channel_id];
+            if(!state?.reader)throw new Error('Channel membership changed');
+            channel.reader=state.reader;
+            channel.target=append(targets,'button','');
+            showUnread(channel,state.unread);
+            channel.target.onclick=()=>selectChannel(channel);
+          }
+        }
+      }
+      for(const [group,title] of [['OWNED',localText('我的 Agent','My Agents')],['AUTHORIZED',localText('授权使用','Authorized')]]){
+        const rows=agents.filter(row=>row.group===group);
+        if(rows.length)append(targets,'h4',title);
+        for(const row of rows){
+          const target=append(targets,'button',row.display_name+(row.unread?' · '+row.unread+localText(' 条未读',' unread'):''));
+          target.disabled=!row.available;
+          target.onclick=()=>selectDirect(row);
+        }
+      }
+      if(!channels.length&&!agents.length)append(targets,'p',localText('暂无会话','No conversations'));
+      dialog.showModal();
+    }catch{if(current===generation)clear()}
+  }
+  dialog.addEventListener('close',()=>{selection++;targets.replaceChildren();historyBox.replaceChildren()});
+  button.onclick=()=>refresh(true);
+  const privacy=document.getElementById('desktopPrivacy');
+  const status=document.getElementById('desktopPrivacyStatus');
+  const resume=document.getElementById('desktopResume');
+  function conceal(){
+    clear();
+    clearFile();
+    historySequence++;
+    document.getElementById('msgInput').value='';
+    document.getElementById('knowledgeQuery').value='';
+    selectKnowledge(null);
+    clearKnowledge();
+    document.querySelectorAll('dialog[open]').forEach(item=>item.close());
+    document.body.classList.add('desktop-concealed');
+    privacy.hidden=false;
+    resume.hidden=true;
+    status.textContent=localText('正在核对会话…','Checking session…');
+  }
+  async function verifyReturn(){
+    if(document.hidden)return;
+    if(privacy.hidden){refresh(false);return}
+    const current=++generation;
+    resume.hidden=true;
+    status.textContent=localText('正在核对会话…','Checking session…');
+    try{
+      const response=await portalFetch('/portal/api/desktop/access',{cache:'no-store'});
+      if(current!==generation||document.hidden)return;
+      if([401,403].includes(response.status)){location.replace('/portal/login');return}
+      if(!response.ok||!(await response.json()).portal)throw Error();
+      // Rebuild the view from the currently authorized account. Old callbacks
+      // never regain access to the visible conversation or the draft.
+      if(current===generation&&!document.hidden)location.reload();
+    }catch{
+      if(current!==generation)return;
+      status.textContent=localText('暂时无法核对会话，请检查内网连接。','Cannot check your session. Check the intranet connection.');
+      resume.hidden=false;
+    }
+  }
+  resume.onclick=verifyReturn;
+  window.addEventListener('pagehide',conceal);
+  window.addEventListener('pageshow',()=>document.hidden?conceal():verifyReturn());
+  document.addEventListener('visibilitychange',()=>document.hidden?conceal():verifyReturn());
+})();
 var directions=[
   ['general','不选择专家','No expert','普通对话，不添加专家指导','Standard chat without expert guidance','帮我比较这两个方案。','Compare these two options.'],
   ['writing-v1','写作专家','Writing','起草、润色与改写','Drafting and editing','将这段材料改写成一封客户邮件。','Turn these notes into a client email.'],
   ['analysis-v1','数据分析专家','Data analysis','核对口径与指标变化','Metrics and comparisons','对比两季度的费用并标出异常。','Compare quarterly costs and flag outliers.'],
   ['office-v1','办公助手','Office','会议纪要与任务跟进','Meeting notes and tasks','整理会议决议、负责人和截止日期。','List decisions, owners and deadlines.']
 ];
-var selectedExpert='general', customDirections=[], activeWorkspace='', historySequence=0;
+var selectedExpert='general', customDirections=[], activeWorkspace='', historySequence=0, expertRequest=0;
 function expertTitle(expert){
   if(expert.unavailable)return localText('专家不可用 · 重新选择','Expert unavailable · Choose again');
   var item=directions.find(x=>x[0]===expert.key);
@@ -179,6 +530,7 @@ function chooseExpert(key){
   document.getElementById('agentTemplateSummary').textContent=localText(item[3],item[4])+' · '+localText('试着问：'+item[5],'Try asking: '+item[6]);
 }
 async function newChat(){
+  var request=++expertRequest;
   var dialog=document.getElementById('agentTemplateDialog'), choices=document.getElementById('expertChoices');
   var select=document.getElementById('customExpert'), feedback=document.getElementById('agentTemplateFeedback');
   choices.replaceChildren();customDirections=[];select.replaceChildren(new Option(localText('选择已发布的专家','Select published expert'),''));
@@ -196,6 +548,7 @@ async function newChat(){
     if(response.status===403)return;
     if(!response.ok)throw Error();
     var data=await response.json();
+    if(request!==expertRequest||!dialog.open)return;
     (data.items||[]).forEach(function(t){
       if(t.status!=='PUBLISHED')return;
       var c=typeof t.content_json==='string'?JSON.parse(t.content_json):t.content_json||{};
@@ -206,7 +559,9 @@ async function newChat(){
         '请按你的专业方向梳理这份材料，列出待确认项。','Review this material and list open questions.']);
     });
     document.getElementById('customLabel').hidden=!customDirections.length;
-  }catch(e){feedback.textContent=localText('企业专家目录暂不可用。','Enterprise directory temporarily unavailable.')}
+  }catch(e){
+    if(request===expertRequest&&dialog.open)feedback.textContent=localText('企业专家目录暂不可用。','Enterprise directory temporarily unavailable.');
+  }
 }
 
 function loadSessions(){
@@ -217,7 +572,6 @@ function loadSessions(){
       d.sessions.forEach(function(s){
         var div=document.createElement('div');
         div.className='session-item'+(s.is_current?' active':'');
-        div.dataset.wsId=s.workspace_id;
         div.dataset.wsId=s.workspace_id;
         var selectable=!document.getElementById('sessionManageBar').hidden&&!s.is_current;
         div.innerHTML=(selectable?'<input class="session-check" type="checkbox" value="'+escapeHtml(s.workspace_id)+'" aria-label="Select session">':'')+'<span class="session-name">'+escapeHtml(s.name||s.workspace_id)+'</span>'
@@ -245,10 +599,29 @@ function deleteSelectedSessions(){
   portalFetch('/portal/api/chat/delete-batch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workspace_ids:ids})}).then(function(r){return r.json()}).then(function(d){if(!d.success)throw new Error(d.error||'Delete failed');document.getElementById('sessionManageBar').hidden=true;document.getElementById('selectAllSessions').checked=false;loadSessions()}).catch(function(error){alert(error.message)})
 }
 
-function loadHistory(){
+function loadHistory(changed=false){
   var seq=++historySequence;
-  portalFetch('/portal/api/chat/history').then(function(r){return r.json()}).then(function(d){
+  var send=document.getElementById('sendBtn'), input=document.getElementById('msgInput');
+  send.disabled=true;
+  document.getElementById('typingIndicator').style.display='none';
+  function clearConversation(){
+    clearFile();
+    input.value='';
+    input.style.height='auto';
+    selectKnowledge(null);
+    clearKnowledge();
+    document.getElementById('knowledgeQuery').value='';
+    document.getElementById('messages').replaceChildren();
+    document.getElementById('currentExpert').textContent=localText('选择专家','Choose expert');
+  }
+  if(changed)clearConversation();
+  portalFetch('/portal/api/chat/history',{cache:'no-store'}).then(function(r){
+    if(!r.ok)throw Error();
+    return r.json();
+  }).then(function(d){
     if(seq!==historySequence)return;
+    if(!Array.isArray(d.messages))throw Error();
+    if(!changed&&activeWorkspace&&activeWorkspace!==d.workspace_id)clearConversation();
     activeWorkspace=d.workspace_id||'';
     var selected=d.expert||{key:'general'};
     document.getElementById('currentExpert').textContent=selected.key==='general'?localText('选择专家','Choose expert'):expertTitle(selected);
@@ -262,7 +635,16 @@ function loadHistory(){
     }else{
       container.innerHTML='<div class="welcome-msg"><h4><span data-zh>开始新对话</span><span data-en>Start a conversation</span></h4><p><span data-zh>直接提问，或新建会话选择专家方向</span><span data-en>Ask a question or start a new chat to choose an expert</span></p></div>';
     }
-  }).catch(function(){});
+    send.disabled=input.disabled;
+  }).catch(function(){
+    if(seq!==historySequence)return;
+    clearConversation();
+    var retry=document.createElement('button');
+    retry.type='button';retry.className='action-btn';
+    retry.textContent=localText('重新加载会话','Reload conversation');
+    retry.onclick=()=>loadHistory(true);
+    document.getElementById('messages').appendChild(retry);
+  });
   loadSessions();
 }
 
@@ -296,11 +678,27 @@ function selectKnowledge(item){
     document.getElementById('msgInput').focus();
   }
 }
-function sendMessage(){
+async function sendMessage(){
   if(document.getElementById('sendBtn').disabled)return;
+  var seq=historySequence;
   var input=document.getElementById('msgInput');
   var msg=input.value.trim();
   if(!msg)return;
+  var upload={}, picker=document.getElementById('textFile'), file=picker.files[0];
+  if(file){
+    var turn=++fileSequence, profile=document.getElementById('portalLlmSelect').value;
+    try{
+      if(!fileProfiles.includes(profile)||!activeWorkspace||file.size>4096||!file.name.toLowerCase().endsWith('.txt'))throw Error();
+      var text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+      if(turn!==fileSequence||seq!==historySequence||picker.files[0]!==file||input.value.trim()!==msg)return;
+      if(!text.trim()||Array.from(msg+text).length>2000)throw Error();
+      upload.attachment={name:file.name,text:text,profile_id:profile};
+      clearFile();
+    }catch(error){
+      if(turn===fileSequence)alert(localText('请选择不超过 4 KiB 的 UTF-8 .txt 文件，问题和正文合计不超过 2000 字。','Select a UTF-8 .txt up to 4 KiB. Question and file together must fit 2,000 characters.'));
+      return;
+    }
+  }
   input.value='';
   input.style.height='auto';
   appendMessage('user',msg,new Date().toISOString());
@@ -309,8 +707,9 @@ function sendMessage(){
 
   var selection=selectedSource;
   selectKnowledge(null);
-  portalFetch('/portal/api/chat/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({message:msg,stream:true,workspace_id:activeWorkspace},selection))})
+  portalFetch('/portal/api/chat/send',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({message:msg,stream:true,workspace_id:activeWorkspace},selection,upload))})
   .then(function(response){
+    if(seq!==historySequence)return;
     var contentType=response.headers.get('Content-Type')||'';
     if(contentType.indexOf('text/event-stream')>=0){
       var reader=response.body.getReader();
@@ -319,12 +718,14 @@ function sendMessage(){
       var fullText='';
       var buffer='';
       function finishStream(){
+        if(seq!==historySequence)return;
         document.getElementById('sendBtn').disabled=false;
         document.getElementById('typingIndicator').style.display='none';
         if(fullText)loadSessions();
       }
       function pump(){
         reader.read().then(function(result){
+          if(seq!==historySequence)return;
           if(result.done){finishStream();return;}
           buffer+=decoder.decode(result.value,{stream:true});
           var lines=buffer.split('\n');
@@ -345,6 +746,7 @@ function sendMessage(){
       pump();
     }else{
       return response.json().then(function(d){
+        if(seq!==historySequence)return;
         document.getElementById('sendBtn').disabled=false;
         document.getElementById('typingIndicator').style.display='none';
         if(d.success){
@@ -359,6 +761,7 @@ function sendMessage(){
     }
   })
   .catch(function(err){
+    if(seq!==historySequence)return;
     document.getElementById('sendBtn').disabled=false;
     document.getElementById('typingIndicator').style.display='none';
     appendMessage('agent','Connection error',new Date().toISOString());
@@ -481,9 +884,8 @@ async function startConversation(event){
     var response=await portalFetch('/portal/api/chat/new',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expert:selectedExpert})});
     var data=await response.json();
     if(!data.success)throw Error();
-    activeWorkspace=data.workspace_id;
     document.getElementById('agentTemplateDialog').close();
-    selectKnowledge(null);loadHistory();document.getElementById('msgInput').focus();
+    loadHistory(true);document.getElementById('msgInput').focus();
   }catch(e){
     document.getElementById('agentTemplateFeedback').textContent=localText('未能创建会话，请重新选择可用专家。','Could not start chat. Choose an available expert.');
   }finally{button.disabled=false}
@@ -499,8 +901,7 @@ function forkFromMessage(contextId){
     body:JSON.stringify({fork_context_id:contextId})
   }).then(function(r){return r.json()}).then(function(d){
     if(d.success){
-      loadHistory();
-      loadSessions();
+      loadHistory(true);
     }
   }).catch(function(e){alert('Error: '+e.message)});
 }
@@ -511,7 +912,7 @@ function switchSession(wsId){
   .then(function(r){return r.json()})
   .then(function(d){
     if(d.success){
-      loadHistory();
+      loadHistory(true);
     }else{
       console.error('Switch failed:',d.error);
       loadSessions();
@@ -560,13 +961,19 @@ async function releaseAgent(){
   }catch(error){
     // Exit must always remove this browser's admission. The server also
     // revokes the database session even if Agent hibernation is unavailable.
-    console.warn('Portal Agent release needs reconciliation:',error);
+    console.warn('Portal Agent release needs reconciliation');
+    if(sessionStorage.getItem('cxDesktop')==='1'){
+      document.body.classList.add('desktop-concealed');
+      alert(localText('远端退出尚未确认。请关闭桌面窗口以结束本地会话，恢复连接后核对远端会话。',
+        'Remote sign-out is unconfirmed. Close the desktop window to end the local session. Check the remote session after reconnecting.'));
+    }
   }finally{
     document.cookie='portal_session_id_'+window.location.port+'=;Path=/;Max-Age=0;SameSite=Lax';
     document.cookie='dashboard_session_id_'+window.location.port+'=;Path=/;Max-Age=0;SameSite=Lax';
     localStorage.removeItem('cxPortalCsrf');
     localStorage.removeItem('cxDashboardCsrf');
-    window.location.href='/portal/login';
+    if(sessionStorage.getItem('cxDesktop')==='1')window.location.replace('/portal/login');
+    else window.location.href='/portal/login';
   }
 }
 

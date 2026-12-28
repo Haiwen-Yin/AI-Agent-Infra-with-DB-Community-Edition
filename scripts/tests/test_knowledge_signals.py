@@ -92,6 +92,29 @@ def ids(rows):
     return [row["entity_id"] for row in rows]
 
 
+def test_hybrid_lexical_preserves_two_rankings_with_one_call(store, monkeypatch):
+    db, add = store
+    for i in range(50):
+        add(f'{i:02}')
+    add('hidden', agent=0)
+    add('hidden-human', human=0)
+    db.execute("UPDATE ENTITIES SET TITLE='Document 49' WHERE ENTITY_ID LIKE 'hidden%'")
+    args = ('human', 'agent')
+    text = 'Document 49: procedure'
+    keyword = grounding._keyword_candidates(*args, ['document'], entity_ids=None)
+    title = grounding._keyword_candidates(*args, [], entity_ids=None, title_query=text)
+    execute = Mock(wraps=grounding.connection.execute_query)
+    monkeypatch.setattr(grounding.connection, 'execute_query', execute)
+    combined = grounding._hybrid_lexical(*args, ['document'], text, entity_ids=None)
+    assert execute.call_count == 1
+    assert ids(combined['keyword']) == [row['ENTITY_ID'] for row in keyword[:40]]
+    assert ids(combined['title']) == [row['ENTITY_ID'] for row in title] == ['49']
+    both = grounding._hybrid_lexical(*args, ['document'], text, entity_ids=['49', 'hidden'])
+    assert ids(both['keyword']) == ids(both['title']) == ['49']
+    assert grounding._hybrid_lexical(*args, ['document'], text, entity_ids=[]) == {'keyword': [], 'title': []}
+    assert execute.call_count == 2
+
+
 def test_yashandb_native_fulltext_constants_are_escaped_and_bounded():
     native=adapter('yashandb')
     fragment=native.channel_sql('fulltext',["x'); DROP TABLE ENTITIES;--"],'COSINE')

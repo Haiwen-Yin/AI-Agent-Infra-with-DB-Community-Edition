@@ -1,0 +1,14 @@
+{
+  "version": "5.1.4",
+  "database": "pg",
+  "migration": "132_v5_1_4_employee_turns.sql",
+  "tables": {
+    "cx_employee_turns": [
+      "conversation_id",
+      "turn_no",
+      "execution_id",
+      "request_digest",
+      "read_at"
+    ]
+  }
+}

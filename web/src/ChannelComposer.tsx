@@ -7,6 +7,7 @@ type Row = Record<string, any>;
 export type ChannelComposerHandle = { insertCommand: (draft: string) => void };
 type Props = {
   ref?: React.Ref<ChannelComposerHandle>;
+  direct?: boolean;
   body: string; setBody: (body: string) => void; members: Row[]; commands: Row[];
   threads: Row[]; threadId: string; setThreadId: (id: string) => void;
   sending: boolean; readOnly?: boolean; feedback: string; lang: "zh" | "en";
@@ -31,7 +32,7 @@ export default function ChannelComposer(props: Props) {
   const [dismissed, setDismissed] = useState(false);
   const [error, setError] = useState("");
   const mentions = rebaseMentions(bindings.body, body, bindings.mentions);
-  const possibleMention = mentionQuery(body, caret);
+  const possibleMention = props.direct ? null : mentionQuery(body, caret);
   const mention = possibleMention && !mentions.some((item) => item.start === possibleMention.start && caret > item.end) ? possibleMention : null;
   const query = commandQuery(body);
   const mentionItems = mention ? members.filter((item) =>
@@ -72,7 +73,7 @@ export default function ChannelComposer(props: Props) {
   };
   const submit = async () => {
     if (props.readOnly || props.sending || composing.current || !body.trim()) return;
-    if (hasCommandPlaceholders(body)) { setError(text("请填写必填参数，并删去不使用的可选占位符。", "Fill in required parameters and remove unused optional placeholders.")); return; }
+    if (!props.direct && hasCommandPlaceholders(body)) { setError(text("请填写必填参数，并删去不使用的可选占位符。", "Fill in required parameters and remove unused optional placeholders.")); return; }
     const memberIds = new Set(members.map((item) => String(item.principal_id)));
     const selectedIds = selectedMentionIds(body, mentions, memberIds);
     // Accept the localized labels for the two built-in management Agents when
@@ -121,9 +122,9 @@ export default function ChannelComposer(props: Props) {
       {!dismissed && mention && !mentionItems.length && <small role="status">{text("没有匹配的频道成员", "No matching channel members")}</small>}
     </div>
     <div className="compose-controls">
-      <button type="button" className="icon-button" disabled={props.readOnly} title={text("提及成员", "Mention member")} onClick={insertMention}><AtSign size={17} /></button>
+      {!props.direct && <button type="button" className="icon-button" disabled={props.readOnly} title={text("提及成员", "Mention member")} onClick={insertMention}><AtSign size={17} /></button>}
       {commands.length > 0 && <button type="button" className="icon-button" disabled={props.readOnly || props.sending || (query === null && Boolean(body.trim()))} title={completionLabel} aria-label={completionLabel} onClick={openCommandCompletion}><Slash size={17} /></button>}
-      <select aria-label={text("消息线程", "Message thread")} value={props.threadId} onChange={(event) => props.setThreadId(event.target.value)}><option value="">{text("频道消息", "Channel message")}</option>{props.threads.map((item) => <option key={item.thread_id} value={item.thread_id}>{item.thread_type} · {item.thread_id}</option>)}</select>
+      {!props.direct && <select aria-label={text("消息线程", "Message thread")} value={props.threadId} onChange={(event) => props.setThreadId(event.target.value)}><option value="">{text("频道消息", "Channel message")}</option>{props.threads.map((item) => <option key={item.thread_id} value={item.thread_id}>{item.thread_type} · {item.thread_id}</option>)}</select>}
       <button className="primary-button" disabled={props.readOnly || !body.trim() || props.sending}><Send size={16} />{props.sending ? text("发送中", "Sending") : text("发送", "Send")}</button>
     </div>
   </form>;

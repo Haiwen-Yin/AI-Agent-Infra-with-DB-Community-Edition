@@ -34,7 +34,14 @@ export default function SourcePassageEvidence({ passage, request, text }: Props)
     </button>
     {error && <p role="alert">{error}</p>}
     {result && <>
+      {result.heading_path?.length > 0 && <p className="cx-form-hint">{result.heading_path.join(" / ")}</p>}
       <pre className="continuity-body">{result.text}</pre>
+      {result.related_headings?.length > 0 && <div>
+        <strong>{text("同一版本中的关联章节", "Linked sections in this version")}</strong>
+        <ul>{result.related_headings.map((item: Row) =>
+          <li key={item.line}>{text("第 " + item.line + " 行", "Line " + item.line)} · {item.heading}</li>
+        )}</ul>
+      </div>}
       {typeof result.git_url === "string" && result.git_url.startsWith("https://github.com/") &&
         <a href={result.git_url} target="_blank" rel="noreferrer">{text("打开该提交中的原文", "Open passage at pinned commit")}</a>}
     </>}

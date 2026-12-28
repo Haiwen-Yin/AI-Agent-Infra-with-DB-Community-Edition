@@ -210,13 +210,17 @@ def _checkpoint(tx, actor, root, source, old_instance):
         raise PermissionError('The original instance is outside the selected Agent and Work domain')
     if int(instance['live']):
         raise ContinuityConflict('OLD_INSTANCE_ACTIVE', 'The original instance still has an active lease')
+    require_reconciled_task(tx, root['work_contract_id'])
+    return note
+
+
+def require_reconciled_task(tx, work_id):
     if tx.query_one("SELECT a.ATTEMPT_ID FROM CX_WORK_EXECUTION_LINKS w JOIN CX_TASK_CONTINUITY_LINKS l "
                     "ON l.CANONICAL_TASK_ID=w.ENTITY_ID JOIN CX_TASK_CONTINUITY_ATTEMPTS a "
                     "ON a.CONTINUITY_ID=l.CONTINUITY_ID WHERE w.WORK_CONTRACT_ID=:work "
                     "AND w.LINK_KIND='TASK' AND a.STATUS IN ('SENDING','UNOBSERVED')"
-                    + identity_api._limit_clause('bound'), {'work': root['work_contract_id'], 'bound': 1}):
-        raise ContinuityConflict('UNRESOLVED_ATTEMPT', 'Reconcile the original attempt before replacing its instance')
-    return note
+                    + identity_api._limit_clause('bound'), {'work': work_id, 'bound': 1}):
+        raise ContinuityConflict('UNRESOLVED_ATTEMPT', 'Reconcile the original attempt before continuing')
 
 
 def _verify_replacement(tx, actor, root, request):

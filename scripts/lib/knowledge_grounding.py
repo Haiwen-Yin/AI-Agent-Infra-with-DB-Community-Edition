@@ -73,6 +73,11 @@ def citation(actor: str, agent: str, entity_id: str, expected_digest: str = "", 
     delegated = item if agent == actor else knowledge_api.get_knowledge(entity_id, principal_id=agent, **options)
     if not item or not delegated or not _valid(item) or not _valid(delegated):
         raise PermissionError("Knowledge is unavailable")
+    if delegated is not item and any(
+        item.get(field) != delegated.get(field)
+        for field in ("content", "title", "updated_at", "source_context", "domain", "visibility", "expires_at")
+    ):
+        raise GroundingError("Knowledge version changed")
     content = str(item.get("content") or "")
     digest = hashlib.sha256(json.dumps({"content": content, "title": item.get("title"),
         "updated_at": str(item.get("updated_at") or ""),
@@ -184,7 +189,12 @@ def search(actor: str, agent: str, query: str, *, limit: int = 8, entity_ids: li
     except ValueError as exc:
         raise GroundingError('Knowledge applicability filter is invalid') from exc
     if strategy != "keyword":
-        return _multi_route_search(actor, agent, query, limit=limit, entity_ids=entity_ids, strategy=strategy, bound=bound,**scope,**options)
+        from . import embedding_api
+        with embedding_api.retrieval_usage() as usage:
+            result = _multi_route_search(actor, agent, query, limit=limit, entity_ids=entity_ids,
+                                         strategy=strategy, bound=bound, **scope, **options)
+            result["retrieval"]["query_embedding"] = usage()
+            return result
     # Every candidate is SQL-filtered by BOTH principals. Global read.all
     # cannot turn a delegated model request into unrestricted retrieval.
     terms = _search_terms(query)
@@ -218,7 +228,16 @@ def search(actor: str, agent: str, query: str, *, limit: int = 8, entity_ids: li
 
 def _keyword_candidates(actor, agent, terms, *, entity_ids,artifact_domain=None,candidate_scope=None,title_query=None):
     """ID-only lexical candidates; bodies are loaded under fresh authority."""
-    params: dict[str, Any] = {"actor": actor, "agent": agent, "lim": 100}
+    if entity_ids == []:
+        return []
+    params = {"actor": actor, "agent": agent, "lim": 100}
+    sql = _lexical_query(terms, params, entity_ids=entity_ids, artifact_domain=artifact_domain,
+                         candidate_scope=candidate_scope, title_query=title_query)
+    return connection.execute_query(sql, params)
+
+
+def _lexical_query(terms, params, *, entity_ids, artifact_domain=None, candidate_scope=None,
+                   title_query=None, include_slot=False):
     predicates = ["e.ENTITY_TYPE='KNOWLEDGE'", "e.STATUS='ACTIVE'",
         "(e.EXPIRES_AT IS NULL OR e.EXPIRES_AT>CURRENT_TIMESTAMP)",
         knowledge_api.knowledge_access_predicate("e", ":actor"), knowledge_api.knowledge_access_predicate("e", ":agent")]
@@ -243,15 +262,32 @@ def _keyword_candidates(actor, agent, terms, *, entity_ids,artifact_domain=None,
         # Empty-query inventory must use valid sortable SQL on every adapter.
         relevance = "e.UPDATED_AT"
     if entity_ids is not None:
-        if not entity_ids:
-            return []
         predicates.append("e.ENTITY_ID IN (" + ",".join(f":id{i}" for i in range(len(entity_ids))) + ")")
         params.update({f"id{i}": key for i, key in enumerate(entity_ids)})
     suffix = " LIMIT :lim" if str(connection.DATABASE_DIALECT).lower() in {"pg", "postgresql"} else " FETCH FIRST :lim ROWS ONLY"
     base = ("SELECT " + knowledge_candidates.source_columns("e") + "(" + relevance
             + ") AS CHANNEL_SCORE FROM ENTITIES e WHERE " + " AND ".join(predicates))
-    sql = knowledge_candidates.query(base, params, suffix=suffix, bound=candidate_scope)
-    return connection.execute_query(sql, params)
+    return knowledge_candidates.query(base, params, suffix=suffix, bound=candidate_scope, include_slot=include_slot)
+
+
+def _hybrid_lexical(actor, agent, terms, query, *, entity_ids, **scope):
+    """Read both ranked ID lists in one snapshot, retaining each route's own limit."""
+    channels = {'keyword': [], 'title': []}
+    if entity_ids == []:
+        return channels
+    params = {'actor': actor, 'agent': agent, 'lim': 40}
+    keyword = _lexical_query(terms, params, entity_ids=entity_ids, include_slot=True, **scope)
+    title = _lexical_query([], params, entity_ids=entity_ids, title_query=query, include_slot=True, **scope)
+    # UNION ALL does not preserve the ordering of its inputs. Reapply the
+    # diversity, relevance and ID ordering before assigning reciprocal ranks.
+    sql = ("SELECT 0 AS CX_ROUTE, k.ENTITY_ID, k.CHANNEL_SCORE, k.CX_DUPLICATE_SLOT FROM (" + keyword + ") k "
+           "UNION ALL SELECT 1, t.ENTITY_ID, t.CHANNEL_SCORE, t.CX_DUPLICATE_SLOT FROM (" + title + ") t "
+           "ORDER BY 1, 4, 3 DESC, 2")
+    for raw in connection.execute_query(sql, params):
+        row = {key.lower(): value for key, value in raw.items()}
+        channel = 'title' if int(row['cx_route']) else 'keyword'
+        channels[channel].append({'entity_id': str(row['entity_id'])})
+    return channels
 
 
 def _load_candidates(actor: str, agent: str, entity_ids: list[str],*,transaction=None) -> list[dict[str, Any]]:
@@ -330,12 +366,11 @@ def _multi_route_search(actor, agent, query, *, limit, entity_ids, strategy, bou
             unavailable.append({"channel": channel, "reason": "CHANNEL_UNAVAILABLE"})
     # Text fallback keeps working when an optional index/provider is unavailable.
     # Errors from the authorized SQL route propagate; they are never NO_MATCH.
-    if terms and len(terms) <= 24 and entity_ids != [] and (strategy == "hybrid" or unavailable):
+    if terms and len(terms) <= 24 and entity_ids != [] and strategy != 'hybrid' and unavailable:
         channels["keyword"] = [{"entity_id": str(next(value for key, value in row.items() if key.lower() == "entity_id"))}
                                for row in _keyword_candidates(actor, agent, terms, entity_ids=entity_ids,**scope)][:40]
     if terms and len(terms) <= 24 and entity_ids != [] and strategy == "hybrid":
-        channels['title'] = [{"entity_id": str(next(value for key,value in row.items() if key.lower()=='entity_id'))}
-            for row in _keyword_candidates(actor,agent,[],entity_ids=entity_ids,title_query=query,**scope)][:40]
+        channels.update(_hybrid_lexical(actor, agent, terms, query, entity_ids=entity_ids, **scope))
         for channel in ("relational", "tag"):
             try:
                 channels[channel] = knowledge_signals.candidates(

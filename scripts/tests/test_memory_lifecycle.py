@@ -206,15 +206,28 @@ def test_snapshot_refresh_selects_and_replaces_inside_one_transaction(monkeypatc
 
 
 def test_snapshot_resolution_fails_closed_for_security_and_marks_expiry(monkeypatch):
+    class Reader:
+        def query(self, sql, params):
+            assert 'f.CURRENT_VERSION_ID=v.VERSION_ID' in sql
+            return [dict(version_id=key, lifecycle_state='ACTIVE') for key in ('MV-safe', 'MV-derived')]
+    monkeypatch.setattr(lifecycle.connection, "execute_transaction_callback", lambda callback: callback(Reader()))
     monkeypatch.setattr(lifecycle, "execute_query_one", lambda _sql, _params: {"snapshot_id": "MSNAP-1", "state": "ACTIVE"})
     monkeypatch.setattr(lifecycle, "execute_query", lambda _sql, _params: [
-        {"version_id": "MV-safe", "lifecycle_state": "ACTIVE", "is_expired": 0},
+        {"version_id": "MV-safe", "lifecycle_state": "ACTIVE", "is_expired": 0, "representation_type": "SOURCE"},
+        {"version_id": "MV-old", "lifecycle_state": "SUPERSEDED", "representation_type": "SOURCE"},
+        {"version_id": "MV-derived", "lifecycle_state": "ACTIVE", "representation_type": "SHORT_SUMMARY",
+         "source_version_ids_json": '["MV-old"]'},
+        {"version_id": "MV-invalid", "lifecycle_state": "ACTIVE", "representation_type": "SHORT_SUMMARY",
+         "source_version_ids_json": '[]'},
         {"version_id": "MV-quarantined", "lifecycle_state": "QUARANTINED", "is_expired": 0},
         {"version_id": "MV-expired", "lifecycle_state": "ACTIVE", "is_expired": 1},
     ])
     value = lifecycle.resolve_snapshot("MSNAP-1", continuation="HUMAN_DECISION")
     assert [item["version_id"] for item in value["members"]] == ["MV-safe"]
     assert value["security_blocked"] == [
+        {"version_id": "MV-old", "reason": "SUPERSEDED"},
+        {"version_id": "MV-derived", "reason": "SOURCE_UNAVAILABLE"},
+        {"version_id": "MV-invalid", "reason": "SOURCE_UNAVAILABLE"},
         {"version_id": "MV-quarantined", "reason": "QUARANTINED"},
         {"version_id": "MV-expired", "reason": "NOT_CURRENTLY_APPLICABLE"},
     ]

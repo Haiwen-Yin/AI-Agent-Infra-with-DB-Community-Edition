@@ -14,7 +14,7 @@ from .model_endpoint_contracts import (CapacityAlias, CapacityCancellation, Capa
                                        CapacityOrigin, CapacityOriginState, CapacityRevision, NewCapacityGroup,
                                        OperatorCapacityResolution)
 from . import agent_assets, agent_source_sync, continuity_notes, continuity_retrospectives, memory_quality
-from . import knowledge_curated
+from . import knowledge_curated, worktree_bindings, memory_extraction
 from .agent_extension_contracts import bounded_json
 from .continuity_contracts import AssemblyRequest, Contract
 from .continuity_state import ContinuityError
@@ -276,6 +276,18 @@ def install(app, require_action, schema_owner_context=nullcontext, *, prefix="/a
     def source_job_run(job_id: str, session=Depends(require_action("agents.operate"))):
         return invoke(agent_source_sync.run, session, job_id)
 
+    @router.post(root + "/works/{work_id}/worktrees")
+    def worktree_change(work_id: str, body: worktree_bindings.Change, session=Depends(require_action("workspaces.write"))):
+        return invoke(worktree_bindings.change, session, work_id, body)
+
+    @router.post(root + "/works/{work_id}/worktrees/inspect")
+    def worktree_inspect(work_id: str, body: worktree_bindings.Locator, session=Depends(require_action("workspaces.read"))):
+        return invoke(worktree_bindings.inspect_binding, session, work_id, body)
+
+    @router.post(root + "/works/{work_id}/worktrees/resume")
+    def worktree_resume(work_id: str, body: worktree_bindings.Locator, session=Depends(require_action("workspaces.read"))):
+        return invoke(worktree_bindings.resume, session, work_id, body)
+
     @router.post(root + "/works/{work_id}/notes")
     def work_note_create(work_id: str, body: continuity_notes.NewNote, session=Depends(require_action("workspaces.write"))):
         return invoke(continuity_notes.create_note, session, work_id, body)
@@ -296,9 +308,33 @@ def install(app, require_action, schema_owner_context=nullcontext, *, prefix="/a
     def work_note_state(note_id: str, body: continuity_notes.NoteState, session=Depends(require_action("workspaces.write"))):
         return invoke(continuity_notes.change_state, session, note_id, body)
 
+    @router.post(root + "/memory/extraction/history")
+    def extraction_history(body: memory_extraction.Scope, session=Depends(require_action("workspaces.read"))):
+        return invoke(memory_extraction.history, session, body)
+
+    @router.post(root + "/memory/extraction/update")
+    def extraction_update(body: memory_extraction.Update, session=Depends(require_action("workspaces.write"))):
+        return invoke(memory_extraction.update, session, body)
+
+    @router.post(root + "/memory/extraction/preview")
+    def extraction_preview(body: memory_extraction.Preview, session=Depends(require_action("workspaces.write"))):
+        return invoke(memory_extraction.preview, session, body)
+
+    @router.post(root + "/memory/extraction/submit")
+    def extraction_submit(body: memory_extraction.Submit, session=Depends(require_action("workspaces.write"))):
+        return invoke(memory_extraction.submit, session, body)
+
     @router.post(root + "/memory/time-evidence")
     def memory_time(body: BoundedBody, session=Depends(require_action("workspaces.read"))):
         return invoke(memory_quality.read_time, session, bounded_json(body.value))
+
+    @router.get(root + "/memory/{family_id}/restore-options")
+    def memory_restore_options(family_id: str, session=Depends(require_action("workspaces.write"))):
+        return invoke(memory_quality.restorable_versions, session, family_id)
+
+    @router.post(root + "/memory/{family_id}/change")
+    def memory_change(family_id: str, body: BoundedBody, session=Depends(require_action("workspaces.write"))):
+        return invoke(memory_quality.change_owned_memory, session, family_id, bounded_json(body.value))
 
     @router.post(root + "/memory/{family_id}/restore")
     def memory_restore(family_id: str, body: BoundedBody, session=Depends(require_action("workspaces.write"))):

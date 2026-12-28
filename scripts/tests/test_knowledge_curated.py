@@ -191,6 +191,34 @@ def test_shared_agent_authority_is_rechecked_in_both_phases_without_cross_call_c
     assert len(calls) == 4, 'No authority cache survives a batch call'
 
 
+def test_outer_preparation_cache_cannot_hide_revocation_during_read(store, monkeypatch):
+    doc = document()
+    source = prepare_source([doc])
+    ref = SourceRef.model_validate(curated.import_documents('owner',source,request([doc]))['imports'][0]['source'])
+    original = sync.identity_api.effective_access
+    decode = sync._resolved_source
+    revoked = False
+
+    def access(actor, action, **kwargs):
+        if action != 'knowledge.read':
+            return original(actor, action, **kwargs)
+        cache = sync.identity_api._authorization_cache_local.cache
+        return cache.setdefault((actor,action),dict(decision='DENY' if revoked else 'ALLOW',scopes=['ALL']))
+
+    def revoke(*args):
+        nonlocal revoked
+        value = decode(*args)
+        revoked = True
+        return value
+
+    monkeypatch.setattr(sync.identity_api,'effective_access',access)
+    monkeypatch.setattr(sync,'_resolved_source',revoke)
+    with sync.identity_api.cached_authorization():
+        assert sync.connection.execute_transaction_callback(
+            lambda tx:sync.resolve_source_batch(tx,'owner','domain',[ref],omit_denied=True)) == [None]
+    assert revoked
+
+
 @pytest.mark.parametrize('fault',['digest','retired','pair'])
 def test_batch_rejects_unavailable_revision_metadata_before_loading_any_cipher(store,fault):
     db,_=store

@@ -390,6 +390,8 @@ def get_family(family_id: str, *, include_history: bool = False,
     if not family:
         return None
     current = execute_query_one("SELECT * FROM CX_MEMORY_VERSIONS WHERE VERSION_ID = :version_id", {"version_id": family["current_version_id"]}) if family.get("current_version_id") else None
+    if principal_id and not current:
+        raise _safe_error()
     if principal_id and current:
         _require_memory_access(principal_id, current, purpose="RUNTIME_CONTEXT")
         from .continuity_promotions import require_memory_original_sources
@@ -412,7 +414,13 @@ def get_family(family_id: str, *, include_history: bool = False,
             for row in history:
                 try:
                     _require_memory_access(principal_id, row, purpose="AUDIT")
-                except MemoryLifecycleError:
+                    if row["version_id"] != current["version_id"]:
+                        connection.execute_transaction_callback(
+                            lambda tx, item=row: require_memory_original_sources(
+                                tx, principal_id, str(family_id), str(item["version_id"]), item
+                            )
+                        )
+                except (MemoryLifecycleError, PermissionError, ContinuityConflict):
                     continue
                 visible.append(row)
             history = visible
@@ -471,7 +479,9 @@ def create_family(request_value: Mapping[str, Any] | VersionRequest, *, actor: s
     return commit(_transaction) if _transaction is not None else execute_transaction_callback(commit)
 
 
-def create_successor(family_id: str, expected_version_id: str, request_value: Mapping[str, Any] | VersionRequest, *, actor: str, idempotency_key: Optional[str] = None, lifecycle_state: str = "ACTIVE") -> dict[str, Any]:
+def create_successor(family_id: str, expected_version_id: str, request_value: Mapping[str, Any] | VersionRequest, *,
+                     actor: str, idempotency_key: Optional[str] = None, lifecycle_state: str = "ACTIVE",
+                     transaction: Any = None) -> dict[str, Any]:
     request = _request(request_value)
     next_state = _normal(lifecycle_state, LIFECYCLE_STATES, "lifecycle_state")
     version_id = _id("MV")
@@ -498,7 +508,7 @@ def create_successor(family_id: str, expected_version_id: str, request_value: Ma
         _relation(tx, expected_version_id, version_id, "SUPERSEDES", deterministic=True, actor=actor)
         _outbox(tx, "FAMILY", family_id, "CURRENT_VERSION_CHANGED", {"family_id": family_id, "previous_version_id": expected_version_id, "version_id": version_id, "lifecycle_state": next_state, "idempotency_key": idempotency_key})
         return {"family_id": family_id, "version_id": version_id, "version_number": number, "lifecycle_state": next_state}
-    return execute_transaction_callback(commit)
+    return commit(transaction) if transaction is not None else execute_transaction_callback(commit)
 
 
 def mark_unavailable(family_id: str, *, actor: str, reason: str, expected_version_id: Optional[str] = None) -> dict[str, Any]:
@@ -687,6 +697,8 @@ def select_representations(principal_id: str, version_ids: Iterable[str], *, pur
                         # Legacy readers/fixtures without the additive column
                         # retain their existing behavior until migration.
                         valid.append(representation); continue
+                    if not source_ids and representation.get('representation_type') != 'SOURCE':
+                        continue
                     try:
                         for source_id in source_ids:
                             source=lineage_versions.get(source_id)
@@ -870,6 +882,8 @@ def _select_snapshot_members(reader: Any, *, token_budget: int, limit: int = 200
                     representation_type=representation.get('representation_type'))
                 if source_ids is None:
                     valid.append(representation); continue
+                if not source_ids and representation.get('representation_type') != 'SOURCE':
+                    continue
                 try:
                     for source_id in source_ids:
                         source=lineage_versions.get(source_id)
@@ -1031,6 +1045,49 @@ def refresh_snapshot(snapshot_id: str, *, actor: str, token_budget: int = 2048,
     return execute_transaction_callback(commit)
 
 
+def _snapshot_sources(rows, snapshot):
+    from .continuity_sources import read_ids
+    from .continuity_promotions import require_memory_original_sources
+    from .continuity_state import ContinuityError
+    from .memory_quality import applicable_sql
+    required = {}
+    for row in rows:
+        kind = row.pop('representation_type', None)
+        ids = _representation_source_ids(row.pop('source_version_ids_json', None), representation_type=kind)
+        if kind != 'SOURCE' and not ids:
+            required[row['version_id']] = None
+        else:
+            required[row['version_id']] = [row['version_id'], *(ids or [])]
+    identifiers = list(dict.fromkeys(key for group in required.values() if group for key in group))
+
+    def check(tx):
+        permitted = set()
+        for start in range(0, len(identifiers), 500):
+            versions = read_ids(tx,
+                "SELECT v.VERSION_ID,v.FAMILY_ID,v.LIFECYCLE_STATE,v.CLASSIFICATION,v.SECURITY_DOMAIN_ID,"
+                "v.OWNER_PRINCIPAL_ID,v.MEMORY_SCOPE FROM CX_MEMORY_VERSIONS v JOIN CX_MEMORY_FAMILIES f "
+                "ON f.FAMILY_ID=v.FAMILY_ID AND f.CURRENT_VERSION_ID=v.VERSION_ID WHERE v.VERSION_ID IN ({ids}) "
+                "AND (v.VALID_UNTIL IS NULL OR v.VALID_UNTIL>CURRENT_TIMESTAMP) AND " + applicable_sql(),
+                identifiers[start:start + 500])
+            for item in versions:
+                if item['lifecycle_state'] not in ORDINARY_VISIBLE_STATES:
+                    continue
+                actor = snapshot.get('principal_id')
+                if actor:
+                    try:
+                        _require_memory_access(actor, item, purpose='RUNTIME_CONTEXT',
+                            agent_instance_id=snapshot.get('agent_instance_id'),
+                            agent_fencing_token=snapshot.get('agent_fencing_token'))
+                        require_memory_original_sources(tx, actor, item['family_id'], item['version_id'], item)
+                    except (MemoryLifecycleError, PermissionError, ContinuityError):
+                        continue
+                permitted.add(item['version_id'])
+        return permitted
+
+    allowed = connection.execute_transaction_callback(check) if identifiers else set()
+    return {key for key, sources in required.items() if sources and allowed.issuperset(sources)}
+
+
 def resolve_snapshot(snapshot_id: str, *, continuation: str = "PAUSE") -> dict[str, Any]:
     """Resolve a pinned context against immediate security and expiry state.
 
@@ -1059,28 +1116,25 @@ def resolve_snapshot(snapshot_id: str, *, continuation: str = "PAUSE") -> dict[s
     from .memory_quality import applicable_sql
     rows = execute_query(
         "SELECT m.FAMILY_ID,m.VERSION_ID,m.REPRESENTATION_ID,m.SELECTED_TOKENS,v.LIFECYCLE_STATE,v.SECURITY_DOMAIN_ID,v.VALID_UNTIL,"
+        "r.REPRESENTATION_TYPE,r.SOURCE_VERSION_IDS_JSON,"
         "CASE WHEN (v.VALID_UNTIL IS NOT NULL AND v.VALID_UNTIL <= CURRENT_TIMESTAMP) OR NOT ("+applicable_sql()+") THEN 1 ELSE 0 END AS IS_EXPIRED "
         "FROM CX_MEMORY_SNAPSHOT_MEMBERS m JOIN CX_MEMORY_VERSIONS v ON v.VERSION_ID=m.VERSION_ID "
+        "LEFT JOIN CX_MEMORY_REPRESENTATIONS r ON r.REPRESENTATION_ID=m.REPRESENTATION_ID AND r.VERSION_ID=m.VERSION_ID "
+        "AND r.VALIDATION_STATE='VALID' "
         "WHERE m.SNAPSHOT_ID=:snapshot_id ORDER BY m.SELECTION_RANK",
         {"snapshot_id": snapshot_id},
     )
     allowed, security_blocked, stale = [], [], []
+    readable = _snapshot_sources(rows, snapshot)
     for row in rows:
         state = str(row.get("lifecycle_state") or "").upper()
         expired = int(row.get("is_expired") or 0) == 1
-        if state in {"QUARANTINED", "UNAVAILABLE", "ARCHIVED", "EXPIRED"} or expired:
+        if state not in ORDINARY_VISIBLE_STATES or expired:
             security_blocked.append({"version_id": row["version_id"],
-                                     "reason": state if state in {"QUARANTINED", "UNAVAILABLE", "ARCHIVED", "EXPIRED"}
+                                     "reason": state if state not in ORDINARY_VISIBLE_STATES
                                      else "NOT_CURRENTLY_APPLICABLE"})
-        elif principal_id and row.get("security_domain_id"):
-            domain_member = execute_query_one(
-                "SELECT 1 AS MEMBER FROM CX_DOMAIN_MEMBERS WHERE SECURITY_DOMAIN_ID=:domain_id AND PRINCIPAL_ID=:principal_id AND STATUS='ACTIVE'",
-                {"domain_id": row["security_domain_id"], "principal_id": principal_id},
-            )
-            if not domain_member:
-                security_blocked.append({"version_id": row["version_id"], "reason": "DOMAIN_REVOKED"})
-        elif expired:
-            stale.append({"version_id": row["version_id"], "reason": "EXPIRED"})
+        elif row['version_id'] not in readable:
+            security_blocked.append({"version_id": row["version_id"], "reason": "SOURCE_UNAVAILABLE"})
         else:
             allowed.append(dict(row))
     outcome = "READY" if not stale else mode

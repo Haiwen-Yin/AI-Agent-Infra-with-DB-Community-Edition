@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Chuanxu v5.1.3 - AI Agent Infra v5.1.3 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
+# Chuanxu v5.1.4 - AI Agent Infra v5.1.4 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
 
 set -euo pipefail
 
@@ -30,11 +30,6 @@ fi
 
 cd "$SCRIPT_DIR"
 export PYTHONPATH="$SCRIPT_DIR/scripts:$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
-PACKAGE_EDITION="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["edition"])' "$SCRIPT_DIR/build-manifest.json")"
-PACKAGE_VERSION="$("$PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$SCRIPT_DIR/build-manifest.json")"
-if [[ "$PACKAGE_EDITION" == Enterprise && "$PACKAGE_VERSION" == 5.1.1 ]]; then
-  "$PYTHON" "$SCRIPT_DIR/scripts/verify_enterprise_extensions.py"
-fi
 if [[ "${1:-start}" =~ ^(start|restart)$ && -z "${CX_CONFIG_PATH:-}" && ! -f "$SCRIPT_DIR/config.json" ]]; then
   "$SCRIPT_DIR/scripts/config_wizard.sh"
 fi
@@ -49,7 +44,7 @@ LOG_FILE="${CX_WEB_LOG_FILE:-$SCRIPT_DIR/chuanxu_web.log}"
 export CX_DATABASE_DIALECT="$DB_DIALECT"
 export CX_REQUIREMENTS_FILE="$("$PYTHON" -m lib.database_selection --requirements)"
 export CX_RUNTIME_PROFILE="$PROFILE"
-export AI_AGENT_RELEASE_DATE="2026-12-22"
+export AI_AGENT_RELEASE_DATE="2026-12-28"
 
 read_config() {
   "$PYTHON" - "$1" "$2" <<'PY'
@@ -75,6 +70,35 @@ if [[ -z "${MEMORY_SERVER_PORT:-}" ]]; then
 fi
 export MEMORY_SERVER_HOST="$HOST"
 export MEMORY_SERVER_PORT="$PORT"
+export CX_SITE_TLS_DIR="${CX_SITE_TLS_DIR:-$(dirname "${CX_CONFIG_PATH:-$SCRIPT_DIR/config.json}")/.runtime/site-tls}"
+site_tls() {
+  "$PYTHON" -c 'from lib.site_tls import main; main()' "$@"
+}
+TLS_ARGS=()
+if [[ "${1:-}" == tls ]]; then
+  shift
+  site_tls "$@"
+  exit
+fi
+if [[ "${1:-}" =~ ^(start|restart|status|config)$ ]]; then
+  unset CX_TLS_CERT CX_TLS_NAME
+  settings="$(site_tls launch)" || exit 1
+  mapfile -t tls <<<"$settings"
+  case "${tls[0]}" in
+    auto|managed)
+      TLS_ARGS=(--ssl-certfile "${tls[1]}" --ssl-keyfile "${tls[2]}")
+      export CX_WEB_SECURE_COOKIE=1 CX_TLS_NAME="${tls[3]}" CX_TLS_CERT="${tls[1]}"
+      PORT="${tls[4]}"
+      export MEMORY_SERVER_PORT="$PORT"
+      ;;
+    proxy)
+      HOST=127.0.0.1
+      export MEMORY_SERVER_HOST="$HOST" CX_WEB_SECURE_COOKIE=1
+      ;;
+    http) ;;
+    *) exit 1 ;;
+  esac
+fi
 
 is_running() {
   [[ -f "$PID_FILE" ]] || return 1
@@ -85,9 +109,20 @@ is_running() {
 
 health_ready() {
   "$PYTHON" - "$HOST" "$PORT" <<'PY' >/dev/null 2>&1
-import sys, urllib.request
+import http.client, os, ssl, sys
 host, port = sys.argv[1:]
-urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1).read()
+client = http.client.HTTPConnection("127.0.0.1" if host in ("0.0.0.0","::") else host, int(port), timeout=1)
+client.connect()
+if os.environ.get("CX_TLS_CERT"):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(os.environ["CX_TLS_CERT"])
+    ctx.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
+    client.sock = ctx.wrap_socket(client.sock, server_hostname=os.environ["CX_TLS_NAME"])
+client.request("GET", "/api/health")
+response = client.getresponse()
+if response.status != 200:
+    sys.exit(1)
+response.read()
 PY
 }
 
@@ -135,9 +170,9 @@ start_server() {
     echo "FastAPI and Uvicorn are not installed for the selected Python. Run scripts/install_offline.sh with the same Python 3.14+ interpreter, then retry." >&2
     exit 1
   fi
-  echo "Starting Chuanxu v5.1.3 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
+  echo "Starting Chuanxu v5.1.4 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
   setsid nohup "$PYTHON" -m uvicorn web_app:app --host "$HOST" --port "$PORT" \
-    --no-proxy-headers --no-access-log >>"$LOG_FILE" 2>&1 &
+    "${TLS_ARGS[@]}" --no-proxy-headers --no-access-log >>"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"
   for _ in {1..40}; do
     if is_running; then
@@ -181,5 +216,5 @@ case "${1:-status}" in
     echo "log=$LOG_FILE"
     ;;
   log) tail -50 "$LOG_FILE" 2>/dev/null || true ;;
-  *) echo "Usage: $0 {start|stop|restart|status|config|log}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {start|stop|restart|status|config|log|tls}" >&2; exit 2 ;;
 esac

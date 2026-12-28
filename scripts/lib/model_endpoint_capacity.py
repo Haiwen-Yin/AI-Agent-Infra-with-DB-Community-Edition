@@ -267,10 +267,11 @@ def _state(tx, admission_id):
 def _view(tx, record, *, replayed=False):
     attempt = tx.query_one("SELECT ATTEMPT_ID FROM CX_MODEL_CAP_ATTEMPTS WHERE ADMISSION_ID=:admission_id", {"admission_id": record["admission_id"]})
     value = {key: record[key] for key in (
-        "admission_id", "group_id", "origin_id", "status", "version", "fencing_token", "lease_until_ms",
+        "admission_id", "group_id", "origin_id", "profile_id", "profile_version", "model_id",
+        "status", "version", "fencing_token", "lease_until_ms",
         "queue_until_ms", "overall_until_ms", "cancel_state", "finish_code", "policy_revision",
     )}
-    for key in ("version", "fencing_token", "lease_until_ms", "queue_until_ms", "overall_until_ms", "policy_revision"):
+    for key in ("version", "profile_version", "fencing_token", "lease_until_ms", "queue_until_ms", "overall_until_ms", "policy_revision"):
         value[key] = int(value[key]) if value[key] is not None else None
     return value | {"attempt_id": attempt["attempt_id"] if attempt else None, "replayed": replayed,
                    "occupies_capacity": record["status"] in OCCUPIED}

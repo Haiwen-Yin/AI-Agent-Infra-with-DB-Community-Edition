@@ -1,5 +1,28 @@
 # Changelog
 
+## v5.1.4 - 2026-12-28
+
+### Core updates / 核心升级
+
+- 同一任务轮次中，工具可以复用已验证的上下文准备结果。复用前核对权限、分支、来源修订和工具输入。知识检索合并关键词与标题查询，保留各自的排序和数量上限。
+- Tools can reuse validated context preparation within a task turn. Permissions, branch, source revisions and tool inputs are checked before reuse. Keyword and title retrieval share one database round trip and retain separate rankings and limits.
+
+- 企业版员工可在 Desktop 使用 Portal。只有具备 Dashboard 入口权限的员工才能按业务授权访问频道和原生 Agent 私聊。私聊记录与频道分开，归属转移不移交原所有者的历史。
+- Enterprise employees can use Portal in Desktop. Channels and private native Agent conversations require Dashboard access and current business permissions. Private history stays separate from channels and does not transfer to a new owner.
+
+- 企业版可为固定内网 IPv4 生成 HTTPS 证书，在“密码与信任”导出 Desktop 连接配置。员工通过可信渠道核对站点指纹，无需安装系统根证书。原 HTTP 网页部署保持兼容，Desktop 仅连接 HTTPS。
+- Enterprise installations can generate an HTTPS certificate for a fixed intranet IPv4 address. Export a Desktop profile from Cryptography & trust and confirm its fingerprint independently. Existing HTTP web deployments remain compatible. Desktop requires HTTPS.
+
+### Fixes / 问题修复
+
+- 修复首次配置 PostgreSQL 时数据库名写入错误字段的问题，默认端口沿用所选模板。
+- The PostgreSQL setup wizard now writes the database name to the field read by the adapter and preserves the selected template’s default port.
+
+### Upgrade / 升级
+
+- 从 v5.1.3 升级前请备份数据库、配置和密钥。升级程序复核既有迁移账本和校验值，再新增会话轮次表。
+- Back up databases, configuration and keys before upgrading from v5.1.3. The installer verifies the previous migration ledger and checksums before adding the conversation turn table.
+
 ## v5.1.3 - 2026-12-22
 
 ### Core updates / 核心升级

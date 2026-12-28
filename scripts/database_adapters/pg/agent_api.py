@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.3 - Community Edition - Agent API
+"""AI Agent Infra v5.1.4 - Community Edition - Agent API
 
 Agent registration, session management, access audit logging,
 collaboration tracking, pool management, and Admin/Agent separation support.
@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 _RUNTIME_ROLE = "ai_agent_runtime"
 
 _RUNTIME_DENY_TABLES = (
+    "cx_employee_turns",
+    "cx_worktree_bindings",
+    "cx_channel_reads",
     # Role provisioning repeats the schema-wide legacy grant on every login
     # creation and rotation. Only the platform may maintain crypto policy.
     "cx_crypto_policies", "cx_crypto_keys", "cx_crypto_rotations",

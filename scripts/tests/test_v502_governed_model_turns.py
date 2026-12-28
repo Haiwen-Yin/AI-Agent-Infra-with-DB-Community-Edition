@@ -429,6 +429,32 @@ def test_frozen_workflow_budget_fails_before_any_model_request(governed,monkeypa
     assert observed==[] and db.execute('SELECT COUNT(*) FROM CX_TASK_CONTINUITY_ATTEMPTS').fetchone()[0]==0
 
 
+@pytest.mark.parametrize("tamper", [False, True])
+def test_final_answer_requires_verified_proposal_and_remaining_budget(governed, monkeypatch, tamper):
+    db, _ = governed
+    turn, registered, _ = new_turn(governed)
+    if not tamper:
+        db.execute("UPDATE CX_MODEL_TOOL_TURNS SET TOKEN_BUDGET=2100")
+        db.commit()
+    observed = model(monkeypatch, registered)
+    with bindings.authenticated_transport(TRANSPORT):
+        assert turns.run_once("owner", turn, "worker")["status"] == "WAITING_APPROVAL"
+        action = turns.request_tool_approval("owner", turn)
+        confirm(db, action["action_id"])
+        turns.admit_approved_tool("owner", turn)
+        execute_tool(db, monkeypatch)
+        assert worker.run_worker_once("tool-worker")["status"] == "SUCCEEDED"
+        if tamper:
+            db.execute("UPDATE CX_MODEL_TOOL_STAGES SET WIRE_DIGEST=NULL WHERE PHASE='PROPOSAL'")
+            db.commit()
+            with pytest.raises(PermissionError, match="frozen proposal"):
+                turns.run_once("owner", turn, "worker")
+        else:
+            assert turns.run_once("owner", turn, "worker")["status"] == "FAILED"
+    assert len(observed) == 1
+    assert db.execute("SELECT COUNT(*) FROM CX_TASK_CONTINUITY_ATTEMPTS").fetchone()[0] == 1
+
+
 def test_duplicate_completed_proposal_reuses_queue_and_conflicting_call_id_fails(governed):
     db,_=governed
     turn,registered,_=new_turn(governed)

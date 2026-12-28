@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from typing import Any
 from . import connection, content_security, identity_api, knowledge_grounding, native_runtime, answer_planning
 from . import model_credentials
 from .agent_extension_contracts import digest, identifier, row
+
+MAX_CHAT_BYTES = 64 * 1024
 
 
 class ExpertUnavailable(PermissionError):
@@ -136,12 +140,47 @@ def set_policy(actor: str, mode: str, allow_model_supplement: bool, disclosure_p
     return connection.execute_transaction_callback(work)
 
 
+def file_profiles(configured=None):
+    permitted = set(os.environ.get("CX_PORTAL_TEXT_FILE_PROFILES", "").split()) - {""}
+    if not permitted:
+        return set()
+    configured = configured or policy()
+    if configured["mode"] != "KNOWLEDGE_FIRST" or configured["allow_model_supplement"] != "Y":
+        return set()
+    return permitted.intersection(configured["disclosure_profiles"])
+
+
+def validate_file(session, profile, message, attachment, workspace_id):
+    if (not workspace_id or workspace_id != session.get("workspace_id") or session.get("portal_read_only")
+            or not session.get("principal_id") or not session.get("agent_id")
+            or not isinstance(attachment, dict) or set(attachment) != {"name", "text", "profile_id"}
+            or attachment["profile_id"] != profile.get("profile_id") or profile.get("profile_id") not in file_profiles()):
+        raise PermissionError("File disclosure unavailable")
+    name, text = attachment["name"], attachment["text"]
+    if (not isinstance(name, str) or not re.fullmatch(r"[\w .()-]{1,96}\.txt", name, re.I)
+            or not isinstance(text, str) or not text.strip() or len(message) + len(text) > 2000
+            or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", text)
+            or len(text.encode("utf-8")) > 4096):
+        raise PermissionError("Invalid text attachment")
+    knowledge_grounding.require_reader(session["principal_id"], session["agent_id"])
+    content_security.enforce(message, "USER_INPUT")
+    content_security.enforce(text, "USER_INPUT")
+    return text
+
+
 def answer(session: dict[str, Any], message: str, profile: dict[str, Any], *, supplement: bool = False,
            entity_ids: list[str] | None = None, strategy: str = "hybrid", applicability=None,
-           selected_digest: str | None = None, expert=None) -> dict[str, Any]:
+           selected_digest: str | None = None, expert=None, attachment=None, workspace_id=None) -> dict[str, Any]:
     actor, agent = str(session.get("principal_id") or ""), str(session.get("agent_id") or "")
     content_security.enforce(message, "USER_INPUT")
     configured = policy()
+    file_args = {}
+    if attachment is not None:
+        if not supplement or not expert or workspace_expert(session) != expert:
+            raise PermissionError("File context changed")
+        file_args["attachment_text"] = validate_file(session, profile, message, attachment, workspace_id)
+        if profile["profile_id"] not in file_profiles(configured):
+            raise PermissionError("File disclosure changed")
     if selected_digest is not None:
         if (not isinstance(entity_ids, list) or len(entity_ids) != 1 or not isinstance(entity_ids[0], str)
                 or not isinstance(selected_digest, str) or len(selected_digest) != 64):
@@ -162,15 +201,19 @@ def answer(session: dict[str, Any], message: str, profile: dict[str, Any], *, su
         lang = "zh" if any("\u4e00" <= c <= "\u9fff" for c in message) else "en"
         guidance = guidance[lang] or guidance["en" if lang == "zh" else "zh"]
     planned = answer_planning.prepare(message, str(profile.get("profile_id") or ""), effective_policy, result,
-                                      **({"expert_guidance": guidance} if guidance else {}))
+                                      **file_args, **({"expert_guidance": guidance} if guidance else {}))
     citations, source = planned["citations"], planned["answer_source"]
     reply = planned["knowledge_reply"]
+    if file_args and reply is not None:
+        raise PermissionError("File cannot be included in this answer")
     model_request_id = None
     if reply is None:
         binding = model_credentials.capture(actor, session=session)
         request_id = identifier('PMA')
         frozen_policy = digest(configured)
         def reauthorize(tx, admission):
+            if file_args and profile["profile_id"] not in file_profiles(policy(transaction=tx)):
+                raise PermissionError("File disclosure changed")
             if expert and workspace_expert(session, tx) != expert:
                 raise ExpertUnavailable()
             _recheck_profile(tx, profile)

@@ -9,6 +9,7 @@
 .ops-fleet meter::-webkit-meter-bar {background:#325669;border:none}
 .ops-fleet meter::-webkit-meter-optimum-value {background:linear-gradient(90deg,#259abb,#69f2d1)}
 .wallboard-page .wallboard-metrics,.monitor-overview>.metric-grid {grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr))}
+@media(min-width:1100px){.metric-grid.background-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:850px){.ops-fleet {grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:460px){.ops-fleet {grid-template-columns:1fr}}
 .ops-actions .wallboard-freshness {align-self:center}

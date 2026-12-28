@@ -1245,7 +1245,8 @@ function PageView({
   if (page === "workspaces")
     return <WorkspacesAndContinuity lang={lang} me={me} capabilities={capabilities} text={text} onNotice={onNotice} />;
   if (page === "memory")
-    return <MemoryLifecyclePage lang={lang} text={text} onNotice={onNotice} />;
+    return <MemoryLifecyclePage lang={lang} text={text} onNotice={onNotice}
+      canRestore={canAction(capabilities, "memory.write") && canAction(capabilities, "workspaces.write")} />;
   if (page === "specs")
     return <SddWorkbench lang={lang} text={text} onNotice={onNotice} />;
   if (page === "graph")
@@ -2285,7 +2286,7 @@ function DeploymentModelsPage({
       <div className="metric-grid">
         <InfoPanel title={text("向量就绪状态", "Embedding readiness")} text={text}><strong className="metric-value">{displayRowValue(lang, readiness.state || "UNCONFIGURED")}</strong><p className="cx-form-hint">{text("只有已验证且可写的空间可以写入和参与向量检索。", "Only verified writable spaces can accept vectors or participate in vector retrieval.")}</p></InfoPanel>
         <InfoPanel title={text("默认空间", "Default space")} text={text}><strong className="metric-value metric-identifier">{String(readiness.space_key || "-")}</strong><p className="cx-form-hint metric-metadata">{text("配置", "Profile")}: {String(readiness.profile_key || "-")} · {text("维度", "Dimension")}: {String(readiness.dimension || "-")}<br />{text("空间 ID", "Space ID")}: <code>{String(readiness.space_id || "-")}</code><br />{text("契约 ID", "Contract ID")}: <code>{String(readiness.contract_id || "-")}</code></p></InfoPanel>
-        <InfoPanel title={text("队列", "Queue")} text={text}><strong className="metric-value">{String(payload.readiness?.queue?.pending || 0)}</strong><p className="cx-form-hint">{text("待处理或已租约的重嵌入任务。", "Pending or leased re-embedding jobs.")}</p></InfoPanel>
+        <InfoPanel title={text("队列", "Queue")} text={text}><strong className="metric-value">{String(payload.readiness?.queue?.pending ?? "—")}</strong><p className="cx-form-hint">{text("待处理或已租约的重嵌入任务。", "Pending or leased re-embedding jobs.")}</p></InfoPanel>
       </div>
       {canManage && !embeddingDeployed && <InfoPanel title={text("配置统一 Embedding", "Configure platform Embedding")} text={text}>
         <div className="automation-boundary" role="status"><ShieldCheck size={14} />{text("标准流程：测试成功后自动识别维度并完成配置；不存在后续手工创建契约、空间、绑定或迁移任务的步骤。", "Standard flow: a successful test discovers the dimension and completes activation automatically; there is no later manual Contract, Space, Binding, or migration step.")}</div>
@@ -2606,11 +2607,237 @@ function NativeAgentsPage({
   </>;
 }
 
+function ExtractionPolicy({ text }: { text: (zh: string, en: string) => string }) {
+  const pending = useRef<{ signature: string; key: string } | null>(null);
+  const [scope, setScope] = useState("PERSONAL");
+  const [record, setRecord] = useState<Row | null>(null);
+  const [operation, setOperation] = useState("");
+  const [preview, setPreview] = useState<Row | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const current = record?.items?.[0];
+  const fields = (record?.items || []) as Row[];
+  const labels: Record<string, string> = {
+    PERSONAL: text("个人", "Personal"), PROJECT: text("项目", "Project"), TEAM: text("团队", "Team"),
+    BIND: text("保存新规则", "Save new rule"), REVOKE: text("撤销绑定", "Revoke binding"),
+    ROLLBACK: text("回退到历史规则", "Restore earlier rule"), PREVIEW: text("预览提取", "Preview extraction"),
+    FINDING: text("发现", "Finding"), VALIDATION: text("验证", "Validation"),
+    REJECTED_APPROACH: text("已否决方案", "Rejected approach"),
+    FACT: text("事实", "Fact"), EPISODIC: text("事件", "Event"), PREFERENCE: text("偏好", "Preference"),
+    DECISION: text("决策", "Decision"), PROCEDURAL: text("流程", "Procedure"),
+  };
+  const options = (keys: string[]) => keys.map(key => <option key={key} value={key}>{labels[key]}</option>);
+  const clear = () => { setRecord(null); setOperation(""); setPreview(null); setMessage(""); setError(""); };
+  const request = (action: string, body: Row) => api<Row>("/api/agent-extensions/memory/extraction/" + action,
+    { method: "POST", body: JSON.stringify(body), cache: "no-store" });
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const target = { scope, security_domain_id: data.security_domain_id, ...(scope === "PROJECT" ? { workspace_id: data.workspace_id } : {}) };
+    const base = { ...record?.target, expected_version: record?.version };
+    const read = event.currentTarget.name === "policyLookup";
+    setBusy(true); setError(""); setMessage("");
+    try {
+      if (read) {
+        clear();
+        setRecord({ ...await request("history", target), target });
+      } else if (operation === "PREVIEW") {
+        if (!preview) {
+          const result = await request("preview", { ...base, note_id: data.note_id });
+          setPreview(result);
+        } else {
+          const signature = JSON.stringify([preview.preview_digest, data.reason]);
+          if (pending.current?.signature !== signature) pending.current = { signature, key: newRequestId() };
+          const result = await request("submit", { ...base, note_id: data.note_id, reason: data.reason,
+            preview_digest: preview.preview_digest, idempotency_key: pending.current.key });
+          pending.current = null;
+          setMessage(text("已提交复核", "Submitted for review") + " · " + result.candidate_id);
+          setPreview(null); setOperation("");
+        }
+      } else if (operation) {
+        const baseTarget = record?.target;
+        await request("update", { ...base, operation, reason: data.reason,
+          ...(operation === "BIND" ? { rule: { note_type: data.note_type, memory_type: data.memory_type, max_chars: Number(data.max_chars) } } : {}),
+          ...(operation === "ROLLBACK" ? { restore_version: Number(data.restore_version) } : {}) });
+        clear();
+        setRecord({ ...await request("history", baseTarget), target: baseTarget });
+        setMessage(text("规则版本已更新。", "Policy version updated."));
+      }
+    } catch {
+      setPreview(null);
+      setError(text("操作未确认。请重新读取规则，核对版本、权限和便笺是否符合条件。", "Action unconfirmed. Reload the policy and check the version, permissions and note eligibility."));
+    } finally { setBusy(false); }
+  }
+  return <InfoPanel title={text("记忆提取规则", "Memory extraction rules")} text={text}>
+    <p className="cx-form-hint">{text("个人规则仅本人使用。团队按安全域划分，项目还需核对工作区。共享规则由域管理员维护。提取仅创建待审核候选。", "Personal rules are private. Teams follow security domains. Projects also require workspace access. Domain administrators manage shared rules. Extraction creates a pending candidate.")}</p>
+    <form name="policyLookup" className="configuration-form" onSubmit={submit} onChange={clear}>
+      <label className="workbench-field">{text("规则范围", "Rule scope")}
+        <select name="scope" value={scope} disabled={busy} onChange={e => setScope(e.target.value)}>{options(["PERSONAL", "PROJECT", "TEAM"])}</select></label>
+      <label className="workbench-field">{text("安全域编号", "Security domain ID")}<input required name="security_domain_id" maxLength={128} disabled={busy} /></label>
+      {scope === "PROJECT" && <label className="workbench-field">{text("项目工作区编号", "Project workspace ID")}<input name="workspace_id" maxLength={128} required disabled={busy} /></label>}
+      <div className="workbench-field workbench-action"><button className="small-button" disabled={busy}>{text("读取规则", "Load rules")}</button></div>
+    </form>
+    {busy && <PageLoading text={text} />}
+    {message && <p role="status">{message}</p>}
+    {error && <p role="alert">{error}</p>}
+    {record && <>
+      <DataTable headers={[text("版本", "Version"), text("操作", "Action"), text("便笺类型", "Note type"), text("记忆类型", "Memory type"), text("正文字符上限", "Body limit")]}
+        rows={fields.map(item => [item.version, labels[item.operation], labels[item.rule?.note_type] || "—",
+          labels[item.rule?.memory_type] || "—", item.rule?.max_chars || "—"])}
+        empty={text("该范围暂无绑定。", "No binding in this scope.")} text={text} />
+      <form name="policyAction" className="configuration-form" onSubmit={submit}>
+        <label className="workbench-field">{text("操作", "Action")}
+          <select name="operation" value={operation} required disabled={busy} onChange={e => { setOperation(e.target.value); setPreview(null); setMessage(""); setError(""); }}>
+            <option value="">{text("选择操作", "Select an action")}</option>
+            {options(["BIND", ...(current?.rule ? ["PREVIEW", "REVOKE"] : []), ...(fields.slice(1).some(r => r.rule) ? ["ROLLBACK"] : [])])}
+          </select></label>
+        {operation === "BIND" && <>
+          <label className="workbench-field">{text("便笺类型", "Note type")}<select name="note_type" disabled={busy}>{options(["FINDING", "VALIDATION", "REJECTED_APPROACH"])}</select></label>
+          <label className="workbench-field">{text("记忆类型", "Memory type")}<select name="memory_type" disabled={busy}>{options(["FACT", "EPISODIC", "PREFERENCE", "DECISION", "PROCEDURAL"])}</select></label>
+          <label className="workbench-field">{text("正文字符上限", "Body limit")}<input required name="max_chars" type="number" min="1" max="4000" defaultValue="1000" disabled={busy} /></label>
+        </>}
+        {operation === "ROLLBACK" && <label className="workbench-field">{text("历史版本", "Earlier version")}
+          <select name="restore_version" required disabled={busy}>{fields.slice(1).filter(r => r.rule).map(r => <option key={r.version}>{r.version}</option>)}</select></label>}
+        {operation === "PREVIEW" && <label className="workbench-field">{text("便笺编号", "Note ID")}<input required name="note_id" maxLength={128} disabled={busy} onChange={() => setPreview(null)} /></label>}
+        {preview && <div className="template-guidance"><strong>{preview.content.title}</strong><p>{preview.content.body}</p>
+          <small>{text("来源修订", "Source revision")} {preview.source.revision_id} · {text("规则版本", "Rule version")} {preview.version}</small></div>}
+        {operation && (operation !== "PREVIEW" || preview) && <label className="workbench-field">{text("原因", "Reason")}<input required name="reason" maxLength={900} disabled={busy} /></label>}
+        {operation && <div className="workbench-field workbench-action"><button className="primary-button" disabled={busy}>
+          {preview ? text("提交候选复核", "Submit for review") : labels[operation]}</button></div>}
+      </form>
+    </>}
+  </InfoPanel>;
+}
+
+function MemoryRestore({ familyId, selected, text, onRestored }: {
+  familyId: string;
+  selected: Row | null;
+  text: (zh: string, en: string) => string;
+  onRestored: (action: string) => void;
+}) {
+  const path = `/api/agent-extensions/memory/${encodeURIComponent(familyId)}`;
+  const selectedVersion = selected?.version_id;
+  const history = usePageResource<Row>(path + "/restore-options", api, {});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef<{ signature: string; key: string } | null>(null);
+  const versions = listPayload(history.data, ["items"]);
+  const [action, setAction] = useState("");
+
+  async function change(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !action || !selectedVersion || selectedVersion !== history.data.current_version_id) return;
+    const form = new FormData(event.currentTarget);
+    const value = {
+      action, expected_version_id: selectedVersion, reason: String(form.get("changeReason") || "").trim(),
+      ...(action === "EDIT" ? { title: form.get("title"), body: form.get("body") } : {}),
+    };
+    setBusy(true);
+    setError("");
+    try {
+      await api(path + "/change", { method: "POST", body: JSON.stringify({ value }) });
+      onRestored(action);
+    } catch {
+      setError(text("变更未确认，请刷新并核对版本、内容和权限。", "Change unconfirmed. Refresh and check the version, content and permissions."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restore(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || !history.data.current_version_id) return;
+    const form = new FormData(event.currentTarget);
+    const value = {
+      expected_version_id: history.data.current_version_id,
+      historical_version_id: String(form.get("version") || ""),
+      reason: String(form.get("reason") || "").trim(),
+    };
+    if (!value.reason || !value.historical_version_id) return;
+    const signature = JSON.stringify(value);
+    if (pending.current?.signature !== signature) pending.current = { signature, key: newRequestId() };
+    setBusy(true);
+    setError("");
+    try {
+      await api(path + "/restore", { method: "POST", body: JSON.stringify({
+        value: { ...value, idempotency_key: pending.current.key },
+      }) });
+      pending.current = null;
+      onRestored("RESTORE");
+    } catch {
+      setError(text("恢复未确认，请刷新并核对当前版本和权限。", "Restore unconfirmed. Refresh and check the current version and access."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+  {history.data.can_change && selectedVersion && !history.loading && !history.error && !error &&
+    <InfoPanel title={text("管理我的记忆", "Manage my memory")} text={text}>
+      {selectedVersion !== history.data.current_version_id ?
+        <p role="alert">{text("当前版本已变化，请刷新记忆库后重新选择。", "The version changed. Refresh the library and select again.")}</p> :
+        <form className="configuration-form" onSubmit={change}>
+          <label className="workbench-field"><span>{text("操作", "Action")}</span>
+            <select name="changeAction" value={action} onChange={e => setAction(e.target.value)} disabled={busy}>
+              <option value="">{text("选择操作", "Select an action")}</option>
+              <option value="EDIT">{text("修订", "Edit")}</option>
+              <option value="FORGET">{text("遗忘", "Forget")}</option>
+            </select>
+          </label>
+          {action === "EDIT" && <>
+            <label className="workbench-field"><span>{text("新标题", "New title")}</span>
+              <input required name="title" defaultValue={selected?.title} maxLength={500} disabled={busy} /></label>
+            <label className="workbench-field"><span>{text("完整替换正文", "Full replacement text")}</span>
+              <textarea required name="body" defaultValue={selected?.body_text ?? selected?.content} rows={5} maxLength={16000} disabled={busy} /></label>
+          </>}
+          {action === "FORGET" && <label className="workbench-field">
+            <span>{text("确认停止召回。历史仍保留，可凭条目编号申请恢复。", "Stop recall and keep history for authorized recovery using the memory ID.")}</span>
+            <input type="checkbox" required disabled={busy} /></label>}
+          {action && <>
+            <label className="workbench-field"><span>{text("操作原因", "Reason")}</span>
+              <input name="changeReason" required maxLength={1000} disabled={busy} /></label>
+            <div className="workbench-field workbench-action"><button className="primary-button" disabled={busy}>
+              {action === "FORGET" ? text("确认遗忘", "Confirm forgetting") : text("保存修订", "Save revision")}
+            </button></div>
+          </>}
+        </form>}
+    </InfoPanel>}
+  <InfoPanel title={text("恢复历史版本", "Restore an earlier version")} text={text}>
+    {history.loading ? <PageLoading text={text} /> : history.error || error ?
+      <div role="alert">
+        {error || text("无法读取可恢复版本。", "Unable to load available versions.")}
+        <button className="small-button" onClick={() => { setError(""); history.reload(); }}>{text("刷新", "Refresh")}</button>
+      </div> : !versions.length ?
+      <p className="cx-form-hint">{text("暂无可恢复的历史版本。", "No earlier versions are available.")}</p> :
+      <form className="configuration-form" onSubmit={restore}>
+        <label className="workbench-field"><span>{text("历史版本", "Earlier version")}</span>
+          <select name="version" required defaultValue="" disabled={busy}>
+            <option value="">{text("选择版本", "Select a version")}</option>
+            {versions.map(item => <option key={item.version_id} value={item.version_id}>
+              {item.version_number} · {item.title} · {item.created_at}
+            </option>)}
+          </select>
+        </label>
+        <label className="workbench-field"><span>{text("恢复原因", "Reason for restoring")}</span>
+          <input name="reason" required pattern=".*\S.*" maxLength={1000} disabled={busy} />
+        </label>
+        <div className="workbench-field workbench-action">
+          <button className="primary-button" disabled={busy}>{text("恢复为新版本", "Restore as new version")}</button>
+          <small>{text("保留现有历史并记录操作原因。", "Keeps the existing history and records your reason.")}</small>
+        </div>
+      </form>}
+  </InfoPanel></>;
+}
+
 function MemoryLifecyclePage({
   lang,
   text,
   onNotice,
+  canRestore,
 }: {
+  canRestore: boolean;
   lang: Lang;
   text: (zh: string, en: string) => string;
   onNotice: (value: string) => void;
@@ -2622,6 +2849,8 @@ function MemoryLifecyclePage({
     "overview",
   );
   const [selected, setSelected] = useState<Row | null>(null);
+  const [receipt, setReceipt] = useState("");
+  const [recoveryId, setRecoveryId] = useState("");
   const [libraryMode, setLibraryMode] = useUrlState<"list" | "graph">(
     "library",
     ["list", "graph"],
@@ -2705,9 +2934,36 @@ function MemoryLifecyclePage({
     </>}
     {view === "chain" && <>
       <InfoPanel title={text("记忆链", "Memory chain")} text={text}><p className="cx-form-hint">{text("链路使用有界关系遍历。推断关系是证据，不构成授权或事实权威。", "Chains use bounded traversal. Inferred relations are evidence, not authority or authorization.")}</p></InfoPanel>
-      <label>{text("记忆条目", "Memory")}<select aria-label={text("记忆条目", "Memory")} value={selected?.family_id || ""} onChange={(event) => { const item = nodes.find((node: Row) => node.family_id === event.target.value); if (item) void openChain(item); }}><option value="">{text("请选择记忆", "Select a memory")}</option>{nodes.map((node: Row) => <option key={node.id} value={node.family_id}>{node.title || node.label}</option>)}</select></label>
+      <label className="workbench-field">{text("记忆条目", "Memory")}<select aria-label={text("记忆条目", "Memory")} value={selected?.family_id || ""} onChange={(event) => {
+        setRecoveryId("");
+        setSelected(nodes.find((node: Row) => node.family_id === event.target.value) || null);
+      }}><option value="">{text("请选择记忆", "Select a memory")}</option>{nodes.map((node: Row) => <option key={node.id} value={node.family_id}>{node.title || node.label}</option>)}</select></label>
       <NetworkGraph nodes={(chainData.nodes || []).map((node: Row) => ({ ...node, id: node.version_id, label: node.title, entity_type: "MEMORY" }))} edges={(chainData.relations || []).map((item: Row) => ({ id: item.relation_id, from: item.source_version_id, to: item.target_version_id, label: item.relation_type, value: item.confidence || 1 }))} lang={lang} title={selected?.title || text("选择一条记忆", "Select a memory")} loading={chain.loading} text={text} onSelect={() => undefined} compact showFilters />
     </>}
+    {view === "chain" && canRestore && !selected?.family_id &&
+      <InfoPanel title={text("查找已遗忘的记忆", "Find a forgotten memory")} text={text}>
+        {receipt && <p role="status">{text("请保存条目编号", "Save the memory ID")} <code>{receipt}</code></p>}
+        <form className="configuration-form" key={receipt} onSubmit={event => {
+          event.preventDefault();
+          setRecoveryId(String(new FormData(event.currentTarget).get("family") || "").trim());
+        }}>
+          <label className="workbench-field"><span>{text("条目编号", "Memory ID")}</span>
+            <input name="family" required maxLength={128} defaultValue={receipt} /></label>
+          <div className="workbench-field workbench-action"><button className="small-button">{text("查看历史", "View history")}</button></div>
+        </form>
+      </InfoPanel>}
+    {view === "chain" && canRestore && (selected?.family_id || recoveryId) && <MemoryRestore key={selected?.family_id || recoveryId}
+      familyId={String(selected?.family_id || recoveryId)} selected={selected} text={text} onRestored={action => {
+        const family = selected?.family_id || recoveryId;
+        setSelected(current => current?.family_id === family ? null : current);
+        setRecoveryId(current => current === family ? "" : current);
+        if (action === "FORGET") setReceipt(family);
+        else setReceipt(current => current === family ? "" : current);
+        inventory.reload();
+        onNotice(action === "RESTORE" ? text("记忆已恢复为新版本。", "Memory restored as a new version.") :
+          action === "EDIT" ? text("已保存新版本。", "Revision saved.") : text("已遗忘，请保存条目编号。", "Forgotten. Save the memory ID."));
+      }} />}
+    {view === "jobs" && canRestore && <ExtractionPolicy text={text} />}
     {view === "workbench" && <div className="cx-memory-workbench">
       <InfoPanel title={text("受控候选", "Governed candidate")} text={text}>
         <p className="cx-form-hint">{text("候选只进入复核队列，不会自动替换当前记忆。置信度仅用于排序，范围为 0 至 1。", "Candidates enter review only and never replace current Memory automatically. Confidence ranks review priority from 0 to 1.")}</p>
@@ -6184,6 +6440,35 @@ function AuditPage({
   );
 }
 
+function BackgroundHealth({ health, text }: { health?: Row; text: (zh: string, en: string) => string }) {
+  if (!health) return null;
+  const state = health.state === "DEGRADED" ? text("后台降级", "Background degraded")
+    : health.state === "AVAILABLE" ? text("队列正常", "Queues healthy") : text("状态未知", "Status unknown");
+  const signals = [
+    [text("未完成作业", "Open jobs"), health.pending],
+    [text("最久排队（秒）", "Oldest wait (s)"), health.oldest_seconds],
+    [text("过期租约", "Expired leases"), health.expired],
+    [text("过期发送待对账", "Expired dispatches to reconcile"), health.unresolved],
+    [text("缺少目标空间的作业", "Jobs missing a target space"), health.missing_space],
+    [text("已重领的在途作业", "Reclaimed open jobs"), health.reclaimed],
+    [text("最近检索（毫秒）", "Last search (ms)"), health.last_search_ms],
+    [text("准备复用命中", "Preparation hits"), health.reuse_hits],
+    [text("工具预算拒绝", "Tool budget denials"), health.budget_rejections],
+  ];
+  return <InfoPanel title={text("记忆与向量作业", "Memory and embedding jobs")} text={text}>
+    <strong role="status" className={health.state === "DEGRADED" ? "wallboard-freshness stale" : ""}>{state}</strong>
+    <div className="metric-grid background-metrics">
+      {signals.map(([label, value]) => <div className="metric" key={label}>
+        <span>{label}</span><strong>{value ?? "—"}</strong>
+      </div>)}
+    </div>
+    <p className="cx-form-hint">{text(
+      "检索、复用和预算统计取近 24 小时最新 100 条相关事件。缺少观测时显示 —。",
+      "Search, reuse and budget metrics cover the latest 100 relevant events in 24 hours. Missing observations show —.",
+    )}</p>
+  </InfoPanel>;
+}
+
 function MonitorPage({
   lang,
   capabilities,
@@ -6302,6 +6587,7 @@ function MonitorPage({
               </div>
             ))}
           </div>
+          <BackgroundHealth health={data.background} text={text} />
           <details className="ops-boundary"><summary>{text("稳定能力与运行边界","Capabilities and runtime boundaries")}</summary>
           <div className="split-grid">
             <InfoPanel
@@ -6530,6 +6816,7 @@ function ExecutiveWallboard({
     </div>
     {data?.population && <p className="cx-form-hint">{[data.population.backend, data.population.organization_id && text("组织 ", "Organization ") + data.population.organization_id, data.population.security_domain_id && text("安全域 ", "Security domain ") + data.population.security_domain_id, text("仅当前可见 Agent", "Currently visible Agents only")].filter(Boolean).join(" · ")}</p>}
     {data?.agents && <FleetOverview data={data} text={text}/>}
+    {data?.widgets?.includes("runtime") && <BackgroundHealth health={runtime.background} text={text} />}
     {activities.some(key => data?.[key]) && <div className="metric-grid wallboard-metrics ops-activities">
       {activities.filter(key => data?.[key]).map(key => <div className="metric" key={key}>
         <span>{drilldownLabels[key]}</span>
@@ -6556,7 +6843,7 @@ function ExecutiveWallboard({
         : text("部分记录缺少有效时间，趋势可能不完整。", "Some timestamps are missing. Trends may be incomplete.")}</p>}
       <div className="wallboard-chart-grid">{trendChart("tokens")}{trendChart("cost")}</div>
     </section>}
-    {data?.model_usage && <InfoPanel title={text("模型用量与成本", "Model usage and cost")} text={text}><DataTable headers={[text("供应商", "Provider"), text("模型", "Model"), text("请求数", "Requests"), text("Token", "Tokens"), text("成本", "Cost"), text("来源", "Provenance")]} rows={usage.map((item: Row) => [item.provider_key || "-", item.model_id || "-", item.requests ?? 0, item.total_tokens ?? 0, item.cost == null ? text("未计价", "Unavailable") : `${item.cost} ${item.currency || ""}`, displayRowValue(lang, item.usage_provenance || "UNKNOWN")])} empty={text("当前时间范围没有模型用量", "No model usage in the selected window")} text={text} /></InfoPanel>}
+    {data?.model_usage && <InfoPanel title={text("模型用量与成本", "Model usage and cost")} text={text}><DataTable headers={[text("供应商", "Provider"), text("模型", "Model"), text("请求数", "Requests"), text("Token", "Tokens"), text("成本", "Cost"), text("来源", "Provenance")]} rows={usage.map((item: Row) => [item.provider_key || "-", item.model_id || "-", item.requests ?? 0, item.total_tokens ?? text("未知", "Unknown"), item.cost == null ? text("未计价", "Unavailable") : `${item.cost} ${item.currency || ""}`, displayRowValue(lang, item.usage_provenance || "UNKNOWN")])} empty={text("当前时间范围没有模型用量", "No model usage in the selected window")} text={text} /></InfoPanel>}
     <DetailDrawer open={Boolean(drilldownSection)} title={drilldownSection ? drilldownLabels[drilldownSection] : ""} onClose={() => { if (!drilldownLoading) { setDrilldownSection(null); setDrilldownData(null); } }} text={text} wide>
       {drilldownLoading && drilldownRows.length === 0 ? <PageLoading text={text} /> : drilldownSection && <>
         <p className="cx-form-hint">{text("明细每次打开均向服务端重新读取，并同时校验大屏读取权限、对应数据权限和已发布定义的数据范围。", "Details are fetched on every open. The server checks wallboard access, the relevant data permission, and the published definition's scope.")}</p>
@@ -6931,6 +7218,70 @@ function AgentPermissionsDialog({ agentId, text, onClose }: {
   </dialog>;
 }
 
+function RegistrationDiagnostics({ agentId, lang, text }: {
+  agentId: string; lang: Lang; text: (zh: string, en: string) => string;
+}) {
+  const base = "/api/agents/" + encodeURIComponent(agentId);
+  const read = (path: string) => api<Row>(path, { cache: "no-store" });
+  const posture = usePageResource<Row>(base + "/posture", read, {});
+  const permissions = usePageResource<Row>(base + "/permissions", read, {});
+  if (posture.loading || permissions.loading) return <PageLoading text={text} />;
+  if (posture.error || permissions.error || posture.data.agent_id !== agentId ||
+      permissions.data.agent_id !== agentId || !Array.isArray(permissions.data.items)) {
+    return <p role="alert">{text("无法确认该注册。请核对登录状态、可见范围和智能体编号后重试。", "Registration unconfirmed. Check sign-in, visibility and the Agent ID before retrying.")}</p>;
+  }
+  const state = posture.data;
+  const actions = permissions.data.items.filter((item: Row) =>
+    ["workspaces.read", "workspaces.write", "tasks.read", "knowledge.read", "memory.read", "memory.write"].includes(item.resource_action));
+  return <>
+    <p role="status">{agentId} · {text("注册", "Enrollment")} {displayRowValue(lang, state.registration_state || "UNKNOWN")}
+      {" · "}{text("运行", "Runtime")} {displayRowValue(lang, state.runtime_state || "UNKNOWN")}
+      {" · "}{text("管控", "Control")} {displayRowValue(lang, state.control_state || "UNKNOWN")}</p>
+    {state.registration_state === "PENDING_ACTIVATION" && <p className="cx-form-hint">
+      {text("等待激活。请在合规页面核对激活记录后再连接。", "Pending activation. Review activation in Compliance before connecting.")}</p>}
+    {state.runtime_state === "NEVER_SEEN" && <p className="cx-form-hint">
+      {text("尚无运行记录。请在框架端检查站点地址、证书和实例心跳。", "No runtime record. Check the site address, certificate and instance heartbeat in the framework.")}</p>}
+    <DataTable headers={[text("业务权限", "Permission"), text("判定", "Decision"), text("数据范围", "Data scope")]}
+      rows={actions.map((item: Row) => [item.resource_action, displayRowValue(lang, item.decision || "UNKNOWN"),
+        Array.isArray(item.scopes) ? item.scopes.map((scope: string) => displayRowValue(lang, scope)).join(", ") || "—" : "—"])}
+      empty={text("暂无可核对的业务权限", "No permissions available for review")} text={text} />
+  </>;
+}
+
+function FrameworkSetup({ agents, lang, text, onRegistration }: {
+  agents: Row[]; lang: Lang; text: (zh: string, en: string) => string; onRegistration: (id: string) => void;
+}) {
+  const [framework, setFramework] = useState("OpenClaw");
+  const [agentId, setAgentId] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  const selected = agents.find(item => item.agent_id === agentId);
+  return <InfoPanel title={text("框架接入与检查", "Framework setup and checks")} text={text}>
+    <ViewToggle value={framework} options={[["OpenClaw", "OpenClaw"], ["Hermes", "Hermes"], ["Generic", text("通用", "Generic")]]}
+      onChange={value => { setFramework(value); setAttempt(0); }} />
+    <ol>
+      <li>{text("在框架中加载交付包的 SKILL.md，核对受信站点和证书。按所选框架使用网关适配器", "Load the supplied SKILL.md in your framework and verify the trusted site and certificate. Use the selected gateway adapter")}{" "}
+        <code>{framework === "Generic" ? "Framework" : framework}GatewayAdapter</code></li>
+      <li>{text("首次接入按下方流程注册。切换框架时独立认证，在任务开始、检查点、交接和结束时调用受管工作接口。不要复制旧会话凭据。", "Use enrollment below for first access. Authenticate independently when switching frameworks. Connect managed work at task start, checkpoints, handoff and completion. Keep old session credentials private.")}</li>
+      <li>{text("检查工作区和任务权限，再到项目中核对成员身份、分支和检查点。授权范围仍以实际项目绑定为准。", "Check workspace and task permissions, then verify membership, branch and checkpoint in the project. Access depends on actual project bindings.")}</li>
+    </ol>
+    <p className="cx-form-hint">{text("仅核对平台登记和当前权限。适配器已做契约测试，框架原生连通性需在客户端验证。切换选项不会修改注册。", "Checks platform registration and current permissions only. Adapter contracts are tested. Verify native connectivity on the client. Switching tabs leaves enrollment unchanged.")}</p>
+    <div className="configuration-form">
+      <label className="workbench-field"><span>{text("当前页的外部智能体", "External Agents on this page")}</span>
+        <select name="checkAgent" value={selected ? agentId : ""} onChange={event => { setAgentId(event.target.value); setAttempt(0); }}>
+          <option value="">{text("选择已注册的智能体", "Select a registered Agent")}</option>
+          {agents.map(item => <option key={item.agent_id} value={item.agent_id}>{item.agent_id}</option>)}
+        </select></label>
+      <div className="workbench-field workbench-action">
+        <button type="button" className="small-button" disabled={!selected} onClick={() => setAttempt(n => n + 1)}>
+          {text("只读检查", "Read-only check")}</button>
+      </div>
+    </div>
+    {selected && attempt > 0 && <RegistrationDiagnostics key={attempt} agentId={agentId} lang={lang} text={text} />}
+    {selected && <p className="cx-form-hint">{text("如需撤销现有访问，请在已注册智能体中核对编号，选择暂停并填写原因。暂停会影响该身份的所有实例。", "To revoke access, verify the ID in Registered Agents, choose Pause and provide a reason. This affects every instance of that identity.")}{" "}
+      <button className="small-button" type="button" onClick={() => onRegistration(agentId)}>{text("查看注册记录", "View registration")}</button></p>}
+  </InfoPanel>;
+}
+
 function AgentsPage({
   lang,
   me,
@@ -7175,6 +7526,10 @@ function AgentsPage({
     ] : []),
   ];
   const externalRegistration = <>
+    <FrameworkSetup agents={agents.filter(item => item.inventory_source === "GOVERNED" && sourceCategory(item) === "EXTERNAL")}
+      lang={lang} text={text} onRegistration={id => {
+        setAgentSearch(id); setAgentSourceFilter("ALL"); setAgentStatusFilter("ALL"); setView("registered");
+      }} />
     <InfoPanel title={text("外部注册策略", "External registration policy")} text={text}>
       <div className="external-registration-status"><span className="cx-form-hint">{text("注册策略", "Registration policy")}</span><span className={`compact-status ${String(externalPolicy.state || "").toLowerCase()}`}>{externalPolicy.restricted ? text("仅平台管理员可查看", "Platform administrator access required") : externalPolicy.state ? displayRowValue(lang, externalPolicy.state) : text("读取中", "Loading")}</span><p className="cx-form-hint">{text("这里只显示新外部智能体的注册策略，不显示或预填运行时。创建令牌时必须填写 Agent 名称；既有智能体不会被删除。配置位置：平台配置 → 能力与策略 → 外部智能体注册。", "This shows only the registration policy for new external Agents; runtime is neither shown nor prefilled. An Agent name is required when creating a Token; existing Agents are not deleted. Configure it in Platform configuration → Capabilities & policies → External Agent registration.")}</p></div>
     </InfoPanel>
@@ -7472,6 +7827,129 @@ function SecurityDomainsPage({
   </section>;
 }
 
+function DirectChat({agent, lang, text, targets}: {agent: Row; lang: Lang; text: (zh:string,en:string)=>string; targets: Row[]}) {
+  const path = "/api/employee-chat/agents/" + encodeURIComponent(agent.agent_id) + "/turns";
+  const [history, setHistory] = useState<Row | null>(null);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  const pending = useRef<{conversation:string; request_id:string; body:string; language:Lang} | null>(null);
+  const conversation = useRef("");
+  const epoch = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
+  const stream = useRef<HTMLDivElement>(null);
+  const load = async () => {
+    const serial = ++epoch.current;
+    window.clearTimeout(timer.current);
+    try {
+      const result = await api<Row>(path, {cache:"no-store"});
+      if (serial !== epoch.current) return;
+      if (conversation.current && conversation.current !== result.conversation) {
+        setDraft(""); pending.current = null;
+      }
+      conversation.current=result.conversation;
+      setHistory(result);
+      if (pending.current && result.items.some((row:Row)=>row.request_id===pending.current?.request_id)) {
+        pending.current = null; setDraft("");
+      }
+      setFeedback(pending.current ? text("送达待确认，未自动重发。","Delivery unconfirmed. No automatic resend.") : "");
+      if (!document.hidden) {
+        for (const row of result.items.filter((r:Row)=>r.unread)) {
+          void api(path+"/"+encodeURIComponent(row.execution_id)+"/read",{method:"POST"}).catch(()=>{});
+        }
+      }
+      const last = result.items.at(-1);
+      const working=last && ["PENDING","CLAIMED","RUNNING","STREAMING","WAITING"].includes(last.status);
+      if (!document.hidden) timer.current = window.setTimeout(load, working ? 2500 : 15000);
+    } catch (error) {
+      if (serial !== epoch.current) return;
+      setHistory(null);
+      if ([401,403].includes((error as {status:number}).status)) {
+        pending.current=null;
+        setDraft("");
+      }
+      setFeedback(text("私聊暂不可用，请核对连接与权限。","Private chat unavailable. Check access and connectivity."));
+    }
+  };
+  useEffect(()=>{
+    void load();
+    const resume=()=>{
+      if(document.hidden){++epoch.current; window.clearTimeout(timer.current);setHistory(null);}
+      else void load();
+    };
+    document.addEventListener("visibilitychange",resume);
+    return ()=>{ ++epoch.current; window.clearTimeout(timer.current); document.removeEventListener("visibilitychange",resume); };
+  },[path]);
+  useEffect(()=>{if(stream.current) stream.current.scrollTop=stream.current.scrollHeight;},[history]);
+  const send = async (retry = false) => {
+    if (!history || sending || retry !== Boolean(pending.current) || !draft.trim()) return;
+    const payload = pending.current ?? {
+      conversation:history.conversation, body:draft, language:lang,
+      request_id:Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,"0")).join("")
+    };
+    if (payload.conversation !== history.conversation) return;
+    pending.current = payload;
+    window.clearTimeout(timer.current);
+    setSending(true);
+    const serial=++epoch.current;
+    try {
+      await api(path,{method:"POST", body:JSON.stringify(payload)});
+    } catch (error) {
+      const status = (error as {status?:number}).status;
+      if (status && status>=400 && status<500 && serial===epoch.current) {
+        pending.current=null;
+        if(status===401 || status===403){setHistory(null); setDraft("");}
+        setFeedback(text("消息未获接受，请刷新后重试。","Message rejected. Refresh and try again."));
+        ++epoch.current;
+      }
+    } finally {
+      if (serial===epoch.current) await load();
+      setSending(false);
+    }
+  };
+  const last = history?.items.at(-1);
+  const busy = last && !["COMPLETED","FAILED","CANCELLED"].includes(last.status);
+  const shareReply = async (event: React.FormEvent<HTMLFormElement>, row: Row) => {
+    event.preventDefault();
+    const form=event.currentTarget;
+    const target=targets.find(channel=>channel.channel_id===new FormData(form).get("target"));
+    if(!target || sending || !window.confirm(text("将这条完整回答发送给频道所有成员？","Send this entire reply to all channel members?")+" "+target.channel_name+" · "+target.channel_id))return;
+    const serial=epoch.current;
+    setSending(true);
+    try {
+      await api(path+"/"+encodeURIComponent(row.execution_id)+"/share",{method:"POST",
+        body:JSON.stringify({channel_id:target.channel_id,reply_digest:row.reply_digest})});
+      if(serial===epoch.current){form.reset();setFeedback(text("已分享至 ","Shared with ")+target.channel_name);}
+    } catch(error) {
+      if(serial!==epoch.current)return;
+      if([401,403].includes((error as {status:number}).status)){setHistory(null);setDraft("");}
+      setFeedback(text("分享未确认，请核对频道。","Share unconfirmed. Check the channel."));
+    } finally {setSending(false);}
+  };
+  return <div className="channel-main">
+    <div className="channel-title"><div><h2>{agent.display_name}</h2><span>{text("原生 Agent · 私聊","Native Agent · Private chat")}</span></div>
+      <button className="icon-button" disabled={sending} onClick={()=>void load()} title={text("刷新","Refresh")}><RefreshCw size={16}/></button></div>
+    <div className="message-stream" ref={stream}>{history?.items.map((row:Row)=>
+      <React.Fragment key={row.execution_id}>
+        <article className="message"><User size={16}/><div style={{whiteSpace:"pre-wrap"}}>{row.body}</div></article>
+        <article className="message"><Bot size={16}/><div><small>{displayRowValue(lang,row.status)}</small>
+          {row.reply && <ChannelMarkdown value={row.reply} streaming={false} text={text}/>}
+          {row.status==="COMPLETED" && row.reply_digest && targets.length>0 &&
+            <form className="row-actions" onSubmit={event=>void shareReply(event,row)}>
+              <select name="target" required defaultValue="" disabled={sending} aria-label={text("选择分享频道","Choose a channel")}>
+                <option value="">{text("选择分享频道","Choose a channel")}</option>
+                {targets.map(channel=><option key={channel.channel_id} value={channel.channel_id}>{channel.channel_name} · {channel.channel_id}</option>)}
+              </select>
+              <button type="submit" className="small-button" disabled={sending}>{text("分享回答","Share reply")}</button>
+            </form>}</div></article>
+      </React.Fragment>)}</div>
+    {history && pending.current && !busy && !sending &&
+      <div><button className="small-button" onClick={()=>void send(true)}>{text("重试原消息","Retry original message")}</button></div>}
+    <ChannelComposer direct body={history ? draft : ""} setBody={setDraft} members={[]} commands={[]} threads={[]} threadId="" setThreadId={()=>{}}
+      sending={sending} readOnly={!history || Boolean(busy || pending.current)} feedback={feedback} lang={lang} text={text} onSend={()=>send()}/>
+  </div>;
+}
+
 function Channels({
   lang,
   capabilities,
@@ -7484,6 +7962,25 @@ function Channels({
   onNotice: (value: string) => void;
 }) {
   const [channels, setChannels] = useState<Row[]>([]);
+  const [chatAgents,setChatAgents] = useState<Row[]>([]);
+  const [readStates,setReadStates] = useState<Record<string,Row>>({});
+  const channelReader = canAction(capabilities, "channels.read") && capabilities?.platform_capabilities?.channels !== false;
+  const [direct,setDirect] = useState<Row|null>(null);
+  useEffect(()=>{
+    if (!capabilities?.features?.includes("governance")) return;
+    let current=true;
+    const loadAgents=async()=>{
+      const result=await api<Row>("/api/employee-chat/agents",{cache:"no-store"}).catch(()=>({agents:[]}));
+      if(current){
+        setChatAgents(result.agents);
+        setDirect(old=>old && result.agents.find((a:Row)=>a.agent_id===old.agent_id && a.available) || null);
+      }
+    };
+    void loadAgents();
+    window.addEventListener("focus",loadAgents);
+    const timer=window.setInterval(()=>{if(!document.hidden)void loadAgents()},15000);
+    return ()=>{current=false;window.clearInterval(timer);window.removeEventListener("focus",loadAgents)};
+  },[capabilities]);
   const [securityDomains, setSecurityDomains] = useState<Row[]>([]);
   const [channelTotal, setChannelTotal] = useState<number | undefined>(undefined);
   const [selected, setSelected] = useState<Row | null>(null);
@@ -7503,6 +8000,39 @@ function Channels({
   const [selectedMessagePrincipal, setSelectedMessagePrincipal] = useState<Row | null>(null);
   const [threadId, setThreadId] = useState("");
   const [view, setView] = useUrlState("view", ["chat", "manage"] as const, "chat");
+  useEffect(()=>{
+    setReadStates({});
+    if (!channelReader || !capabilities?.features?.includes("governance") || !channels.length) return;
+    let current=true;
+    const ids=channels.map(row=>row.channel_id);
+    const refreshCounts=async()=>{
+      if(document.hidden)return;
+      try {
+        const counts=await api<Record<string,Row>>("/api/employee-chat/channel-reads",
+          {method:"POST",body:JSON.stringify({channel_ids:ids})});
+        if(current)setReadStates(counts);
+      } catch { if(current)setReadStates({}); }
+    };
+    void refreshCounts();
+    const timer=window.setInterval(refreshCounts,15000);
+    return ()=>{current=false;window.clearInterval(timer)};
+  },[channels,channelReader,capabilities]);
+  useEffect(()=>{
+    const channel=selected?.channel_id;
+    const state=readStates[channel];
+    if(!channel || !state?.reader || !state.unread || direct || view!=="chat" || document.hidden)return;
+    const ids=messages.filter(row=>row.channel_id===channel && row.message_type!=="AGENT_RESPONSE_STREAMING")
+      .map(row=>row.message_id).slice(-100);
+    if (!ids.length) return;
+    let current=true;
+    void api<Record<string,Row>>("/api/employee-chat/channel-reads",{
+      method:"POST",body:JSON.stringify({channel_ids:[channel],reader:state.reader,message_ids:ids})
+    }).then(rows=>{
+      if(current && rows[channel]?.reader===state.reader && rows[channel].unread!==state.unread)
+        setReadStates(old=>({...old,[channel]:rows[channel]}));
+    }).catch(()=>{if(current)setReadStates({})});
+    return ()=>{current=false};
+  },[messages,selected?.channel_id,readStates,direct,view]);
   const [pageSize, setPageSize] = useState(20);
   const [cursorHistory, setCursorHistory] = useState<string[]>([""]);
   const [nextCursor, setNextCursor] = useState("");
@@ -7535,6 +8065,7 @@ function Channels({
     }, duration);
   };
   const load = async (cursor = cursorHistory[cursorHistory.length - 1] || "") => {
+    if (!channelReader) return;
     setLoading(true);
     try {
       const [value, domainValue] = await Promise.all([
@@ -7567,6 +8098,7 @@ function Channels({
     } finally { setLoading(false); }
   };
   const selectChannel = (channel: Row | null) => {
+    setDirect(null);
     clearChannelRequests();
     currentChannel.current = String(channel?.channel_id || "");
     setSelected(channel);
@@ -7642,8 +8174,9 @@ function Channels({
     }
   };
   useEffect(() => {
+    if (!channelReader) {setSelected(null);setChannels([]);return;}
     void load();
-  }, [pageSize]);
+  }, [pageSize,channelReader]);
   useEffect(() => {
     clearChannelRequests();
     currentChannel.current = String(selected?.channel_id || "");
@@ -8047,6 +8580,25 @@ function Channels({
       </form>
     </InfoPanel>
   );
+  const agentList = (["OWNED","AUTHORIZED"] as const).map(group=>{
+    const rows=chatAgents.filter(row=>row.group===group);
+    return rows.length ? <React.Fragment key={group}>
+      <div className="subhead"><b>{group==="OWNED"?text("我的 Agent","My Agents"):text("授权使用","Authorized")}</b></div>
+      {rows.map(row=><button key={row.agent_id} disabled={!row.available}
+        className={"channel-item"+(direct?.agent_id===row.agent_id?" active":"")} onClick={()=>setDirect(row)}>
+        <Bot size={16}/><span><strong>{row.display_name}</strong><small>{row.available?text("私聊","Private chat"):text("未激活","Inactive")}
+          {row.unread>0 && " · "+row.unread+text(" 条未读"," unread")}</small></span></button>)}
+    </React.Fragment> : null;
+  });
+  const directPanel = direct && <DirectChat key={direct.agent_id} agent={direct} lang={lang} text={text}
+    targets={canAction(capabilities,"channels.write") ? channels.filter(c=>c.status==="ACTIVE" &&
+      c.channel_id!=="CH_PLATFORM_ADMINISTRATION" && ["OWNER","MEMBER","OPERATOR","MODERATOR"].includes(c.member_role)) : []}/>;
+  if (!channelReader) return <section>
+    <SectionHeading title={text("Agent 私聊","Private chats")} subtitle={text("只显示当前可使用的原生 Agent。","Only your authorized native Agents are shown.")} text={text}/>
+    <div className="channel-layout"><aside className="channel-list">{agentList}</aside>
+      {directPanel || <div className="empty-state">{text("选择 Agent 开始私聊","Choose an Agent to chat")}</div>}
+    </div>
+  </section>;
   if (loading && !selected)
     return <section><SectionHeading title={text("频道", "Channels")} subtitle={text("人和智能体在受安全域约束的频道中协作。", "Humans and Agents collaborate inside Security Domain-bound Channels.")} text={text} /><PageLoading text={text} /></section>;
   if (!selected)
@@ -8069,12 +8621,16 @@ function Channels({
           onChange={setView}
         />
         {view === "manage" && createPanel}
+        {view === "chat" && chatAgents.length>0 ? <div className="channel-layout">
+          <aside className="channel-list">{agentList}</aside>
+          {directPanel || <div className="empty-state">{text("选择 Agent 开始私聊","Choose an Agent to chat")}</div>}
+        </div> :
         <div className="empty-state">
           {text(
             "暂无频道。最高管理员可查看全部频道；其他用户仅查看所属频道。",
             "No Channels. The highest administrator can view all Channels; other users see memberships only.",
           )}
-        </div>
+        </div>}
       </section>
     );
   const isAdministrationChannel = String(selected.channel_id) === "CH_PLATFORM_ADMINISTRATION";
@@ -8118,13 +8674,15 @@ function Channels({
             {channels.map((item) => (
               <button
                 key={item.channel_id}
-                className={`channel-item ${selected.channel_id === item.channel_id ? "active" : ""}`}
+                className={`channel-item ${!direct && selected.channel_id === item.channel_id ? "active" : ""}`}
                 onClick={() => selectChannel(item)}
               >
                 <MessageSquare size={15} />
                 <span>
                   <strong>{enabledFlag(item.pinned) ? <><Pin className="channel-pin" size={12} />{item.channel_name}</> : item.channel_name}</strong>
-                  <small>
+                  <small title={text("最近 100 条可见消息","Latest 100 visible messages")}>
+                    {readStates[item.channel_id]?.unread>0 &&
+                      readStates[item.channel_id].unread+text(" 条未读 · "," unread · ")}
                     {displayRowValue(lang, item.classification)} ·{" "}
                     {displayRowValue(lang, item.member_role)}
                   </small>
@@ -8132,8 +8690,9 @@ function Channels({
               </button>
             ))}
             <CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={channelTotal} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={pageChange} onPrevious={previousPage} onNext={nextPage} text={text} />
+            {agentList}
           </aside>
-          <div className="channel-main">
+          {directPanel || <div className="channel-main">
             <div className="channel-title">
               <div>
                 <h2>{selected.channel_name}</h2>
@@ -8218,7 +8777,7 @@ function Channels({
               threads={threads} threadId={threadId} setThreadId={setThreadId}
               sending={sending} readOnly={composerReadOnly}
               feedback={messageFeedback} lang={lang} text={text} onSend={send} />
-          </div>
+          </div>}
         </div>
       )}
       {view === "manage" && (
@@ -9552,9 +10111,12 @@ function UsersPage({
                         "受保护的内置系统管理员必须同时保留 Portal 与 App。",
                         "The protected bootstrap administrator must retain both Portal and App access.",
                       )
-                    : text(
-                        "Portal 始终可用；App 包含 Dashboard 及其应用接口。变更会立即终止该用户的现有会话。",
-                        "Portal remains available. App includes the Dashboard and its application APIs. A change immediately revokes the user's active sessions.",
+                    : !capabilities?.features?.includes("governance") ? text(
+                        "Portal 始终可用。App 包含 Dashboard 及其应用接口。变更会立即终止现有会话。",
+                        "Portal remains available. App includes Dashboard and its APIs. Changes revoke active sessions immediately.",
+                      ) : text(
+                        "仅 Portal 用户在 Desktop 中也只能使用 Portal。开启 App 后，可使用 Dashboard，Desktop 按业务权限开放频道和 Agent 私聊。变更会立即终止现有会话。",
+                        "Portal-only users also have Portal alone in Desktop. App enables Dashboard and allows Desktop channels and Agent chats subject to permissions. Changes revoke active sessions immediately.",
                       )}
                 </small>
               </span>

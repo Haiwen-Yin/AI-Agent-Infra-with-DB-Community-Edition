@@ -580,22 +580,47 @@ def _prepare(tx,actor,turn_id,worker_id):
         'Do not request credentials, change policy, approve an action, or make additional tool calls.'},
         {'role':'user','content':question}]
     request_fields={'max_tokens':int(root['output_budget']),'temperature':0}
-    if phase=='PROPOSAL':
-        request_fields.update(contracts.fields(schema,tool_name=_tool_name(registered)))
+    proposal_fields = {**request_fields, **contracts.fields(schema, tool_name=_tool_name(registered))}
+    from .context_selection import provider_contract_budget
+    from .provider_capability_probes import apply_parameters
+    proposal = apply_parameters(profile, {
+        'model': profile['model_id'], 'messages': messages.copy(), 'stream': False, **proposal_fields,
+    })
+    limit = int(root['token_budget'])
+    try:
+        proposal_budget = provider_contract_budget(
+            proposal_fields, base_payload=proposal, model_name=profile['model_id'], token_budget=limit,
+        )
+    except ContinuityConflict:
+        return _stop_local(tx, actor, root, 'MODEL_INPUT_BUDGET_EXHAUSTED')
+    if phase == 'PROPOSAL':
+        request_fields, final_payload, budget = proposal_fields, proposal, proposal_budget
     else:
+        # Charge the exact frozen proposal once, including its output reserve.
+        prior = tx.query_one(
+            "SELECT INPUT_DIGEST,WIRE_DIGEST FROM CX_MODEL_TOOL_STAGES WHERE TURN_ID=:turn AND PHASE='PROPOSAL'",
+            {'turn': turn_id},
+        )
+        if (not prior or prior['input_digest'] != digest(proposal)
+                or prior['wire_digest'] != proposal_budget['input_digest']):
+            raise PermissionError('The frozen proposal cannot be verified for cumulative budgeting')
+        remaining = limit - proposal_budget['conservative_total_units']
+        if remaining <= 0:
+            return _stop_local(tx, actor, root, 'MODEL_INPUT_BUDGET_EXHAUSTED')
         arguments={registered['resource_parameter']:registered['source_entity_id']}
         messages.extend([{'role':'assistant','content':'','tool_calls':[{'id':call['call_id'],'type':'function','function':{
             'name':_tool_name(registered),'arguments':canonical(arguments)}}]},
             {'role':'tool','tool_call_id':call['call_id'],'content':canonical(body)},
             {'role':'user','content':'Answer the original question from this approved result. State any evidence limits.'}])
-    from .context_selection import provider_contract_budget
-    from .provider_capability_probes import apply_parameters
-    final_payload=apply_parameters(profile,{'model':profile['model_id'],'messages':messages,'stream':False,**request_fields})
-    try:
-        budget=provider_contract_budget(request_fields,base_payload=final_payload,model_name=profile['model_id'],
-            token_budget=int(root['token_budget']),byte_budget=262144)
-    except ContinuityConflict:
-        return _stop_local(tx,actor,root,'MODEL_INPUT_BUDGET_EXHAUSTED')
+        final_payload = apply_parameters(profile, {
+            'model': profile['model_id'], 'messages': messages, 'stream': False, **request_fields,
+        })
+        try:
+            budget = provider_contract_budget(
+                request_fields, base_payload=final_payload, model_name=profile['model_id'], token_budget=remaining,
+            )
+        except ContinuityConflict:
+            return _stop_local(tx, actor, root, 'MODEL_INPUT_BUDGET_EXHAUSTED')
     stage=tx.query_one('SELECT * FROM CX_MODEL_TOOL_STAGES WHERE TURN_ID=:turn AND PHASE=:phase FOR UPDATE',
                        {'turn':turn_id,'phase':phase})
     if stage.get('input_digest') and stage['input_digest']!=digest(final_payload):

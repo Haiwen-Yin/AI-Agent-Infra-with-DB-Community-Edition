@@ -1,0 +1,30 @@
+{
+  "repository": "https://github.com/Haiwen-Yin/AI-Agent-Infra-with-DB-Community-Edition",
+  "title": "川序社区版 Desktop",
+  "profile": "CXPortal",
+  "icon": "chuanxu-mark.svg",
+  "platform_entries": [
+    "AI-RIGHTS-RESERVATION.md",
+    "AI-USAGE-POLICY.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "README_zh.md",
+    "RELEASE_NOTES_v5.1.4.md",
+    "SKILL.md",
+    "build-manifest.json",
+    "config.example.json",
+    "config.oracle.example.json",
+    "config.pg.example.json",
+    "config.yashandb.example.json",
+    "docs",
+    "requirements",
+    "requirements.txt",
+    "scripts",
+    "start_web_server.sh",
+    "web"
+  ],
+  "file": "AI-Agent-Infra-with-DB-Community-Edition-v5.1.4.zip",
+  "sha256": "f021bf8f6216a027531c96a4860536a70d1e55c4e25f617c68a5d550a6800d41"
+}

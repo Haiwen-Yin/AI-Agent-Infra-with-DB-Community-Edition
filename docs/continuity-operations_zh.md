@@ -1,4 +1,4 @@
-# 工作交接与上下文连续性操作 v5.1.3
+# 工作交接与上下文连续性操作 v5.1.4
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -156,3 +156,4 @@ Dashboard 工作区提供“工作交接”视图；Portal 顶栏的“工作交
 - 缺陷证据附属于已有任务与步骤。通过 `POST /api/tasks/{plan_id}/defect-evidence` 提交复现、OpenSpec 场景、提交标识、要求验证的组合和追加的复测记录。独立域管理员用 `POST /api/tasks/{plan_id}/defect-evidence/approve` 提交读取到的修订号与摘要。最新的每项必需复测须通过并匹配所选修复和包，原失败、跳过、受阻和未知记录仍可追查。
 - 同一外部 Agent 用新实例的 Gateway 令牌调用 `handoff_replacement_preflight`，再提交带 `resume_checkpoint` 的 `handoff_offer`。检查点为同一 Work 的当前 NEXT_ACTION 便签修订，并放在交接来源列表首位。新实例用 `handoff_replacement_checkpoint` 回读，在接收请求中填写返回的 `expected_checkpoint_digest`。旧实例活跃或原工作有未核清的发送时，预检返回冲突。
 - 使用 `allow_preparation_reuse` 标记可复用的准备请求，后续以新的请求和幂等键提供 `reuse_assembly_id`。适用路径使用同一 Work、明确的原始快照和相同模型输入约束。变化或无法验证时重新准备。使用动态混合检索时重新访问数据库，并记录检索和 Embedding 观测；每次实际发送独立记录输入和供应商用量。
+- 同一轮内连续复用时，首次及后续请求都传入相同的 `reuse_scope`，例如 `{"turn_id":"turn-7","branch_id":"review"}`。每次用上次返回的组装 ID，仍需新的幂等键。标识只用于缩小复用范围，不能授予分支权限。每次重新验证授权，沿用首次到期时间。工具输入变化时重新准备。省去准备工作不代表减少了模型输入 Token。

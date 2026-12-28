@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+python="$root/bin/python"
+home="$root"
+libdir="."
+for candidate in "$root/runtime/python/bin/python3.14" "$root/runtime/python/bin/python3"; do
+  if [[ -x "$candidate" ]]; then
+    python="$candidate"
+    home="$root/runtime/python"
+    libdir="$home/lib"
+    break
+  fi
+done
+if [[ "$home" == "$root" ]]; then
+  for candidate in "$root/lib" "$root/lib64"; do
+    if compgen -G "$candidate/libpython*.so*" >/dev/null; then libdir="$candidate"; break; fi
+  done
+fi
+export LD_LIBRARY_PATH="$libdir"
+export PYTHONHOME="$home" PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1
+export PYTHONPATH="$root"
+export SSL_CERT_FILE="$root/certificates/roots.pem"
+exec "$python" -BS "$root/portable_skill.py" "$@"

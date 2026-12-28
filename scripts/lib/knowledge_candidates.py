@@ -29,7 +29,7 @@ def source_columns(alias, *, grouped=False):
     return f'{alias}.ENTITY_ID,{timestamp} AS CX_ENTITY_CREATED_AT,'
 
 
-def query(base, params, *, ordering='DESC', suffix, bound=None, deduplicate=True):
+def query(base, params, *, ordering='DESC', suffix, bound=None, deduplicate=True, include_slot=False):
     if ordering not in {'ASC', 'DESC'}:
         raise ValueError('Invalid internal candidate ordering')
     values = {field: native.intake_value('cx_ci.METADATA_JSON', field) for field in FIELDS}
@@ -78,7 +78,8 @@ def query(base, params, *, ordering='DESC', suffix, bound=None, deduplicate=True
         return 'SELECT cx_c.ENTITY_ID,cx_c.CHANNEL_SCORE' + joined + ' ORDER BY cx_c.CHANNEL_SCORE ' + ordering + ',cx_c.ENTITY_ID' + suffix
     partition = ['COALESCE(cx_cr.CONTENT_DIGEST,CAST(cx_c.ENTITY_ID AS VARCHAR(128)))',
         'cx_ca.SECURITY_DOMAIN_ID', *values.values()]
-    return ('SELECT ENTITY_ID,CHANNEL_SCORE FROM (SELECT cx_c.ENTITY_ID,cx_c.CHANNEL_SCORE,'
+    slot = ',CX_DUPLICATE_SLOT' if include_slot else ''
+    return ('SELECT ENTITY_ID,CHANNEL_SCORE' + slot + ' FROM (SELECT cx_c.ENTITY_ID,cx_c.CHANNEL_SCORE,'
         'ROW_NUMBER() OVER (PARTITION BY ' + ','.join(partition) +
         ' ORDER BY ' + created_at + ',cx_c.ENTITY_ID) AS CX_DUPLICATE_SLOT' + joined +
         ') cx_unique ORDER BY CX_DUPLICATE_SLOT,CHANNEL_SCORE ' + ordering + ',ENTITY_ID' + suffix)

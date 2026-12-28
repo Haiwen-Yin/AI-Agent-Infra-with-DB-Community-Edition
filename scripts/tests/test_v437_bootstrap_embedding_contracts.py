@@ -206,11 +206,12 @@ def test_managed_embedding_lookup_only_binds_parameters_used_by_sql(monkeypatch)
         captured.update(sql=sql, params=dict(params))
         return {"c": 0}
 
-    monkeypatch.setattr(embedding_governance.connection, "execute_query_one", query_one)
-    monkeypatch.setattr(embedding_governance.connection, "execute", lambda *_args, **_kwargs: 1)
+    from types import SimpleNamespace
+    tx = SimpleNamespace(query_one=query_one, execute=lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(embedding_governance, "_dialect", lambda: "oracle")
 
     embedding_governance._managed_write(
+        tx,
         {"profile_id": "PROFILE_1", "model_id": "bge-m3:latest", "execution_mode": "PLATFORM_MANAGED"},
         {"space_id": "SPACE_1"},
         {"contract_id": "CONTRACT_1", "dimension": 3},
@@ -236,8 +237,8 @@ def test_agent_embedding_gateway_uses_effective_binding_and_records_only_digest(
             return json.dumps({
                 "model": "bge-m3:latest",
                 "data": [
-                    {"index": 0, "embedding": [3.0, 4.0, 0.0]},
                     {"index": 1, "embedding": [0.0, 0.0, 2.0]},
+                    {"index": 0, "embedding": [3.0, 4.0, 0.0]},
                 ],
                 "usage": {"prompt_tokens": 7, "total_tokens": 7},
             }).encode()
@@ -281,6 +282,76 @@ def test_agent_embedding_gateway_uses_effective_binding_and_records_only_digest(
     assert "first private text" not in persisted
     assert "second private text" not in persisted
     assert "bge-m3:latest" in persisted
+
+
+@pytest.mark.parametrize("indices", [[0, 0], [1, 2], [-1, 0], [False, 1], [None, 1]])
+def test_embedding_gateway_rejects_ambiguous_order(indices):
+    data = [{} if index is None else {"index": index} for index in indices]
+    with pytest.raises(embedding_governance.EmbeddingGovernanceError, match="indices"):
+        embedding_governance._ordered_embeddings(data, 2)
+
+
+@pytest.mark.parametrize("scenario", ["success", "oversize", "revoked", "timeout", "missing_usage"])
+def test_embedding_gateway_serial_byte_budget(monkeypatch, scenario):
+    from lib import config, model_governance_api, model_usage_api
+    from io import BytesIO
+
+    texts = ['中"', "abc", "xyz"]
+    limit = len(json.dumps({"model": "m", "input": texts[0]}, ensure_ascii=False).encode())
+    settings = config.Config(embedding=config.EmbeddingConfig(gateway_request_bytes=limit))
+    monkeypatch.setattr(config, "get_config", lambda: settings)
+    sent, reservations, usage, states = [], [], [], []
+
+    def access(actor):
+        if sent and scenario == "revoked":
+            raise PermissionError("revoked")
+        return {"max_batch_size": 3, "max_input_chars": 100, "effective": {
+            "profile": {"execution_mode": "PLATFORM_MANAGED", "model_id": "m", "profile_id": "p",
+                        "provider_url": "https://embedding.example/v1"},
+            "contract": {"dimension": 2}, "space": {"space_id": "s"},
+        }}
+
+    def provider(kind, request, timeout):
+        assert len(request.data) <= limit
+        sent.append(json.loads(request.data)["input"])
+        if scenario == "timeout" and len(sent) == 2:
+            raise TimeoutError()
+        payload = {"data": [{"embedding": [1, 0]}], "usage": {"prompt_tokens": 2, "total_tokens": 2}}
+        if scenario == "missing_usage" and len(sent) == 2:
+            del payload["usage"]
+        return BytesIO(json.dumps(payload).encode())
+
+    def record(request_id, actor, agent, provider, model, counts, *args, **kwargs):
+        usage.append(request_id)
+        return counts
+
+    monkeypatch.setattr(embedding_governance, "require_embedding_gateway_access", access)
+    monkeypatch.setattr(embedding_governance, "open_request", provider)
+    monkeypatch.setattr(embedding_governance.connection, "execute", lambda sql, params: states.append(params) or 1)
+    monkeypatch.setattr(embedding_governance.identity_api, "_audit", lambda *args: None)
+    monkeypatch.setattr(model_governance_api, "reserve_quota", lambda key, *args: reservations.append(key) or {})
+    monkeypatch.setattr(model_governance_api, "settle_quota", lambda *args, **kwargs: None)
+    monkeypatch.setattr(model_usage_api, "_write_usage", record)
+    if scenario == "oversize":
+        texts[-1] = "中文"
+        with pytest.raises(embedding_governance.EmbeddingGovernanceError, match="byte limit"):
+            embedding_governance.gateway_embeddings("agent", texts)
+        assert not sent and not reservations
+    elif scenario in ("revoked", "timeout"):
+        with pytest.raises(PermissionError if scenario == "revoked" else TimeoutError):
+            embedding_governance.gateway_embeddings("agent", texts)
+        assert sent == texts[:1 if scenario == "revoked" else 2]
+        if scenario == "timeout":
+            assert states[-1]["status"] == "INCOMPLETE"
+            assert states[-1]["id"] == reservations[1]
+        else:
+            assert usage == reservations[:1]
+    else:
+        result = embedding_governance.gateway_embeddings("agent", texts)
+        assert sent == texts
+        assert reservations == usage == result["batch_request_ids"]
+        assert [item["index"] for item in result["data"]] == [0, 1, 2]
+        assert result["usage"]["total_tokens"] == (None if scenario == "missing_usage" else 6)
 
 
 def test_agent_embedding_gateway_rejects_model_override_before_dispatch(monkeypatch):

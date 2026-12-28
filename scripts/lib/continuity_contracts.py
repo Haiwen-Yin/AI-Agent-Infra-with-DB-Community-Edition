@@ -207,6 +207,12 @@ class KnowledgeRetrievalScope(Contract):
         return tuple(dict.fromkeys(values))
 
 
+class PreparationScope(Contract):
+    """Additional reuse boundaries, never credentials or task authorization."""
+    turn_id: Identifier
+    branch_id: Identifier
+
+
 class AssemblyRequest(Contract):
     request_id: Identifier
     security_domain_id: Identifier
@@ -219,6 +225,7 @@ class AssemblyRequest(Contract):
     applicability: KnowledgeRetrievalScope | None = Field(default=None, exclude_if=lambda value: value is None)
     allow_preparation_reuse: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     reuse_assembly_id: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)
+    reuse_scope: PreparationScope | None = Field(default=None, exclude_if=lambda value: value is None)
     context_window: Annotated[StrictInt, Field(ge=1, le=1000000)] | None = None
     output_reserve: Annotated[StrictInt, Field(ge=0, le=999999)] = 0
     system_text: Annotated[str, StringConstraints(strict=True, max_length=16000)] = ''
@@ -238,6 +245,8 @@ class AssemblyRequest(Contract):
             raise ValueError('Hybrid Knowledge context needs an explicit query of at most 2000 characters')
         if self.reuse_assembly_id is not None and not self.allow_preparation_reuse:
             raise ValueError('Preparation reuse requires explicit opt-in')
+        if self.reuse_scope is not None and not (self.allow_preparation_reuse and self.work_contract_id):
+            raise ValueError('Turn-scoped preparation requires opt-in and a work contract')
         return self
 
 

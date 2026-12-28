@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.3 - Community Edition - Embedding API
+"""AI Agent Infra v5.1.4 - Community Edition - Embedding API
 
 Generate, store, and search vector embeddings for entities.
 Uses external Embedding API (OpenAI-compatible) + Oracle TO_VECTOR() for storage.
@@ -38,6 +38,25 @@ def query_scope():
     finally:
         _QUERY_SCOPE.reset(token)
         state['cache'].clear()
+
+
+@contextmanager
+def retrieval_usage():
+    """Meter one search without resetting a caller's query decomposition cache."""
+    state = _QUERY_SCOPE.get()
+    if state is None:
+        with query_scope() as state:
+            yield lambda: query_usage(state)
+        return
+    counters = {k: v for k, v in state.items() if k not in ("reported_tokens", "cache")}
+    offset = len(state["reported_tokens"])
+
+    def usage():
+        delta = {key: state[key] - old for key, old in counters.items()}
+        delta["reported_tokens"] = state["reported_tokens"][offset:]
+        return query_usage(delta)
+
+    yield usage
 
 
 def query_usage(state):

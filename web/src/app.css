@@ -3206,6 +3206,12 @@ form:has(input[name="roles"][value="ADMIN_AGENT"]) {
   .upgrade-upload-form {
     grid-template-columns: 1fr;
   }
+  .external-registration-status {
+    flex-wrap: wrap;
+  }
+  .external-registration-status .cx-form-hint {
+    flex-basis: 100%;
+  }
   .channel-create-fields {
     grid-template-columns: 1fr;
   }

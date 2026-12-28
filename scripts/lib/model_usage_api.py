@@ -479,6 +479,7 @@ def forward(actor: str, provider_profile_id: str, messages: List[Dict[str, Any]]
         record = _write_usage(request_id, actor, agent_id, str(profile.get("profile_key") or provider_profile_id), parsed["model"], usage, "PROVIDER_REPORTED" if parsed["usage_observation"] == "PROVIDER_REPORTED" else "INCOMPLETE", started, "SUCCEEDED", idempotency_key, field_provenance=parsed.get("usage_field_provenance"))
         settled = True
         response_payload = {"request_id": request_id, "model": parsed["model"],
+                            "provider_profile_id": provider_profile_id, "profile_version": profile.get("version"),
                             "runtime_request_id": parsed.get("request_id"),
                             "choices": [{"index": 0, "message": {"role": "assistant", "content": parsed["content"]},
                                          "finish_reason": parsed["finish_reason"]}],
@@ -522,6 +523,7 @@ def stream_forward(actor: str, provider_profile_id: str, messages: List[Dict[str
         for event in ({"model": parsed["model"], "choices": [{"index": 0, "delta": {"content": parsed["content"]}, "finish_reason": None}]},
                       {"model": parsed["model"], "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
                       {"model": parsed["model"], "choices": [], "usage": usage}):
+            event.update(provider_profile_id=provider_profile_id, profile_version=profile.get("version"))
             yield ("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode("utf-8")
         yield b"data: [DONE]\n\n"
     except Exception as exc:
@@ -532,7 +534,12 @@ def stream_forward(actor: str, provider_profile_id: str, messages: List[Dict[str
 def usage_summary(actor: str, limit: int = 30, resource_scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     _scope(actor); limit = max(1, min(int(limit or 30), 100))
     visibility, params = _usage_scope(actor, resource_scope=resource_scope)
-    rows = connection.execute_query("SELECT PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,COUNT(*) AS REQUESTS,COALESCE(SUM(TOTAL_TOKENS),0) AS TOTAL_TOKENS,CASE WHEN COUNT(COST)=COUNT(*) THEN SUM(COST) ELSE NULL END AS COST,CURRENCY,MAX(CREATED_AT) AS LAST_SEEN FROM CX_MODEL_USAGE u WHERE " + visibility + " GROUP BY PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,CURRENCY ORDER BY LAST_SEEN DESC FETCH FIRST 100 ROWS ONLY", params)
+    rows = connection.execute_query(
+        "SELECT PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,COUNT(*) AS REQUESTS,"
+        "CASE WHEN COUNT(TOTAL_TOKENS)=COUNT(*) THEN SUM(TOTAL_TOKENS) ELSE NULL END AS TOTAL_TOKENS,"
+        "CASE WHEN COUNT(COST)=COUNT(*) THEN SUM(COST) ELSE NULL END AS COST,CURRENCY,"
+        "MAX(CREATED_AT) AS LAST_SEEN FROM CX_MODEL_USAGE u WHERE " + visibility +
+        " GROUP BY PROVIDER_KEY,MODEL_ID,USAGE_PROVENANCE,CURRENCY ORDER BY LAST_SEEN DESC FETCH FIRST 100 ROWS ONLY", params)
     external = model_governance_api.external_coverage(actor, resource_scope)
     observed_requests = sum(int(_row(row).get("requests") or 0) for row in rows)
     return {"items": [{str(k).lower(): v for k, v in dict(row).items()} for row in rows[:limit]], "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "scope": "authorized", "coverage": {"gateway_observed_requests": observed_requests, **external, "unknown_direct_activity": True}}

@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.3 - Community Edition - Web Visualization Server
+"""AI Agent Infra v5.1.4 - Community Edition - Web Visualization Server
 
 Lightweight HTTP server providing session-based auth, page routing,
 and JSON API endpoints for knowledge, memory, agents, tasks, workspaces,
@@ -58,7 +58,7 @@ if edition_features.has_feature('governance'):
 else:
     governance_api = None
 
-VERSION = "5.1.3"
+VERSION = "5.1.4"
 
 TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), 'templates')
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'static')
@@ -2366,7 +2366,7 @@ class VisHandler(BaseHTTPRequestHandler):
                 ))
             elif path == '/api/memory/policies':
                 self._send_json({'policies': connection.execute_query(
-                    'SELECT POLICY_ID, POLICY_NAME, POLICY_VERSION, STATUS, POLICY_JSON, UPDATED_AT FROM CX_MEMORY_POLICIES ORDER BY UPDATED_AT DESC FETCH FIRST :lim ROWS ONLY',
+                    "SELECT POLICY_ID, POLICY_NAME, POLICY_VERSION, STATUS, POLICY_JSON, UPDATED_AT FROM CX_MEMORY_POLICIES WHERE POLICY_NAME NOT LIKE 'EXTRACT-%' ORDER BY UPDATED_AT DESC FETCH FIRST :lim ROWS ONLY",
                     {'lim': max(1, min(int(qs.get('limit', ['100'])[0]), 200))},
                 )})
             elif path == '/api/memory/candidates':
@@ -4355,6 +4355,10 @@ class VisHandler(BaseHTTPRequestHandler):
             session_id, sess = sess_data
             if self._require_registered_session_agent() is None:
                 return
+            if not 0 <= int(self.headers.get('Content-Length', 0)) <= portal_grounding.MAX_CHAT_BYTES:
+                self.close_connection = True
+                self._send_json({'success': False, 'code': 'CHAT_TOO_LARGE'}, 413)
+                return
             body = self._read_body()
             data = json.loads(body) if body else {}
             message = data.get('message', '').strip()
@@ -4369,10 +4373,15 @@ class VisHandler(BaseHTTPRequestHandler):
             sess = dict(sess)
             if data.get('workspace_id') and data['workspace_id'] != workspace_id:
                 raise portal_grounding.ExpertUnavailable()
+            selected_profile = self._portal_selected_llm(sess) or {}
+            file_args = {}
             previous = connection.get_current_agent_id()
             try:
                 connection.set_agent_context(None)
                 expert = portal_grounding.workspace_expert(sess)
+                if 'attachment' in data:
+                    portal_grounding.validate_file(sess, selected_profile, message, data['attachment'], data.get('workspace_id'))
+                    file_args = dict(attachment=data['attachment'], workspace_id=workspace_id)
             finally:
                 connection.set_agent_context(previous)
             ctx_id = None
@@ -4402,14 +4411,13 @@ class VisHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
 
-            selected_profile = self._portal_selected_llm(sess) or {}
             previous_agent = connection.get_current_agent_id()
             try:
                 connection.set_agent_context(None)
                 # The server-side Portal policy is authoritative.  When the
                 # policy permits model supplementation, clients need not opt
                 # in with a fragile transport flag; knowledge remains first.
-                answer = portal_grounding.answer(sess, message, selected_profile, expert=expert,
+                answer = portal_grounding.answer(sess, message, selected_profile, expert=expert, **file_args,
                     supplement=True, entity_ids=data.get('knowledge_ids'),
                     applicability=data.get('knowledge_scope'),
                     **({'selected_digest': data['knowledge_digest']} if 'knowledge_digest' in data else {}))
@@ -4741,7 +4749,11 @@ class VisHandler(BaseHTTPRequestHandler):
                 previous_agent_id = connection.get_current_agent_id()
                 try:
                     connection.set_agent_context(None)
-                    self._send_json(platform_agent_pool.portal_llm_options())
+                    options = dict(platform_agent_pool.portal_llm_options())
+                    profiles = portal_grounding.file_profiles()
+                    options['text_file_profiles'] = [p['profile_id'] for p in options.get('items') or []
+                                                     if p.get('profile_id') in profiles]
+                    self._send_json(options)
                 finally:
                     connection.set_agent_context(previous_agent_id)
             elif path == '/portal/api/agent/status':
@@ -5121,8 +5133,8 @@ class VisHandler(BaseHTTPRequestHandler):
             with open(filepath, 'r', encoding='utf-8') as f:
                 html = f.read()
             timeout = _session_timeout()
-            html = html.replace('5.1.3', VERSION)
-            html = html.replace('2026-12-22', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
+            html = html.replace('5.1.4', VERSION)
+            html = html.replace('2026-12-28', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
             html = html.replace('{{DB_DISPLAY}}', _product_database_display())
             html = html.replace('{{EDITION_TIER}}', _product_tier())
             html = html.replace(

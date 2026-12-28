@@ -37,6 +37,29 @@ def read(*sources, **kwargs):
     return code_graph.query('owner', dict(security_domain_id='domain', source_ids=sources, **kwargs))
 
 
+def test_large_file_preserves_late_definitions_and_truncation(store, monkeypatch):
+    audits = []
+    monkeypatch.setattr(sync.identity_api, '_audit_tx', lambda *args, **kwargs: audits.append(args[2]))
+    body = 'def early():\n' + '    log(x)\n' * 300 + 'def late():\n    pass\n'
+    index = code_index.extract('large.py', body)
+    assert index['incomplete'] and len(index['facts']) == code_index.MAX_FACTS
+    assert index['facts'][-1]['name'] == 'late'
+    assert index['facts'][1]['line'] == 2
+    assert index['facts'][-2]['line'] == code_index.MAX_FACTS - 1
+    source = publish('d', {'large.py': body})
+    result = read(source, symbol='late')
+    assert result['incomplete']
+    assert [(f['name'], f['line']) for f in result['evidence']] == [('late', 302)]
+    assert 'CODE_GRAPH_READ' in audits
+
+
+def test_excess_definitions_keep_first_occurrences():
+    body = ''.join(f'def f{i}(): pass\n' for i in range(300))
+    index = code_index.extract('large.py', body)
+    assert index['incomplete']
+    assert [f['name'] for f in index['facts']] == [f'f{i}' for i in range(code_index.MAX_FACTS)]
+
+
 def test_callers_diff_and_revocation(store, monkeypatch):
     audits = []
     monkeypatch.setattr(sync.identity_api, '_audit_tx', lambda *args, **kwargs: audits.append(args[2]))

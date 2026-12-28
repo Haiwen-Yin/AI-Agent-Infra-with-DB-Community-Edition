@@ -50,6 +50,7 @@ SUPPORTED_UPGRADES = frozenset({
     ("5.0.5", "5.0.6"), ("5.0.6", "5.0.6"), ("5.0.6", "5.0.7"),
     ("5.0.7", "5.0.8"), ("5.0.8", "5.1.0"), ("5.1.0", "5.1.1"),
     ("5.1.1", "5.1.2"), ("5.1.2", "5.1.3"),
+    ("5.1.3", "5.1.4"),
 })
 
 
@@ -930,7 +931,14 @@ def postflight(database: str, edition: str, config: Dict[str, Any], terminal_mig
                 "Resolve failed migration steps before handoff.", {"count": failed},
             ))
 
-            if release_baseline(database, root).get("version") == "5.1.3":
+            if release_baseline(database, root).get("version") == "5.1.4":
+                import migration_runner
+                facts = migration_runner.v514_schema_contract(cursor, database, edition=edition)
+                checks.append(_check(
+                    "V514_SCHEMA", "PASS" if facts["passed"] else "BLOCKED",
+                    "Verify installation origin, employee conversations and migration checksums",
+                    "Review the installation ledger and deployed schema.", facts))
+            elif release_baseline(database, root).get("version") == "5.1.3":
                 import migration_runner
                 facts = migration_runner.v513_schema_contract(cursor, database, edition=edition)
                 checks.append(_check(

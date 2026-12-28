@@ -1,9 +1,10 @@
 """Offline syntax facts for immutable source revisions. Never execute imported code."""
 import ast
+import heapq
 from pathlib import PurePosixPath
 import re
 
-VERSION = 'syntax-4'
+VERSION = 'syntax-5'
 MAX_FACTS = 256
 LANGUAGES = {'.py': 'python', '.ts': 'typescript', '.js': 'javascript', '.sql': 'sql'}
 
@@ -121,15 +122,32 @@ def _sql(text, emit):
 
 def extract(path, text):
     language = LANGUAGES.get(PurePosixPath(path).suffix.lower())
-    facts = []
-    result = dict(parser=VERSION, language=language, facts=facts, incomplete=False)
+    retained = []
+    sequence = 0
+    result = dict(parser=VERSION, language=language, incomplete=False)
 
     def emit(kind, name, line, scope, **attributes):
-        if len(facts) >= MAX_FACTS or max(len(name), len(scope)) > 256:
+        nonlocal sequence
+        if max(len(name), len(scope)) > 256:
             result['incomplete'] = True
             return
+        # A large function near the top must not consume the entire file's
+        # index before later definitions are visited. Break ties by first use.
+        priority = (3 if kind == 'definition' and not scope else
+                    2 if kind in {'definition', 'method', 'import', 'module'} else
+                    0 if kind == 'reference' else 1)
+        sequence += 1
+        if len(retained) == MAX_FACTS:
+            result['incomplete'] = True
+            if priority <= retained[0][0]:
+                return
         attributes.setdefault('precision', 'SYNTAX')
-        facts.append(dict(kind=kind, name=name, line=line, scope=scope, **attributes))
+        fact = dict(kind=kind, name=name, line=line, scope=scope, **attributes)
+        entry = (priority, -sequence, fact)
+        if len(retained) == MAX_FACTS:
+            heapq.heapreplace(retained, entry)
+        else:
+            heapq.heappush(retained, entry)
 
     if not language:
         result['incomplete'] = True
@@ -137,6 +155,7 @@ def extract(path, text):
         try:
             {'python': _python, 'typescript': _script, 'javascript': _script, 'sql': _sql}[language](text, emit)
         except (SyntaxError, ValueError, RecursionError):
-            facts.clear()
+            retained.clear()
             result['incomplete'] = True
+    result['facts'] = [entry[2] for entry in sorted(retained, key=lambda entry: -entry[1])]
     return result

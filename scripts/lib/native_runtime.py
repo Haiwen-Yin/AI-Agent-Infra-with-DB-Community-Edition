@@ -380,6 +380,9 @@ def _runtime_model_authority(tx, execution, profile, receipt, binding, target_sn
             or _runtime_channel_source(tx, payload) != receipt.get('source_digest')):
         raise PermissionError('The original Runtime execution, input or source binding changed')
     model_credentials.recheck(tx, binding)
+    if execution_id.startswith("EXE_DM_"):
+        from . import employee_chat
+        employee_chat.check_execution(live, actor=binding.actor, tx=tx)
     agent = _row(tx.query_one('SELECT AGENT_ID,STATUS,LLM_PROFILE_ID,DEPLOYMENT_TARGET_ID FROM CX_NATIVE_AGENTS '
                               'WHERE AGENT_ID=:agent', {'agent': live['agent_id']})) or {}
     if (agent.get('status') != 'ACTIVE' or agent.get('deployment_target_id') != live.get('target_id')
@@ -1079,6 +1082,9 @@ def execute_one(worker_id: str = "", node_id: str = "") -> Dict[str, Any]:
         # so an authorized Channel sees a bounded failure instead of silence.
         input_payload = _parse(execution.get("input_json"), {})
         agent = {"agent_id": str(execution.get("agent_id") or "")}
+        if execution_id.startswith("EXE_DM_"):
+            from . import employee_chat
+            employee_chat.check_execution(execution)
         _admit_execution(execution)
         agent = _row(connection.execute_query_one(
             "SELECT AGENT_ID,STATUS,LLM_PROFILE_ID FROM CX_NATIVE_AGENTS WHERE AGENT_ID=:id",
@@ -1167,6 +1173,12 @@ def execute_one(worker_id: str = "", node_id: str = "") -> Dict[str, Any]:
         completion_hook = None
         if publication_guard is not None:
             completion_hook = publication_guard
+        if execution_id.startswith("EXE_DM_"):
+            def complete_direct(tx):
+                if publication_guard is not None:
+                    publication_guard(tx)
+                employee_chat.check_execution(execution, tx=tx)
+            completion_hook = complete_direct
         if isinstance(input_payload.get('framework_dispatch'), dict):
             from . import framework_execution
             def complete_framework(tx):
@@ -1199,6 +1211,8 @@ def execute_one(worker_id: str = "", node_id: str = "") -> Dict[str, Any]:
 
 
 def get_execution(actor: str, execution_id: str, *, transaction=None) -> Dict[str, Any]:
+    if execution_id.upper().startswith("EXE_DM_"):
+        raise PermissionError("Use the private conversation to read this execution")
     from . import continuity_runtime
     if continuity_runtime.binding(execution_id, transaction=transaction):
         return continuity_runtime.read_execution(actor,execution_id,transaction=transaction)

@@ -152,24 +152,36 @@ def _record_preparation(tx, actor, request, assembly_id, digest, *, previous=Non
     return report
 
 
-def _reuse(tx, actor, request, digest):
+def _reuse_authorized(tx, actor, request, digest):
+    """Use only the actor and domain just locked and authorized by assemble."""
     previous_id = request.reuse_assembly_id
-    prior = tx.query_one(
-        "SELECT PERMISSION_VERSION FROM CX_PRINCIPALS WHERE PRINCIPAL_ID=:actor", {'actor': actor})
     evidence = preparation_evidence(tx, actor, previous_id)
-    if (not evidence or evidence['state'] != 'PREPARED' or not evidence['eligible']
+    # Scope is part of the preparation digest. A previous hit may be used
+    # only in that same explicit turn and branch. Unscoped clients retain
+    # their original one-hop contract.
+    allowed_states = ('PREPARED', 'REUSED') if request.reuse_scope else ('PREPARED',)
+    if (not evidence or evidence['state'] not in allowed_states or not evidence['eligible']
             or evidence['preparation_digest'] != digest):
         return None
+    # Keep the scope in the lookup itself. Independent reads and sends enter
+    # through _read and perform their own authorization in their transaction.
+    prior = tx.query_one(
+        "SELECT a.*,p.PERMISSION_VERSION AS CURRENT_PERMISSION_VERSION FROM CX_CONTEXT_ASSEMBLIES a "
+        "JOIN CX_PRINCIPALS p ON p.PRINCIPAL_ID=a.PRINCIPAL_ID WHERE a.ASSEMBLY_ID=:assembly "
+        "AND a.PRINCIPAL_ID=:actor AND a.SECURITY_DOMAIN_ID=:domain AND p.STATUS='ACTIVE'",
+        dict(assembly=previous_id,actor=actor,domain=request.security_domain_id))
+    if (not prior or prior['status'] not in {'PREPARED', 'SENT'}
+            or int(prior['policy_version']) != int(prior['current_permission_version'])):
+        return None
     try:
-        record = _read(tx, actor, previous_id)
+        record = _read_content(tx, actor, previous_id, prior, historical=False)
     except PermissionError:
         return None
     except ContinuityConflict as exc:
         if exc.code in {'EXPIRED', 'STALE_CONTENT', 'RETIRED', 'REVISION_UNAVAILABLE'}:
             return None
         raise
-    if (record['status'] not in {'PREPARED', 'SENT'} or record['policy_version'] != int(prior['permission_version'])
-            or record['unavailable_representation_count'] or any(
+    if (record['unavailable_representation_count'] or any(
                 item['representation'] != 'COMPLETE' for item in record['representations'])):
         return None
     root = tx.query_one(
@@ -203,7 +215,8 @@ def _reuse(tx, actor, request, digest):
         tx.execute(f"INSERT INTO {table}(ASSEMBLY_ID,{fields}{extra_column}) "
                    f"SELECT :fresh,{fields}{extra_value} FROM {table} WHERE ASSEMBLY_ID=:previous",
                    {'fresh': assembly_id, 'previous': previous_id})
-    preparation = _record_preparation(tx, actor, request, assembly_id, digest, previous=previous_id)
+    preparation = _record_preparation(tx, actor, request, assembly_id, digest,
+                                      previous=previous_id, eligible=request.reuse_scope is not None)
     count, _ = context_selection.counter(request.model_name)
     rendered_tokens = sum(int(item['rendered_tokens']) for item in record['items'])
     rendered_tokens += max(0, record['item_count'] - 1) * count('\n\n')
@@ -225,6 +238,14 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
         request, asset_scope=_asset_scope, source_reader=_source_reader)
     preparation_digest=_preparation_digest(request, _runtime_scope) if request.allow_preparation_reuse else None
     def perform(tx):
+        # Repeated reads of the same Work and its sources share only this
+        # preparation's decisions. Never share them with consume or the next hop.
+        if eligible:
+            with identity_api.cached_authorization():
+                return prepare(tx)
+        return prepare(tx)
+
+    def prepare(tx):
         work._authorize(tx,actor,request.security_domain_id,write=False)
         existing=tx.query_one("SELECT ASSEMBLY_ID,REQUEST_DIGEST FROM CX_CONTEXT_ASSEMBLIES WHERE PRINCIPAL_ID=:actor AND IDEMPOTENCY_KEY=:key",
                               {'actor':actor,'key':request.idempotency_key})
@@ -233,7 +254,7 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
             # Replay cannot extend TTL or bypass current source authorization.
             return dict(_read(tx,actor,existing['assembly_id']),replayed=True)
         if eligible and _reuse_previous and request.reuse_assembly_id:
-            reused = _reuse(tx, actor, request, preparation_digest)
+            reused = _reuse_authorized(tx, actor, request, preparation_digest)
             if reused:
                 return reused
         available=[]
@@ -366,6 +387,10 @@ def _read(tx,actor,assembly_id,*,historical=False):
     if not record:
         raise PermissionError('Context assembly access denied')
     work._authorize(tx,actor,record['security_domain_id'],write=False)
+    return _read_content(tx,actor,assembly_id,record,historical=historical)
+
+
+def _read_content(tx,actor,assembly_id,record,*,historical):
     if not historical:
         require_not_expired(handoff._utc(record['expires_at']),datetime.now(timezone.utc))
     items=tx.query("SELECT * FROM CX_CONTEXT_ASSEMBLY_ITEMS WHERE ASSEMBLY_ID=:assembly ORDER BY ITEM_NO",{'assembly':assembly_id})

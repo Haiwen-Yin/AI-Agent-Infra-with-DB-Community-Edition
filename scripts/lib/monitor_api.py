@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.3 - Community Edition - Monitoring & Observability
+"""AI Agent Infra v5.1.4 - Community Edition - Monitoring & Observability
 
 Agent health dashboard, system overview, stalled detection,
 performance metrics, and drift detection.
@@ -8,6 +8,8 @@ Tables: AGENT_REGISTRY, AGENT_SESSION, TASK_PLANS, LOOP_RUNS,
 """
 
 import logging
+import json
+import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -182,6 +184,78 @@ def _overview_agent_scope(principal_id: Optional[str], alias: str = "a", resourc
         return "1=0", {}
 
 
+def _background_health(actor, scope):
+    """Global queue totals are only meaningful to an unscoped platform administrator."""
+    from . import identity_api, memory_quality
+    if not actor or scope.get("security_domain_id") or scope.get("organization_id"):
+        return {}
+    try:
+        access = identity_api.effective_access(actor, "platform.manage")
+        if access.get("decision") != "ALLOW" or "ALL" not in (access.get("scopes") or []):
+            return {}
+    except Exception:
+        return {}
+    try:
+        queue = execute_query_one(
+            "SELECT COUNT(*) AS PENDING, MIN(QUEUED_AT) AS OLDEST, CURRENT_TIMESTAMP AS OBSERVED_AT, "
+            "COALESCE(SUM(EXPIRED),0) AS EXPIRED, COALESCE(SUM(RECLAIMED),0) AS RECLAIMED, "
+            "COALESCE(SUM(UNRESOLVED),0) AS UNRESOLVED, COALESCE(SUM(MISSING_SPACE),0) AS MISSING_SPACE FROM ("
+            "SELECT CASE WHEN STATUS='QUEUED' THEN CREATED_AT END AS QUEUED_AT, "
+            "CASE WHEN STATUS='RUNNING' AND LEASE_EXPIRES_AT <= " + memory_quality.utc_now_expression() +
+            " THEN 1 ELSE 0 END AS EXPIRED, CASE WHEN FENCING_TOKEN>1 THEN 1 ELSE 0 END AS RECLAIMED, "
+            "0 AS UNRESOLVED, 0 AS MISSING_SPACE "
+            "FROM CX_MEMORY_JOBS WHERE STATUS IN ('QUEUED','RUNNING') UNION ALL "
+            "SELECT CASE WHEN j.STATUS='PENDING' THEN j.CREATED_AT END, "
+            "CASE WHEN j.STATUS IN ('CLAIMED','DISPATCHING') AND j.LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP THEN 1 ELSE 0 END, "
+            "CASE WHEN j.FENCING_TOKEN>2 THEN 1 ELSE 0 END, "
+            "CASE WHEN j.STATUS='DISPATCHING' AND j.LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP THEN 1 ELSE 0 END, "
+            "CASE WHEN s.SPACE_ID IS NULL THEN 1 ELSE 0 END FROM CX_EMBEDDING_JOBS j "
+            "LEFT JOIN CX_EMBEDDING_SPACES s ON s.SPACE_ID=j.TARGET_SPACE_ID "
+            "WHERE j.STATUS IN ('PENDING','CLAIMED','DISPATCHING')) queued_work", {},
+        )
+        pending = int(queue["pending"])
+        expired = int(queue["expired"])
+        age = None
+        if queue["oldest"] is not None:
+            observed = queue["observed_at"].replace(tzinfo=None)
+            age = max(0, int((observed - queue["oldest"].replace(tzinfo=None)).total_seconds()))
+        missing = int(queue["missing_space"])
+        state = "DEGRADED" if expired or missing else "AVAILABLE"
+        health = dict(state=state, pending=pending, expired=expired, oldest_seconds=age,
+                      missing_space=missing, unresolved=int(queue["unresolved"]),
+                      reclaimed=int(queue["reclaimed"]))
+    except Exception:
+        health = {"state": "UNKNOWN"}
+
+    try:
+        events = execute_query(
+            "SELECT ACTION_NAME,DETAIL_JSON FROM CX_SECURITY_EVENTS WHERE ACTION_NAME IN "
+            "('CONTEXT_PREPARATION_OBSERVED','CONTEXT_RETRIEVAL_OBSERVED','MODEL_TOOL_LOCAL_FAILURE') "
+            "AND CREATED_AT>=CURRENT_TIMESTAMP - INTERVAL '1' DAY "
+            "AND (ACTION_NAME<>'MODEL_TOOL_LOCAL_FAILURE' OR REASON='MODEL_INPUT_BUDGET_EXHAUSTED') "
+            "ORDER BY CREATED_AT DESC,EVENT_ID DESC" + identity_api._limit_clause("lim"), {"lim": 100},
+        )
+        hits = rejections = 0
+        latency = None
+        for event in events:
+            action = event["action_name"]
+            if action == "MODEL_TOOL_LOCAL_FAILURE":
+                rejections += 1
+                continue
+            raw = event["detail_json"]
+            detail = json.loads(raw.read() if hasattr(raw, "read") else raw)
+            if action == "CONTEXT_PREPARATION_OBSERVED":
+                hits += int(detail["state"] == "REUSED")
+            elif latency is None:
+                value = detail.get("search_ms")
+                if type(value) in (float, int) and math.isfinite(value) and value >= 0:
+                    latency = value
+        health.update(samples=len(events), reuse_hits=hits, budget_rejections=rejections, last_search_ms=latency)
+    except Exception:
+        health["samples"] = None
+    return {"background": health}
+
+
 def get_system_overview(principal_id: Optional[str] = None, resource_scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     scope, params = _overview_agent_scope(principal_id, resource_scope=resource_scope)
     where = " WHERE " + scope if scope else ""
@@ -237,6 +311,7 @@ def get_system_overview(principal_id: Optional[str] = None, resource_scope: Opti
             "running_loops": running_loops.get("cnt", 0) if running_loops else 0,
         },
         "stalled_count": stalled.get("cnt", 0) if stalled else 0,
+        **_background_health(principal_id, resource_scope or {}),
     }
 
 

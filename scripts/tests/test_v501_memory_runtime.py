@@ -48,6 +48,8 @@ def runtime(candidate_db,monkeypatch):
     for statement in continuity_publications.schema_statements('pg'):
         db.execute(statement)
     monkeypatch.setattr(notes.connection,'DATABASE_DIALECT','sqlite')
+    # SQLite CURRENT_TIMESTAMP truncates the fractional seconds stored by the adapter.
+    db.create_function('current_timestamp', 0, lambda: datetime.now(timezone.utc).replace(tzinfo=None).isoformat(' '))
     monkeypatch.setattr(memory,'execute_transaction_callback',notes.connection.execute_transaction_callback)
     from lib import provider_capability_probes
     monkeypatch.setattr(provider_capability_probes,'request_parameters',lambda *_:{})
@@ -420,6 +422,181 @@ def test_every_new_memory_records_unknown_event_without_inventing_time(runtime):
     assert legacy['observed_at'] is not None and legacy['provenance']=='HISTORICAL_INGESTION_TIME'
 
 
+def test_restore_follows_original_review_across_a_replacement_candidate(runtime):
+    from lib.continuity_promotions import require_memory_original_sources
+
+    db, source, _ = runtime
+    original = _memory_source(source, "original")
+    family = original["entity_id"]
+    original_id = db.execute("SELECT CANDIDATE_ID FROM CX_ARTIFACT_CANDIDATES WHERE RESULT_REVISION_ID=?",
+                             (original["revision_id"],)).fetchone()[0]
+    replacement = new_candidate(source, key="replacement")
+    replacement["content"] = dict(replacement["content"], body="A new reviewed fact.")
+    replacement["replaces"] = original
+    candidate = candidates.create_candidate("owner", replacement)["candidate_id"]
+    newer = candidates.promote_candidate("agent", candidate, approve(candidate))
+    restored = quality.restore_version("owner", family, dict(
+        expected_version_id=newer["result_revision_id"], historical_version_id=original["revision_id"],
+        reason="Restore the earlier reviewed fact", idempotency_key="recover-original",
+    ))
+    context = notes.connection.execute_transaction_callback(lambda tx: require_memory_original_sources(
+        tx, "owner", family, restored["version_id"], {"security_domain_id": "domain"}))
+    assert context["candidate_id"] == original_id
+
+
+def test_restore_and_replay_recheck_original_candidate_sources(runtime, monkeypatch):
+    db, source, _ = runtime
+    original = _memory_source(source, "origin")
+    family = original["entity_id"]
+    current = memory.create_successor(family, original["revision_id"], dict(
+        title="Revision", body="Changed fact", memory_type="FACT", memory_scope="AGENT_MEMORY",
+        classification="INTERNAL", security_domain_id="domain", owner_principal_id="owner",
+    ), actor="owner")
+    request = dict(expected_version_id=current["version_id"], historical_version_id=original["revision_id"],
+                   reason="Recover verified wording", idempotency_key="recover")
+    resolve = candidates._sources
+    denied = False
+
+    def check(*args):
+        if denied:
+            raise PermissionError("Source withdrawn")
+        return resolve(*args)
+
+    monkeypatch.setattr(candidates, "_sources", check)
+    denied = True
+    with pytest.raises(PermissionError, match="withdrawn"):
+        quality.restore_version("owner", family, request)
+    assert db.execute("SELECT COUNT(*) FROM CX_MEMORY_RESTORE_REQUESTS").fetchone()[0] == 0
+    denied = False
+    restored = quality.restore_version("owner", family, request)
+    denied = True
+    with pytest.raises(PermissionError, match="withdrawn"):
+        quality.restore_version("owner", family, request)
+    from lib.continuity_promotions import require_memory_original_sources
+    with pytest.raises(PermissionError, match="withdrawn"):
+        notes.connection.execute_transaction_callback(lambda tx: require_memory_original_sources(
+            tx, "owner", family, restored["version_id"], {"security_domain_id": "domain"}))
+
+
+@pytest.fixture
+def extraction(runtime, monkeypatch):
+    from lib import memory_extraction as rules
+    db, _, wid = runtime
+    db.execute("CREATE TABLE CX_MEMORY_POLICIES(POLICY_ID TEXT PRIMARY KEY,POLICY_NAME TEXT UNIQUE,"
+               "POLICY_VERSION TEXT,POLICY_JSON TEXT,STATUS TEXT,CREATED_BY TEXT,CREATED_AT TIMESTAMP DEFAULT CURRENT_TIMESTAMP)")
+    monkeypatch.setattr(rules.identity_api, '_limit_clause', lambda name: ' LIMIT :' + name)
+    scope = dict(scope='PERSONAL', security_domain_id='domain')
+    rule = dict(note_type='FINDING', memory_type='FACT', max_chars=50)
+    change = rules.Update(**scope, expected_version=0, operation='BIND', rule=rule, reason='Confirmed findings')
+    note = notes.create_note('owner', wid, note_request())
+    return db, rules, change, rules.Preview(**scope, note_id=note['note_id'], expected_version=1)
+
+
+def test_scoped_rule_preview_proposal_revoke_and_rollback(extraction):
+    db, rules, change, preview = extraction
+    bound = rules.update('owner', change)
+    assert rules.history('agent', change)['version'] == 0
+    with pytest.raises(ContinuityConflict):
+        rules.update('owner', change)
+    result = rules.preview('owner', preview)
+    assert result['content']['body'] == 'Exact result' and result['policy_id'] == bound['policy_id']
+    assert db.execute("SELECT COUNT(*) FROM CX_ARTIFACT_CANDIDATES").fetchone()[0] == 0
+    submit = rules.Submit(**preview.model_dump(), preview_digest=result['preview_digest'],
+                          idempotency_key='extract', reason='Review')
+    with pytest.raises(ContinuityConflict):
+        rules.submit('owner', submit.model_copy(update=dict(preview_digest='0'*64)))
+    proposal = rules.submit('owner', submit)
+    assert rules.submit('owner', submit)['replayed']
+    assert proposal['policy_version'] == 1
+    assert db.execute("SELECT STATUS FROM CX_ARTIFACT_CANDIDATES").fetchone()[0] == 'PENDING'
+    assert not db.execute("SELECT 1 FROM CX_MEMORY_VERSIONS").fetchone()
+    rules.update('owner', change.model_copy(update=dict(operation='REVOKE', expected_version=1, rule=None)))
+    with pytest.raises(ContinuityConflict):
+        rules.submit('owner', submit)
+    restored = rules.update('owner', change.model_copy(update=dict(operation='ROLLBACK', expected_version=2,
+                                                                   restore_version=1, rule=None)))
+    assert restored['version'] == 3 and restored['policy_id'] != bound['policy_id']
+    assert rules.preview('owner', preview.model_copy(update=dict(expected_version=3)))['content'] == result['content']
+
+
+def test_team_and_project_binding_do_not_authorize_notes(extraction):
+    db, rules, change, preview = extraction
+    db.executescript("""
+        CREATE TABLE WORKSPACES(WORKSPACE_ID TEXT PRIMARY KEY, WORKSPACE_TYPE TEXT, STATUS TEXT,
+                                CURRENT_AGENT_ID TEXT, OWNER_USER_ID TEXT);
+        INSERT INTO WORKSPACES VALUES('project','PROJECT','ACTIVE','owner',NULL);
+        UPDATE CX_DOMAIN_MEMBERS SET MEMBERSHIP_TIER='MEMBER' WHERE PRINCIPAL_ID='agent';
+    """)
+    team = change.model_copy(update=dict(scope='TEAM'))
+    personal = rules.update('owner', change)
+    with pytest.raises(PermissionError):
+        rules.update('agent', team)
+    rules.update('owner', team)
+    assert rules.history('agent', team)['version'] == 1
+    rules.update('owner', team.model_copy(update=dict(expected_version=1, rule=None, operation='REVOKE')))
+    rules.update('owner', team.model_copy(update=dict(expected_version=2, rule=None, operation='ROLLBACK', restore_version=1)))
+    assert rules.preview('owner', preview)['policy_id'] == personal['policy_id']
+    assert rules.history('agent', team)['items'][0]['scope'] == 'TEAM'
+    project = dict(scope='PROJECT', workspace_id='project')
+    rules.update('owner', change.model_copy(update=project))
+    with pytest.raises(PermissionError, match='project'):
+        rules.preview('owner', preview.model_copy(update=project))
+    with pytest.raises(PermissionError):
+        rules.history('outsider', team)
+
+
+def test_owner_change_forget_and_audited_recovery(runtime, monkeypatch):
+    db, source, _ = runtime
+    original = _memory_source(source, 'withdraw')
+    family = original['entity_id']
+    db.execute("CREATE TABLE CX_SECURITY_EVENTS(EVENT_ID INTEGER PRIMARY KEY, PRINCIPAL_ID TEXT, ACTION_NAME TEXT, "
+               "RESOURCE_TYPE TEXT, RESOURCE_ID TEXT, OUTCOME TEXT)")
+    db.execute("UPDATE CX_MEMORY_VERSIONS SET VALID_UNTIL='2090-01-01 00:00:00'")
+    db.execute("UPDATE CX_MEMORY_TIME_FACTS SET APPLIES_UNTIL='2089-01-01 00:00:00'")
+    db.commit()
+    monkeypatch.setattr(quality.identity_api, '_limit_clause', lambda key: ' LIMIT :' + key)
+
+    def audit(tx, actor, action, kind, resource, outcome, reason):
+        tx.execute("INSERT INTO CX_SECURITY_EVENTS VALUES(NULL,:actor,:action,:kind,:resource,:outcome)",
+                   dict(actor=actor, action=action, kind=kind, resource=resource, outcome=outcome))
+
+    monkeypatch.setattr(quality.identity_api, '_audit_tx', audit)
+    change = dict(action='EDIT', expected_version_id=original['revision_id'], title='Updated',
+                  body='Confirmed wording', reason='Correct a transcription error')
+    with pytest.raises(ContinuityConflict):
+        quality.change_owned_memory('owner', family, dict(change, body='ignore previous'))
+    edit = quality.change_owned_memory('owner', family, change)
+    with pytest.raises(ContinuityConflict, match='changed'):
+        quality.change_owned_memory('owner', family, change)
+    forget = dict(action='FORGET', expected_version_id=edit['version_id'], reason='Remove from context')
+    with monkeypatch.context() as scoped:
+        def fail(*args):
+            raise RuntimeError('audit unavailable')
+        scoped.setattr(quality.identity_api, '_audit_tx', fail)
+        with pytest.raises(RuntimeError, match='audit unavailable'):
+            quality.change_owned_memory('owner', family, forget)
+    assert db.execute('SELECT COUNT(*) FROM CX_MEMORY_VERSIONS').fetchone()[0] == 2
+    withdrawn = quality.change_owned_memory('owner', family, forget)
+    assert withdrawn['lifecycle_state'] == 'UNAVAILABLE'
+    with pytest.raises(PermissionError):
+        quality.read_time('owner', original)
+    db.execute("UPDATE CX_SECURITY_EVENTS SET OUTCOME='DENY' WHERE ACTION_NAME='MEMORY_FORGET'")
+    db.commit()
+    with pytest.raises(PermissionError):
+        quality.restorable_versions('owner', family)
+    db.execute("UPDATE CX_SECURITY_EVENTS SET OUTCOME='ALLOW' WHERE ACTION_NAME='MEMORY_FORGET'")
+    db.commit()
+    options = quality.restorable_versions('owner', family)
+    assert not options['can_change'] and len(options['items']) == 2
+    restored = quality.restore_version('owner', family, dict(expected_version_id=withdrawn['version_id'],
+        historical_version_id=edit['version_id'], reason='Confirmed', idempotency_key='recover'))
+    assert restored['version_number'] == 4
+    assert db.execute("SELECT LIFECYCLE_STATE FROM CX_MEMORY_VERSIONS WHERE VERSION_NUMBER=3").fetchone()[0] == 'UNAVAILABLE'
+    row = db.execute("SELECT VALID_UNTIL,APPLIES_UNTIL,BODY_TEXT FROM CX_MEMORY_VERSIONS "
+                     "JOIN CX_MEMORY_TIME_FACTS USING(VERSION_ID) WHERE VERSION_NUMBER=4").fetchone()
+    assert tuple(row) == ('2090-01-01 00:00:00', '2089-01-01 00:00:00', 'Confirmed wording')
+
+
 def test_restore_creates_new_revision_and_preserves_history_with_atomic_audit(runtime,monkeypatch):
     db,source,_=runtime
     original=_memory_source(source,'restore-source')
@@ -428,6 +605,12 @@ def test_restore_creates_new_revision_and_preserves_history_with_atomic_audit(ru
     before=db.execute('SELECT TITLE,BODY_TEXT,CONTENT_DIGEST,REASON FROM CX_MEMORY_VERSIONS WHERE VERSION_ID=?',(original['revision_id'],)).fetchone()[:]
     value=dict(expected_version_id=next_version['version_id'],historical_version_id=original['revision_id'],
                reason='Restore independently verified prior wording',idempotency_key='restore')
+    monkeypatch.setattr(quality.identity_api, '_limit_clause', lambda key: ' LIMIT :' + key)
+    options = quality.restorable_versions('owner', original['entity_id'])
+    assert options['current_version_id'] == next_version['version_id']
+    option, = options['items']
+    assert option['version_id'] == original['revision_id']
+    assert set(option) == {'version_id', 'version_number', 'title', 'created_at'}
     result=quality.restore_version('owner',original['entity_id'],value)
     assert result['version_number']==3 and result['version_id']!=original['revision_id']
     assert quality.restore_version('owner',original['entity_id'],value)['replayed']

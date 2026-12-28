@@ -133,6 +133,21 @@ def test_aliases_and_new_profiles_share_one_durable_slot(ledger):
     assert capacity.read_admission("origin-b", second["admission_id"], reserve=True)["status"] == "RESERVED"
 
 
+def test_same_model_channels_preserve_unknown_occupancy_and_selected_profile(ledger):
+    db, group_id, _, _ = ledger
+    sent = dispatch(group_id)
+    unknown = capacity.observe_completion("origin-a", sent["admission_id"], observation(sent, kind="TRANSPORT_UNKNOWN"))
+    assert unknown['status'] == 'UNKNOWN' and unknown['profile_id'] == 'profile'
+    assert unknown['profile_version'] == 1 and unknown['model_id'] == 'model'
+    queued = capacity.admit("origin-b", group_id, admission("other", "b") | dict(
+        profile_id="profile-alias", endpoint_url="http://alias.test/v1"))
+    assert queued['status'] == 'QUEUED' and queued['profile_id'] == 'profile-alias'
+    assert queued['group_id'] == unknown['group_id'] and queued['model_id'] == unknown['model_id']
+    assert capacity.read_admission("origin-b", queued['admission_id'], reserve=True)['status'] == 'QUEUED'
+    assert db.execute('SELECT COUNT(*) AS n FROM CX_MODEL_CAP_ATTEMPTS').fetchone()['n'] == 1
+    assert not {'endpoint_url', 'alias_key', 'credential_digest'} & queued.keys()
+
+
 def test_duplicate_admission_is_exact_and_dispatch_receipt_never_resends(ledger):
     _, group_id, _, _ = ledger
     request = admission()

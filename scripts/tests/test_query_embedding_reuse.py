@@ -8,6 +8,31 @@ import pytest
 from lib import embedding_api,embedding_governance,answer_planning
 
 
+def test_search_usage_preserves_outer_cache_and_counts_only_this_search(provider):
+    with embedding_api.query_scope() as outer:
+        for i in range(2):
+            with embedding_api.retrieval_usage() as measured:
+                embedding_api._query_embedding("same")
+                assert measured()["provider_attempts"] == 1-i
+                assert measured()["cache_hits"] == i
+        assert embedding_api.query_usage(outer)["cache_hits"] == 1
+    with embedding_api.retrieval_usage() as measured:
+        embedding_api._query_embedding("same")
+        assert measured()["provider_attempts"] == 1
+    assert embedding_api._QUERY_SCOPE.get() is None
+
+
+@pytest.mark.parametrize("field", ["content", "title", "source_context", "updated_at", "domain"])
+def test_citation_rejects_different_authorized_revisions(monkeypatch, field):
+    grounding = answer_planning.knowledge_grounding
+    monkeypatch.setattr(grounding, "require_reader", lambda *a: None)
+    old = {"status": "ACTIVE", "content": "original"}
+    monkeypatch.setattr(grounding.knowledge_api, "get_knowledge",
+                        Mock(side_effect=[old, {**old, field: "new"}]))
+    with pytest.raises(grounding.GroundingError, match="version changed"):
+        grounding.citation("user", "agent", "source")
+
+
 @pytest.fixture
 def provider(monkeypatch):
     context=dict(agent_id='agent',profile=dict(profile_id='p',version=1,provider_url='https://example.invalid/v1',model_id='e'),

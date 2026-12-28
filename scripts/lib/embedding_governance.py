@@ -62,6 +62,8 @@ def _json(value: Any) -> str:
 
 
 def _parse(value: Any, fallback: Any) -> Any:
+    if hasattr(value, "read"):
+        value = value.read()
     if isinstance(value, (dict, list)):
         return value
     try:
@@ -447,7 +449,8 @@ def _physical_dimension(profile: Dict[str, Any]) -> Optional[int]:
         return None
 
 
-def probe_profile(actor: str, profile_id: str, *, scope: str = "PLATFORM", timeout: int = 30) -> Dict[str, Any]:
+def probe_profile(actor: str, profile_id: str, *, scope: str = "PLATFORM", timeout: int = 30,
+                  job=None) -> Dict[str, Any]:
     profile = _profile_row(profile_id)
     if not profile:
         raise EmbeddingGovernanceError("Embedding Profile is unavailable")
@@ -498,6 +501,8 @@ def probe_profile(actor: str, profile_id: str, *, scope: str = "PLATFORM", timeo
         result["error"] = _text(str(exc), 256)
     probe_id = _id("EP")
     def work(tx: Any) -> Dict[str, Any]:
+        if job is not None:
+            _lock_dispatch(tx, actor, job)
         current = _row(tx.query_one(
             "SELECT VERSION,STATUS FROM CX_EMBEDDING_PROFILES WHERE PROFILE_ID=:id FOR UPDATE",
             {"id": profile_id},
@@ -527,7 +532,10 @@ def probe_profile(actor: str, profile_id: str, *, scope: str = "PLATFORM", timeo
             )
         _audit(tx, actor, "EMBEDDING_PROFILE_PROBE", "EMBEDDING_PROFILE", profile_id,
                "ALLOW" if status != "FAILED" else "DENY", f"{scope} probe: {status}")
-        return {"probe_id": probe_id, "status": status, "result": result}
+        receipt = {"probe_id": probe_id, "status": status, "result": result}
+        if job is not None:
+            _finish_dispatch(tx, actor, job, {"kind": "VERIFY", "probe": receipt}, terminal=True)
+        return receipt
     return connection.execute_transaction_callback(work)
 
 
@@ -1029,6 +1037,40 @@ def require_embedding_gateway_access(agent_id: str) -> Dict[str, Any]:
     return access
 
 
+def _embedding_batches(model: str, inputs: List[str], limit: int) -> List[tuple[List[str], bytes]]:
+    """Plan every POST before dispatch, including JSON escaping and UTF-8."""
+    def encode(items):
+        value = items[0] if len(items) == 1 else items
+        return json.dumps({"model": model, "input": value}, ensure_ascii=False).encode("utf-8")
+
+    if limit == 0:
+        return [(inputs, encode(inputs))]
+    if limit < 0:
+        raise EmbeddingGovernanceError("Invalid Embedding gateway request byte limit")
+    batches = []
+    current = []
+    for text in inputs:
+        if len(encode([text])) > limit:
+            raise EmbeddingGovernanceError("Embedding item exceeds the provider request byte limit")
+        if current and len(encode(current + [text])) > limit:
+            batches.append((current, encode(current)))
+            current = []
+        current.append(text)
+    batches.append((current, encode(current)))
+    return batches
+
+
+def _ordered_embeddings(data, count):
+    if not isinstance(data, list) or len(data) != count or not all(isinstance(item, dict) for item in data):
+        raise EmbeddingGovernanceError("Embedding provider returned an invalid batch")
+    if not any("index" in item for item in data):
+        return data
+    indices = [item.get("index") for item in data]
+    if any(type(index) is not int for index in indices) or sorted(indices) != list(range(count)):
+        raise EmbeddingGovernanceError("Embedding provider returned invalid batch indices")
+    return sorted(data, key=lambda item: item["index"])
+
+
 def gateway_embeddings(actor: str, input_value: Any, *, requested_model: str = "",
                        idempotency_key: str = "", correlation_id: str = "") -> Dict[str, Any]:
     """Generate governed vectors for an authenticated external Agent.
@@ -1065,13 +1107,60 @@ def gateway_embeddings(actor: str, input_value: Any, *, requested_model: str = "
     if any(not item or len(item) > char_limit for item in inputs) or sum(len(item) for item in inputs) > char_limit:
         raise EmbeddingGovernanceError("Embedding input exceeds the configured limit")
 
+    from .config import get_config
+    batches = _embedding_batches(model_id, inputs, get_config().embedding.gateway_request_bytes)
+    results = []
+    correlation = correlation_id
+    for items, body in batches:
+        if results:
+            current = require_embedding_gateway_access(actor)
+            if (current.get("grant") != access.get("grant")
+                    or current.get("max_batch_size") != access.get("max_batch_size")
+                    or current.get("max_input_chars") != access.get("max_input_chars")
+                    or any(current["effective"].get(field) != effective.get(field)
+                           for field in ("binding", "profile", "contract", "space"))):
+                raise EmbeddingConflict("Embedding Binding changed during batch generation")
+        # The first reservation binds the caller's key to the complete input.
+        # Each subsequent POST gets its own quota and usage record.
+        result = _dispatch_embedding_batch(
+            actor, profile, contract, space, body, len(items),
+            _digest(items if results else inputs), "" if results else idempotency_key, correlation,
+        )
+        results.append(result)
+        correlation = correlation or result["request_id"]
+
+    response = results[0]
+    if len(results) > 1:
+        data = [item for result in results for item in result["data"]]
+        for index, item in enumerate(data):
+            item["index"] = index
+        response["data"] = data
+        response["batch_request_ids"] = [result["request_id"] for result in results]
+        response["quota_warnings"] = [warning for result in results for warning in result["quota_warnings"]]
+        for field in ("prompt_tokens", "total_tokens"):
+            counts = [result["usage"][field] for result in results]
+            response["usage"][field] = sum(counts) if None not in counts else None
+    return response
+
+
+def _dispatch_embedding_batch(actor, profile, contract, space, body, count, input_digest,
+                              idempotency_key, correlation_id):
     from . import model_governance_api, model_usage_api
+    model_id = str(profile.get("model_id") or "")
+    profile_key = str(profile.get("profile_key") or "")
     request_id = _id("EMR")
     started = time.monotonic()
-    input_digest = _digest(inputs)
     key = _text(idempotency_key, 160)
     if key:
         model_usage_api._reserve_idempotency(actor, key, input_digest)
+    headers = {"Content-Type": "application/json"}
+    api_key = _profile_api_key(profile)
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    request = urllib.request.Request(
+        _endpoint_url(str(profile.get("provider_url") or "")),
+        data=body, headers=headers, method="POST",
+    )
     request_params = {
         "id": request_id, "actor": actor, "agent": actor,
         "profile": str(profile.get("profile_id") or ""), "model": model_id,
@@ -1105,46 +1194,38 @@ def gateway_embeddings(actor: str, input_value: Any, *, requested_model: str = "
                             str(profile.get("profile_id") or ""), "DENY", "Embedding quota evaluation failed")
         raise
 
-    headers = {"Content-Type": "application/json"}
-    api_key = _profile_api_key(profile)
-    if api_key:
-        headers["Authorization"] = "Bearer " + api_key
-    request = urllib.request.Request(
-        _endpoint_url(str(profile.get("provider_url") or "")),
-        data=json.dumps({"model": model_id, "input": inputs if len(inputs) > 1 else inputs[0]},
-                        ensure_ascii=False).encode("utf-8"),
-        headers=headers, method="POST",
-    )
+    observation = None
+    settled = False
     try:
         with open_request("embedding",request,timeout=120) as response:
             raw = response.read(8 * 1024 * 1024 + 1)
         if len(raw) > 8 * 1024 * 1024:
             raise EmbeddingGovernanceError("Embedding provider response exceeded the configured limit")
+        observation = {"model": model_id}
         payload = json.loads(raw.decode("utf-8"))
+        usage = model_usage_api._usage({"usage": payload.get("usage") or {}})
+        provenance = "PROVIDER_REPORTED" if usage.get("total_tokens") is not None else "INCOMPLETE"
+        observation.update(usage=usage, usage_observation=provenance)
         data = payload.get("data")
         dimension = int(contract.get("dimension") or 0)
-        if not isinstance(data, list) or len(data) != len(inputs):
-            raise EmbeddingGovernanceError("Embedding provider returned an invalid batch")
         vectors: List[List[float]] = []
-        for item in data:
-            vector = (item or {}).get("embedding") if isinstance(item, dict) else None
+        for item in _ordered_embeddings(data, count):
+            vector = item.get("embedding")
             if (not isinstance(vector, list) or len(vector) != dimension
-                    or not all(isinstance(value, (int, float)) and math.isfinite(float(value)) for value in vector)):
+                    or not all(type(value) in (int, float) and math.isfinite(float(value)) for value in vector)):
                 raise EmbeddingGovernanceError("Embedding provider returned an invalid vector")
             normalized = [float(value) for value in vector]
             if str(profile.get("normalize_vectors") or "Y").upper() == "Y":
-                norm = math.sqrt(sum(value * value for value in normalized))
-                if norm <= 0:
+                norm = math.hypot(*normalized)
+                if not math.isfinite(norm) or norm <= 0:
                     raise EmbeddingGovernanceError("Embedding provider returned a zero vector")
                 normalized = [value / norm for value in normalized]
             vectors.append(normalized)
-        provider_usage = payload.get("usage") or {}
-        usage = model_usage_api._usage({"usage": provider_usage})
         usage_record = model_usage_api._write_usage(
             request_id, actor, actor, profile_key or "embedding", model_id, usage,
-            "PROVIDER_REPORTED" if usage.get("total_tokens") is not None else "INCOMPLETE",
-            started, "SUCCEEDED", key,
+            provenance, started, "SUCCEEDED", key,
         )
+        settled = True
         connection.execute(
             "UPDATE CX_MODEL_REQUESTS SET STATUS='SUCCEEDED',COMPLETED_AT=CURRENT_TIMESTAMP "
             "WHERE REQUEST_ID=:id", {"id": request_id},
@@ -1165,11 +1246,10 @@ def gateway_embeddings(actor: str, input_value: Any, *, requested_model: str = "
             "space_id": str(space.get("space_id") or ""),
             "quota_warnings": quota.get("warnings") or [],
         }
-    except Exception:
-        model_governance_api.release_quota(request_id)
-        connection.execute(
-            "UPDATE CX_MODEL_REQUESTS SET STATUS='FAILED',ERROR_CATEGORY='EMBEDDING_PROVIDER_FAILED',"
-            "COMPLETED_AT=CURRENT_TIMESTAMP WHERE REQUEST_ID=:id AND STATUS<>'SUCCEEDED'", {"id": request_id},
+    except Exception as error:
+        model_usage_api._forward_failure(
+            request_id, actor, actor, profile, started, key, error,
+            parsed=observation, settled=settled,
         )
         identity_api._audit(actor, "EMBEDDING_GATEWAY_GENERATE", "EMBEDDING_PROFILE",
                             str(profile.get("profile_id") or ""), "DENY", "Governed Agent Embedding request failed")
@@ -1235,7 +1315,34 @@ def list_jobs(limit: int = 100) -> List[Dict[str, Any]]:
 
 
 def _job_lease_sql() -> str:
-    return "CURRENT_TIMESTAMP + INTERVAL '5 minutes'" if _dialect() in {"pg", "postgresql"} else "CURRENT_TIMESTAMP + INTERVAL '5' MINUTE"
+    return "clock_timestamp() + INTERVAL '5 minutes'" if _dialect() in {"pg", "postgresql"} else "CURRENT_TIMESTAMP + INTERVAL '5' MINUTE"
+
+
+def _job_now():
+    # PostgreSQL CURRENT_TIMESTAMP is frozen at transaction start.
+    return "clock_timestamp()" if _dialect() in {"pg", "postgresql"} else "CURRENT_TIMESTAMP"
+
+
+def reconcile_dispatch(worker, job_id, token, outcome, reason):
+    """Resolve only a proven expired dispatch. Never resend an observed request."""
+    if outcome not in {"NOT_SENT", "FINISHED_WITHOUT_COMMIT"} or not 3 <= len(reason.strip()) <= 1000:
+        raise EmbeddingGovernanceError("A confirmed outcome and reconciliation reason are required")
+    status = "PENDING" if outcome == "NOT_SENT" else "FAILED"
+
+    def reconcile(tx):
+        changed = tx.execute(
+            "UPDATE CX_EMBEDDING_JOBS SET STATUS=:status,WORKER_ID=NULL,LEASE_EXPIRES_AT=NULL,"
+            "UPDATED_AT=CURRENT_TIMESTAMP,FENCING_TOKEN=FENCING_TOKEN+1,"
+            "COMPLETED_AT=CASE WHEN :outcome='NOT_SENT' THEN NULL ELSE CURRENT_TIMESTAMP END "
+            "WHERE JOB_ID=:id AND FENCING_TOKEN=:token AND WORKER_ID=:worker "
+            "AND STATUS='DISPATCHING' AND LEASE_EXPIRES_AT<=" + _job_now(),
+            dict(id=job_id, worker=worker, token=token, outcome=outcome, status=status),
+        )
+        if changed != 1:
+            raise EmbeddingConflict("Expired dispatch did not match the selected worker and lease")
+        _audit(tx, worker, "EMBEDDING_JOB_RECONCILE", "EMBEDDING_JOB", job_id, "ALLOW", outcome + " " + reason)
+        return {"job_id": job_id, "status": status, "outcome": outcome}
+    return connection.execute_transaction_callback(reconcile)
 
 
 def claim_jobs(worker_id: str, *, limit: int = 10) -> List[Dict[str, Any]]:
@@ -1243,26 +1350,50 @@ def claim_jobs(worker_id: str, *, limit: int = 10) -> List[Dict[str, Any]]:
     if not worker:
         raise EmbeddingGovernanceError("worker identity is required")
     suffix, params = _limit(limit)
+    # Rank before applying the batch limit so a backlog on one Space cannot
+    # hide ready work on another. An unresolved dispatch blocks its Space.
+    order = ("CASE STATUS WHEN 'DISPATCHING' THEN 0 WHEN 'CLAIMED' THEN 1 ELSE 2 END,"
+             "CREATED_AT,JOB_ID")
+    active = "STATUS IN ('PENDING','CLAIMED','DISPATCHING')"
     rows = _rows(connection.execute_query(
-        "SELECT JOB_ID,FENCING_TOKEN FROM CX_EMBEDDING_JOBS WHERE STATUS='PENDING' OR "
-        "(STATUS='CLAIMED' AND LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP) ORDER BY CREATED_AT" + suffix, params,
+        "SELECT JOB_ID,FENCING_TOKEN,TARGET_SPACE_ID FROM (SELECT JOB_ID,FENCING_TOKEN,TARGET_SPACE_ID,"
+        "STATUS,LEASE_EXPIRES_AT,CREATED_AT,ROW_NUMBER() OVER (PARTITION BY TARGET_SPACE_ID ORDER BY "
+        + order + ") AS SPACE_RANK FROM CX_EMBEDDING_JOBS WHERE " + active + ") ranked "
+        "WHERE SPACE_RANK=1 AND EXISTS (SELECT 1 FROM CX_EMBEDDING_SPACES s WHERE s.SPACE_ID=ranked.TARGET_SPACE_ID) "
+        "AND (STATUS='PENDING' OR (STATUS='CLAIMED' AND LEASE_EXPIRES_AT<="
+        + _job_now() + ")) ORDER BY CREATED_AT,JOB_ID" + suffix, params,
     ))
+
+    def reserve(tx, row):
+        space = {"space": row["target_space_id"]}
+        if not tx.query_one("SELECT SPACE_ID FROM CX_EMBEDDING_SPACES WHERE SPACE_ID=:space FOR UPDATE", space):
+            return False
+        # Another worker may have claimed a different head since the scan.
+        head = _row(tx.query_one("SELECT JOB_ID FROM CX_EMBEDDING_JOBS WHERE TARGET_SPACE_ID=:space AND "
+                                 + active + " ORDER BY " + order, space))
+        if not head or head["job_id"] != row["job_id"]:
+            return False
+        return tx.execute(
+            "UPDATE CX_EMBEDDING_JOBS SET STATUS='CLAIMED',WORKER_ID=:worker,LEASE_EXPIRES_AT=" + _job_lease_sql() + ","
+            "FENCING_TOKEN=FENCING_TOKEN+1,UPDATED_AT=CURRENT_TIMESTAMP WHERE JOB_ID=:id AND FENCING_TOKEN=:previous_token AND "
+            "(STATUS='PENDING' OR (STATUS='CLAIMED' AND LEASE_EXPIRES_AT<=" + _job_now() + "))",
+            {"worker": worker, "id": row["job_id"], "previous_token": row["fencing_token"]},
+        )
+
     claimed: List[Dict[str, Any]] = []
     for row in rows:
         job_id = str(row.get("job_id") or "")
-        changed = connection.execute(
-            "UPDATE CX_EMBEDDING_JOBS SET STATUS='CLAIMED',WORKER_ID=:worker,LEASE_EXPIRES_AT=" + _job_lease_sql() + ","
-            "FENCING_TOKEN=FENCING_TOKEN+1,UPDATED_AT=CURRENT_TIMESTAMP WHERE JOB_ID=:id AND "
-            "(STATUS='PENDING' OR (STATUS='CLAIMED' AND LEASE_EXPIRES_AT<=CURRENT_TIMESTAMP))",
-            {"worker": worker, "id": job_id},
-        )
+        changed = connection.execute_transaction_callback(lambda tx: reserve(tx, row))
         if changed:
             current = _row(connection.execute_query_one(
-                "SELECT JOB_ID,JOB_KIND,SOURCE_SPACE_ID,TARGET_SPACE_ID,INPUT_JSON,FENCING_TOKEN FROM CX_EMBEDDING_JOBS "
-                "WHERE JOB_ID=:id AND WORKER_ID=:worker AND STATUS='CLAIMED'", {"id": job_id, "worker": worker},
+                "SELECT JOB_ID,JOB_KIND,SOURCE_SPACE_ID,TARGET_SPACE_ID,INPUT_JSON,RESULT_JSON,FENCING_TOKEN FROM CX_EMBEDDING_JOBS "
+                "WHERE JOB_ID=:id AND WORKER_ID=:worker AND STATUS='CLAIMED' AND FENCING_TOKEN=:token "
+                "AND LEASE_EXPIRES_AT>" + _job_now(),
+                {"id": job_id, "worker": worker, "token": int(row["fencing_token"]) + 1},
             ))
             if current:
-                current["input"] = _parse(current.pop("input_json", "{}"), {})
+                current["input"] = _parse(current.pop("input_json", "{}"), None)
+                current["checkpoint"] = _parse(current.pop("result_json", "{}"), None)
                 claimed.append(current)
     return claimed
 
@@ -1280,13 +1411,16 @@ def complete_job(actor: str, job_id: str, fencing_token: int, *, result: Optiona
         ))
         if not job or str(job.get("status") or "") != "CLAIMED":
             raise EmbeddingConflict("Embedding Job is not claimed")
-        if int(job.get("fencing_token") or 0) != int(fencing_token):
+        if job.get("worker_id") != actor or int(job.get("fencing_token") or 0) != int(fencing_token):
             raise EmbeddingConflict("Embedding Job lease is stale")
-        tx.execute(
+        changed = tx.execute(
             "UPDATE CX_EMBEDDING_JOBS SET STATUS=:status,RESULT_JSON=:result,LEASE_EXPIRES_AT=NULL,"
-            "UPDATED_AT=CURRENT_TIMESTAMP,COMPLETED_AT=CURRENT_TIMESTAMP WHERE JOB_ID=:id AND FENCING_TOKEN=:token",
+            "UPDATED_AT=CURRENT_TIMESTAMP,COMPLETED_AT=CURRENT_TIMESTAMP WHERE JOB_ID=:id AND FENCING_TOKEN=:token "
+            "AND LEASE_EXPIRES_AT>" + _job_now(),
             {"status": outcome, "result": _json(_safe_result(result, error)), "id": identifier, "token": int(fencing_token)},
         )
+        if changed != 1:
+            raise EmbeddingConflict("Embedding Job lease expired")
         _audit(tx, actor, "EMBEDDING_JOB_COMPLETE", "EMBEDDING_JOB", identifier,
                "ALLOW" if not error else "DENY", "worker completion" if not error else _text(error, 2000))
         return {"job_id": identifier, "status": outcome}
@@ -1298,7 +1432,7 @@ def _managed_vector_expression() -> str:
     return "CAST(:vec AS vector)" if _dialect() in {"pg", "postgresql"} else "TO_VECTOR(:vec)"
 
 
-def _managed_write(profile: Dict[str, Any], space: Dict[str, Any], contract: Dict[str, Any],
+def _managed_write(tx, profile: Dict[str, Any], space: Dict[str, Any], contract: Dict[str, Any],
                    entity_id: str, entity_type: str, content: str, vector: List[float]) -> None:
     """Write one Worker-generated vector into its explicitly leased Space.
 
@@ -1318,7 +1452,7 @@ def _managed_write(profile: Dict[str, Any], space: Dict[str, Any], contract: Dic
         "dimension": len(vector), "digest": hashlib.sha256(content.encode("utf-8")).hexdigest(),
         "source_mode": str(profile.get("execution_mode") or ""), "vec": json.dumps(vector),
     }
-    exists = connection.execute_query_one(
+    exists = tx.query_one(
         "SELECT COUNT(*) AS C FROM ENTITY_EMBEDDINGS WHERE ENTITY_ID=:entity_id AND ENTITY_TYPE=:entity_type "
         "AND EMBEDDING_SPACE_ID=:space_id",
         {"entity_id": params["entity_id"], "entity_type": params["entity_type"], "space_id": params["space_id"]},
@@ -1326,14 +1460,14 @@ def _managed_write(profile: Dict[str, Any], space: Dict[str, Any], contract: Dic
     count = int((_row(exists) or {}).get("c") or 0)
     expression = _managed_vector_expression()
     if count:
-        connection.execute(
+        tx.execute(
             "UPDATE ENTITY_EMBEDDINGS SET EMBEDDING=" + expression + ",EMBEDDING_MODEL=:model,EMBEDDING_DIM=:dimension,"
             "EMBEDDING_PROFILE_ID=:profile_id,EMBEDDING_CONTRACT_ID=:contract_id,CONTENT_DIGEST=:digest,"
             "SOURCE_MODE=:source_mode,VALIDATION_STATUS='VERIFIED' WHERE ENTITY_ID=:entity_id AND ENTITY_TYPE=:entity_type "
             "AND EMBEDDING_SPACE_ID=:space_id", params,
         )
         return
-    connection.execute(
+    tx.execute(
         "INSERT INTO ENTITY_EMBEDDINGS(ENTITY_ID,ENTITY_TYPE,EMBEDDING_SPACE_ID,EMBEDDING_PROFILE_ID,"
         "EMBEDDING_CONTRACT_ID,CONTENT_DIGEST,SOURCE_MODE,VALIDATION_STATUS,EMBEDDING,EMBEDDING_MODEL,EMBEDDING_DIM,CREATED_AT) "
         "VALUES (:entity_id,:entity_type,:space_id,:profile_id,:contract_id,:digest,:source_mode,'VERIFIED'," + expression + ",:model,:dimension,CURRENT_TIMESTAMP)",
@@ -1501,13 +1635,61 @@ def revoke_access_grant(actor: str, grant_id: str, reason: str) -> Dict[str, Any
     return connection.execute_transaction_callback(work)
 
 
+def _lease_params(worker, job):
+    return {"id": job["job_id"], "worker": worker, "token": int(job["fencing_token"])}
+
+
+def _lease_match():
+    return "JOB_ID=:id AND WORKER_ID=:worker AND FENCING_TOKEN=:token AND LEASE_EXPIRES_AT>" + _job_now()
+
+
+def _start_dispatch(worker, job):
+    # A lost process after this boundary needs reconciliation before another send.
+    changed = connection.execute(
+        "UPDATE CX_EMBEDDING_JOBS SET STATUS='DISPATCHING',UPDATED_AT=CURRENT_TIMESTAMP,"
+        "LEASE_EXPIRES_AT=" + _job_lease_sql() + " WHERE STATUS='CLAIMED' AND " + _lease_match(),
+        _lease_params(worker, job),
+    )
+    if changed != 1:
+        raise EmbeddingConflict("Embedding Job lease unavailable before dispatch")
+
+
+def _lock_dispatch(tx, worker, job):
+    row = tx.query_one(
+        "SELECT TARGET_SPACE_ID FROM CX_EMBEDDING_JOBS WHERE STATUS='DISPATCHING' AND "
+        + _lease_match() + " FOR UPDATE", _lease_params(worker, job),
+    )
+    if not row or _row(row)["target_space_id"] != job["target_space_id"]:
+        raise EmbeddingConflict("Embedding Job dispatch is no longer current")
+
+
+def _finish_dispatch(tx, worker, job, checkpoint, *, terminal=False):
+    transition = ("STATUS='COMPLETED',LEASE_EXPIRES_AT=NULL,COMPLETED_AT=CURRENT_TIMESTAMP"
+                  if terminal else "STATUS='CLAIMED',LEASE_EXPIRES_AT=" + _job_lease_sql())
+    changed = tx.execute(
+        "UPDATE CX_EMBEDDING_JOBS SET RESULT_JSON=:result,UPDATED_AT=CURRENT_TIMESTAMP," +
+        transition + " WHERE STATUS='DISPATCHING' AND " + _lease_match(),
+        {**_lease_params(worker, job), "result": _json(checkpoint)},
+    )
+    if changed != 1:
+        raise EmbeddingConflict("Embedding Job dispatch expired before commit")
+    if terminal:
+        _audit(tx, worker, "EMBEDDING_JOB_COMPLETE", "EMBEDDING_JOB", job["job_id"], "ALLOW", "worker completion")
+
+
+def _managed_text(row):
+    def text(value):
+        return value.read() if hasattr(value, "read") else str(value or "")
+    return (text(row.get("title")) + " " + text(row.get("content"))).strip()[:8000]
+
+
 def _run_managed_job(worker_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
     target = _space_row(str(job.get("target_space_id") or ""))
     if not target or not target.get("contract_id"):
         raise EmbeddingGovernanceError("managed Embedding Job target Space is unavailable")
     contract = _contract_row(str(target["contract_id"]))
     profile = _profile_row(str((contract or {}).get("profile_id") or ""))
-    if not contract or not profile:
+    if not contract or not profile or profile.get("status") != "ACTIVE" or contract.get("status") != "ACTIVE":
         raise EmbeddingGovernanceError("managed Embedding Job Contract is unavailable")
     mode = _validated_mode(profile.get("execution_mode"))
     if mode not in {"PLATFORM_MANAGED", "ENTERPRISE_PROXY"}:
@@ -1516,24 +1698,69 @@ def _run_managed_job(worker_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
         raise EmbeddingGovernanceError("managed Embedding Job target Space is not verified and writable")
     kind = _text(job.get("job_kind"), 32).upper()
     if kind == "VERIFY":
-        probe = probe_profile(worker_id, str(profile["profile_id"]), scope="PLATFORM")
+        _start_dispatch(worker_id, job)
+        probe = probe_profile(worker_id, str(profile["profile_id"]), scope="PLATFORM", job=job)
         return {"kind": kind, "probe": probe}
     if kind not in {"INGEST", "REEMBED"}:
         raise EmbeddingGovernanceError("managed Embedding Job kind is unsupported")
     from .embedding_api import generate_embedding
     api_key = _profile_api_key(profile)
-    completed = 0
+    checkpoint = job["checkpoint"]
+    if not isinstance(job["input"], dict):
+        raise EmbeddingGovernanceError("Embedding Job input is unavailable")
+    if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get("completed", []), list):
+        raise EmbeddingConflict("Embedding Job checkpoint is unavailable")
+    completed = set(checkpoint.get("completed", []))
     skipped = 0
     for row in _managed_job_candidates(dict(job.get("input") or {})):
-        content = ((str(row.get("title") or "") + " " + str(row.get("content") or "")).strip())[:8000]
+        content = _managed_text(row)
         if not content:
             skipped += 1
             continue
+        entity = {"entity": row["entity_id"], "kind": row["entity_type"]}
+        key = _digest([entity, content, contract["contract_id"], profile.get("version")])
+        if key in completed:
+            continue
+        if not connection.execute_query_one(
+            "SELECT s.SPACE_ID FROM CX_EMBEDDING_SPACES s JOIN CX_EMBEDDING_CONTRACTS c "
+            "ON s.CONTRACT_ID=c.CONTRACT_ID JOIN CX_EMBEDDING_PROFILES p ON p.PROFILE_ID=c.PROFILE_ID "
+            "WHERE s.SPACE_ID=:space AND c.CONTRACT_ID=:contract AND p.PROFILE_ID=:profile AND p.VERSION=:revision "
+            "AND p.STATUS='ACTIVE' AND c.STATUS='ACTIVE' AND s.WRITE_ENABLED='Y' "
+            "AND s.VALIDATION_STATE IN ('VERIFIED','GATEWAY_VERIFIED')",
+            {"space": target["space_id"], "contract": contract["contract_id"],
+             "profile": profile["profile_id"], "revision": profile["version"]},
+        ):
+            raise EmbeddingConflict("Embedding configuration changed before dispatch")
+        _start_dispatch(worker_id, job)
         vector = generate_embedding(content, api_url=str(profile.get("provider_url") or ""),
                                     model=str(profile.get("model_id") or ""), api_key=api_key)
-        _managed_write(profile, target, contract, str(row["entity_id"]), str(row["entity_type"]), content, vector)
-        completed += 1
-    return {"kind": kind, "space_id": target["space_id"], "processed": completed, "skipped": skipped}
+        def commit(tx):
+            _lock_dispatch(tx, worker_id, job)
+            if not tx.query_one(
+                "SELECT PROFILE_ID FROM CX_EMBEDDING_PROFILES WHERE PROFILE_ID=:profile "
+                "AND VERSION=:revision AND STATUS='ACTIVE' FOR UPDATE",
+                {"profile": profile["profile_id"], "revision": profile["version"]},
+            ) or not tx.query_one(
+                "SELECT CONTRACT_ID FROM CX_EMBEDDING_CONTRACTS WHERE CONTRACT_ID=:contract "
+                "AND PROFILE_ID=:profile AND STATUS='ACTIVE' FOR UPDATE",
+                {"profile": profile["profile_id"], "contract": contract["contract_id"]},
+            ):
+                raise EmbeddingConflict("Embedding configuration changed during generation")
+            available = tx.query_one(
+                "SELECT SPACE_ID FROM CX_EMBEDDING_SPACES WHERE SPACE_ID=:space AND CONTRACT_ID=:contract "
+                "AND WRITE_ENABLED='Y' AND VALIDATION_STATE IN ('VERIFIED','GATEWAY_VERIFIED') FOR UPDATE",
+                {"space": target["space_id"], "contract": contract["contract_id"]},
+            )
+            current = _row(tx.query_one(
+                "SELECT TITLE,CONTENT FROM ENTITIES WHERE ENTITY_ID=:entity AND ENTITY_TYPE=:kind FOR UPDATE", entity,
+            ))
+            if not available or not current or _managed_text(current) != content:
+                raise EmbeddingConflict("Embedding target or content changed during generation")
+            _managed_write(tx, profile, target, contract, entity["entity"], entity["kind"], content, vector)
+            _finish_dispatch(tx, worker_id, job, {"completed": sorted(completed | {key})})
+        connection.execute_transaction_callback(commit)
+        completed.add(key)
+    return {"kind": kind, "space_id": target["space_id"], "processed": len(completed), "skipped": skipped}
 
 
 def run_managed_worker(worker_id: str, *, limit: int = 10) -> Dict[str, Any]:
@@ -1547,14 +1774,21 @@ def run_managed_worker(worker_id: str, *, limit: int = 10) -> Dict[str, Any]:
         job_id = str(job.get("job_id") or "")
         try:
             result = _run_managed_job(worker, job)
-            complete_job(worker, job_id, int(job.get("fencing_token") or 0), result=result)
+            if result["kind"] != "VERIFY":
+                complete_job(worker, job_id, job["fencing_token"], result=result)
             completed += 1
             details.append({"job_id": job_id, "status": "COMPLETED", "result": result})
         except Exception as exc:
-            complete_job(worker, job_id, int(job.get("fencing_token") or 0), error=_text(str(exc), 256))
+            try:
+                complete_job(worker, job_id, job["fencing_token"], error=type(exc).__name__)
+            except EmbeddingConflict:
+                details.append({"job_id": job_id, "status": "RECONCILIATION_REQUIRED",
+                                "fencing_token": job["fencing_token"]})
+                continue
             failed += 1
             details.append({"job_id": job_id, "status": "FAILED", "error": _text(str(exc), 256)})
-    return {"worker_id": worker, "claimed": len(claimed), "completed": completed, "failed": failed, "details": details}
+    return {"worker_id": worker, "claimed": len(claimed), "completed": completed, "failed": failed,
+            "unresolved": len(claimed) - completed - failed, "details": details}
 
 
 def _safe_result(result: Optional[Dict[str, Any]], error: str) -> Dict[str, Any]:
@@ -1596,4 +1830,4 @@ def queue_metrics() -> Dict[str, Any]:
         "SELECT STATUS,COUNT(*) AS COUNT FROM CX_EMBEDDING_JOBS GROUP BY STATUS", {},
     ))
     counts = {str(row.get("status") or ""): int(row.get("count") or 0) for row in rows}
-    return {"counts": counts, "pending": counts.get("PENDING", 0) + counts.get("CLAIMED", 0)}
+    return {"counts": counts, "pending": sum(counts.get(state, 0) for state in ("PENDING", "CLAIMED", "DISPATCHING"))}

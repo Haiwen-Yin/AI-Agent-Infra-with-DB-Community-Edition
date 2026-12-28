@@ -4134,9 +4134,11 @@ def post_channel_agent_response(agent_id: str, channel_id: str, body: str, *,
 
 def _enqueue_channel_deliveries(message_id: str, channel_id: str, body: str,
                                 message_type: str, references: Dict[str, Any],
-                                classification: str) -> int:
+                                classification: str, *, transaction=None) -> int:
     """Create durable per-instance deliveries without widening membership."""
-    instances = _required_query(
+    query = transaction.query if transaction is not None else _required_query
+    execute = transaction.execute if transaction is not None else connection.execute
+    instances = _rows(query(
         "SELECT DISTINCT i.INSTANCE_ID, i.AGENT_ID FROM CX_AGENT_INSTANCES i "
         "JOIN CX_CHANNEL_MESSAGES msg ON msg.MESSAGE_ID = :message_id "
         "JOIN CX_PRINCIPALS p ON p.PRINCIPAL_ID = i.AGENT_ID "
@@ -4150,7 +4152,7 @@ def _enqueue_channel_deliveries(message_id: str, channel_id: str, body: str,
         "AND tm.PRINCIPAL_ID = i.AGENT_ID AND tm.STATUS = 'ACTIVE' "
         "AND (tm.VALID_UNTIL IS NULL OR tm.VALID_UNTIL > CURRENT_TIMESTAMP)))",
         {"message_id": message_id, "channel_id": channel_id},
-    )
+    ))
     payload = _json({"message_id": message_id, "channel_id": channel_id, "body": body,
                      "message_type": message_type, "references": references,
                      "classification": classification})
@@ -4161,7 +4163,7 @@ def _enqueue_channel_deliveries(message_id: str, channel_id: str, body: str,
         if not instance_id or not agent_id:
             continue
         try:
-            inserted += connection.execute(
+            inserted += execute(
                 "INSERT INTO CX_AGENT_DELIVERIES(DELIVERY_ID, EVENT_TYPE, CHANNEL_ID, MESSAGE_ID, AGENT_ID, INSTANCE_ID, PAYLOAD_JSON, IDEMPOTENCY_KEY, STATUS) "
                 "VALUES (:delivery_id, 'CHANNEL_MESSAGE', :channel_id, :message_id, :agent_id, :instance_id, :payload_json, :idempotency_key, 'PENDING')",
                 {"delivery_id": _id("DLV"), "channel_id": channel_id, "message_id": message_id,
@@ -4169,6 +4171,8 @@ def _enqueue_channel_deliveries(message_id: str, channel_id: str, body: str,
                  "idempotency_key": f"channel:{message_id}:{instance_id}"},
             )
         except Exception:
+            if transaction is not None:
+                raise
             # A duplicate is harmless; all other delivery failures are retained
             # as a security event for the operational reconciler.
             _audit(agent_id, "CHANNEL_DELIVERY_ENQUEUE_FAILED", "CHANNEL", channel_id, "ERROR", message_id)

@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.1.3 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.1.4 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -51,7 +51,7 @@ except ModuleNotFoundError as exc:
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.1.3"
+VERSION = "5.1.4"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -208,7 +208,7 @@ def _path_capability(path: str) -> Optional[str]:
         (("/api/wallboard", "/api/model-usage"), "wallboard"),
         (("/api/model-finance",), "model_finance"),
         (("/api/model-evidence",), "external_model_evidence"),
-        (("/api/agents/",), "agents"),
+        (("/api/agents/", "/api/employee-chat/agents"), "agents"),
         (("/api/tasks", "/api/execution", "/ap/v1/agent/tasks"), "tasks"),
         (("/api/workspaces", "/api/work-contracts", "/api/handoffs", "/api/context/", "/api/context-publications", "/api/artifact-candidates", "/api/diagnostics/", "/api/agent-gateway/continuity/"), "workspaces"),
         (("/api/knowledge", "/api/gateway/knowledge", "/api/agent-gateway/knowledge"), "knowledge"),
@@ -257,6 +257,10 @@ def _graph_operation_capability(path: str) -> Optional[str]:
 @app.middleware("http")
 async def enforce_platform_capability(request: Request, call_next):
     capability = _path_capability(request.url.path)
+    # Public authentication routes must remain reachable so a Portal user can
+    # sign in even when the optional Portal application capability is disabled.
+    if request.url.path in _PUBLIC_LEGACY_API:
+        capability = None
     # Serve the SPA shell before authentication/capability checks.  The shell
     # contains the login form; API requests remain governed below, so an
     # unavailable optional capability must not make the login page unreachable.
@@ -362,6 +366,8 @@ async def attach_correlation_id(request: Request, call_next):
     correlation = _correlation_id(request)
     response = await call_next(request)
     response.headers["X-Correlation-ID"] = correlation
+    if request.url.path.startswith(("/portal/api/desktop/", "/api/employee-chat/")):
+        response.headers["Cache-Control"] = "private, no-store"
     return response
 
 
@@ -2525,7 +2531,10 @@ def register(body: RegistrationBody) -> Dict[str, Any]:
 
 
 @app.post("/api/auth/login")
+@app.post("/portal/api/login")
 def login(body: LoginBody, response: Response, request: Request) -> Dict[str, Any]:
+    session_scope = _session_scope_for_path(request.url.path)
+    session_policy = _session_policy(session_scope)
     try:
         if security_lifecycle.is_login_locked(body.username):
             raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -2557,10 +2566,10 @@ def login(body: LoginBody, response: Response, request: Request) -> Dict[str, An
             security_lifecycle.record_login_success(str(user["principal_id"]))
             session = identity_api.create_session(
                 str(user["principal_id"]), str(user["user_id"]), _local_node_id(),
-                mfa_level="SETUP", ttl_seconds=int(_dashboard_session_policy()["idle_timeout_seconds"]),
-                session_scope="DASHBOARD",
+                mfa_level="SETUP", ttl_seconds=int(session_policy["idle_timeout_seconds"]),
+                session_scope=session_scope,
             )
-            _set_session_cookie(response, session, port=request.url.port)
+            _set_session_cookie(response, session, session_scope, port=request.url.port)
             return {
                 "success": True,
                 "principal_id": user["principal_id"],
@@ -2590,12 +2599,12 @@ def login(body: LoginBody, response: Response, request: Request) -> Dict[str, An
         session = identity_api.create_session(
             str(user["principal_id"]), str(user["user_id"]), _local_node_id(),
             mfa_level=mfa_level,
-            ttl_seconds=int(_dashboard_session_policy()["idle_timeout_seconds"]),
-            session_scope="DASHBOARD",
+            ttl_seconds=int(session_policy["idle_timeout_seconds"]),
+            session_scope=session_scope,
         )
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Session service unavailable") from exc
-    _set_session_cookie(response, session, port=request.url.port)
+    _set_session_cookie(response, session, session_scope, port=request.url.port)
     return {
         "success": True,
         "principal_id": user["principal_id"],
@@ -2747,7 +2756,7 @@ def capabilities(session: Dict[str, Any] = Depends(principal)) -> Dict[str, Any]
         "agents.read.all", "agents.manage", "agents.manage.all", "agents.enroll.others", "agents.claim",
         "skills.write", "branches.write", "loops.write", "tasks.write", "workspaces.write", "specs.write",
         "channels.create", "channels.read.all", "channels.write", "channels.manage_members", "channels.lifecycle",
-        "channels.quarantine", "channels.bridge", "channels.actions.decide", "memory.review",
+        "channels.quarantine", "channels.bridge", "channels.actions.decide", "memory.review", "memory.write",
         "collab.write", "approvals.decide", "audit.export",
         "notifications.manage", "barriers.create", "barriers.arrive", "barriers.release", "barriers.recover",
         "users.approve", "users.roles.manage", "users.permissions.manage",
@@ -2779,6 +2788,14 @@ def capabilities(session: Dict[str, Any] = Depends(principal)) -> Dict[str, Any]
         and (page not in feature_map or features is None or features.has_feature(feature_map[page]))
         and platform_page_states.get(page, True)
     ]
+    # The shared inbox is also the entry to private conversations. Opening
+    # its shell never grants channels.read or exposes the channel directory.
+    if ("channels" not in allowed and not read_only and getattr(features, "EDITION", "") == "Enterprise"
+            and platform_page_states.get("agents", True) and platform_page_states.get("channels", True)
+            and all(access_by_action[action]["decision"] == "ALLOW" for action in ("agents.read", "agents.operate"))):
+        from lib import employee_chat
+        if employee_chat.list_agents(str(session["principal_id"])):
+            allowed.append("channels")
     if read_only:
         for action in operation_actions:
             access_by_action[action] = {
@@ -3971,6 +3988,206 @@ def native_agent_activate(
         raise _identity_http_error(exc, "Native Agent activation was denied") from exc
 
 
+@app.get("/desktop/connect", include_in_schema=False)
+def desktop_connect(protocol: str = "") -> Response:
+    """Negotiate the employee shell before presenting any login form."""
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    if (protocol != "1" or getattr(_edition_features(), "EDITION", "") != "Enterprise"
+            or not platform_capabilities.is_enabled("portal")):
+        return HTMLResponse('<!doctype html><meta charset="utf-8"><title>Chuanxu Desktop</title>'
+                            '<h1>川序 Desktop</h1><p>此服务不支持当前客户端，请联系管理员。</p>'
+                            '<p>This service does not support this client. Contact your administrator.</p>',
+                            status_code=409, headers=headers)
+    return RedirectResponse("/portal/login?desktop=1", status_code=303, headers=headers)
+
+
+def _desktop_app(session: Dict[str, Any] = Depends(require_csrf)) -> Dict[str, Any]:
+    # A Portal session proves login only. Never use default END_USER channel
+    # actions as evidence that this employee has application access.
+    if getattr(_edition_features(), "EDITION", "") != "Enterprise":
+        raise HTTPException(status_code=404, detail="Not found")
+    with _schema_owner_context():
+        if not identity_api.entry_allowed(str(session["principal_id"]), "APP"):
+            raise HTTPException(status_code=403, detail="Application access is disabled")
+    return session
+
+
+@app.get("/portal/api/desktop/access")
+def desktop_access(session: Dict[str, Any] = Depends(require_csrf)) -> Dict[str, Any]:
+    if getattr(_edition_features(), "EDITION", "") != "Enterprise":
+        raise HTTPException(status_code=404, detail="Not found")
+    actor = str(session["principal_id"])
+    result = {"portal": True, "channels": False, "direct": False, "version": VERSION}
+    with _schema_owner_context():
+        if not identity_api.entry_allowed(actor, "APP"):
+            return result
+        from lib import employee_chat
+        if platform_capabilities.is_enabled("channels"):
+            result["channels"] = identity_api.effective_access(actor, "channels.read")["decision"] == "ALLOW"
+        if platform_capabilities.is_enabled("agents"):
+            result["direct"] = bool(employee_chat.list_agents(actor))
+    return result
+
+
+@app.get("/portal/api/desktop/channels")
+def desktop_channels(session: Dict[str, Any] = Depends(_desktop_app)) -> Dict[str, Any]:
+    from lib import employee_chat
+    if not platform_capabilities.is_enabled("channels"):
+        raise HTTPException(status_code=403, detail="Channels are disabled")
+    try:
+        actor = str(session["principal_id"])
+        items = employee_chat.channels(actor)
+        writable = (identity_api.effective_access(actor, "channels.write")["decision"] == "ALLOW"
+                    and not identity_api.is_global_read_only_principal(actor))
+        return {"items": [dict(row, can_write=writable and row["member_role"] in
+                               {"OWNER", "MEMBER", "OPERATOR", "MODERATOR"}) for row in items]}
+    except Exception as exc:
+        raise _identity_http_error(exc, "Employee channels are unavailable") from exc
+
+
+@app.get("/portal/api/desktop/channels/{channel_id}/messages")
+def desktop_history(channel_id: str, composer: bool = False, session: Dict[str, Any] = Depends(_desktop_app)) -> Dict[str, Any]:
+    member = next((row for row in desktop_channels(session)["items"] if row["channel_id"] == channel_id), None)
+    if not member:
+        raise HTTPException(status_code=403, detail="Channel unavailable")
+    result = messages(channel_id, session=session)
+    result["can_write"] = member["can_write"]
+    if composer and member["can_write"]:
+        actor = str(session["principal_id"])
+        try:
+            result["threads"] = [
+                {k: row[k] for k in ("thread_id", "thread_type")}
+                for row in identity_api.list_channel_threads(actor, channel_id) if row["status"] == "ACTIVE"]
+            result["agents"] = [
+                {k: row[k] for k in ("principal_id", "display_name")}
+                for row in identity_api.list_channel_members(actor, channel_id) if row["principal_type"] == "AGENT"]
+        except Exception as exc:
+            raise _identity_http_error(exc, "Channel recipients unavailable") from exc
+    return result
+
+
+class DesktopChannelMessage(BaseModel, extra="forbid"):
+    body: str = Field(min_length=1, max_length=100000)
+    thread_id: str = Field(default="", max_length=128)
+    thread_type: str = Field(default="CHANNEL", max_length=32)
+    mentions: List[str] = Field(default_factory=list, max_length=50)
+    response_language: str = Field(default="", max_length=8)
+
+
+@app.post("/portal/api/desktop/channels/{channel_id}/messages")
+def desktop_post(channel_id: str, body: DesktopChannelMessage,
+                 session: Dict[str, Any] = Depends(_desktop_app)) -> Dict[str, Any]:
+    member = next((row for row in desktop_channels(session)["items"]
+                   if row["channel_id"] == channel_id), None)
+    if not member or not member["can_write"]:
+        raise HTTPException(status_code=403, detail="Channel write unavailable")
+    if not body.body.strip() or body.body.lstrip().lower().startswith("/platform"):
+        raise HTTPException(status_code=400, detail="Expected a business channel message")
+    return message(channel_id, MessageBody(body=body.body, references={"mentions": body.mentions},
+                                          thread_id=body.thread_id, thread_type=body.thread_type,
+                                          response_language=body.response_language), session=session)
+
+
+@app.get("/portal/api/desktop/agents")
+def desktop_agents(session: Dict[str, Any] = Depends(_desktop_app)) -> Dict[str, Any]:
+    if not platform_capabilities.is_enabled("agents"):
+        raise HTTPException(status_code=403, detail="Agents are disabled")
+    return employee_chat_agents(session)
+
+
+@app.get("/api/employee-chat/agents")
+def employee_chat_agents(session: Dict[str, Any] = Depends(require_csrf)) -> Dict[str, Any]:
+    from lib import employee_chat
+    if getattr(_edition_features(), "EDITION", "") != "Enterprise":
+        raise HTTPException(status_code=404, detail="Not found")
+    if not platform_capabilities.is_enabled("agents"):
+        raise HTTPException(status_code=403, detail="Agents are disabled")
+    try:
+        return {"agents": employee_chat.list_agents(str(session["principal_id"]), with_unread=True)}
+    except Exception as exc:
+        raise _identity_http_error(exc, "Agent conversations are unavailable") from exc
+
+
+class EmployeeChannelReads(BaseModel, extra="forbid"):
+    channel_ids: List[str] = Field(min_length=1, max_length=100)
+    message_ids: List[str] = Field(default_factory=list, max_length=100)
+    reader: str = Field(default="", max_length=64)
+
+
+@app.post("/portal/api/desktop/channel-reads")
+def desktop_channel_reads(body: EmployeeChannelReads, session: Dict[str, Any] = Depends(_desktop_app)):
+    return employee_channel_reads(body, session)
+
+
+@app.post("/api/employee-chat/channel-reads")
+def employee_channel_reads(body: EmployeeChannelReads, session: Dict[str, Any] = Depends(require_csrf)):
+    from lib import employee_chat
+    if getattr(_edition_features(), "EDITION", "") != "Enterprise":
+        raise HTTPException(status_code=404, detail="Not found")
+    if not platform_capabilities.is_enabled("channels"):
+        raise HTTPException(status_code=403, detail="Channels are disabled")
+    try:
+        return employee_chat.channel_reads(str(session["principal_id"]), body.channel_ids,
+                                           message_ids=body.message_ids, reader=body.reader)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid channel page") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Channel read status unavailable") from exc
+
+
+class EmployeeTurn(BaseModel, extra="forbid"):
+    conversation: str = Field(pattern="^[0-9a-f]{64}$")
+    request_id: str = Field(pattern="^[a-zA-Z0-9_-]{16,80}$")
+    body: str = Field(min_length=1, max_length=49152)
+    language: str = Field(pattern="^(zh|en)$")
+
+
+def _employee_call(session, action, *args):
+    from lib import employee_chat, model_credentials
+    if not platform_capabilities.is_enabled("agents"):
+        raise HTTPException(status_code=403, detail="Agents are disabled")
+    try:
+        with model_credentials.server_session(session):
+            return getattr(employee_chat, action)(str(session["principal_id"]), *args)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="Conversation request conflict") from exc
+    except Exception as exc:
+        raise _identity_http_error(exc, "Private conversation unavailable") from exc
+
+
+@app.get("/api/employee-chat/agents/{agent_id}/turns")
+@app.get("/portal/api/desktop/agents/{agent_id}/turns")
+def employee_history(agent_id: str, before: Optional[int] = Query(None, gt=0),
+                     session: Dict[str, Any] = Depends(_desktop_app)):
+    return _employee_call(session, "history", agent_id, before)
+
+
+@app.post("/api/employee-chat/agents/{agent_id}/turns")
+@app.post("/portal/api/desktop/agents/{agent_id}/turns")
+def employee_send(agent_id: str, body: EmployeeTurn, session: Dict[str, Any] = Depends(_desktop_app)):
+    return _employee_call(session, "send", agent_id, body.conversation, body.request_id, body.body, body.language)
+
+
+@app.post("/api/employee-chat/agents/{agent_id}/turns/{execution_id}/read")
+@app.post("/portal/api/desktop/agents/{agent_id}/turns/{execution_id}/read")
+def employee_read(agent_id: str, execution_id: str, session: Dict[str, Any] = Depends(_desktop_app)):
+    return _employee_call(session, "mark_read", agent_id, execution_id)
+
+
+class EmployeeShare(BaseModel, extra="forbid"):
+    channel_id: str = Field(min_length=1, max_length=128)
+    reply_digest: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+@app.post("/api/employee-chat/agents/{agent_id}/turns/{execution_id}/share")
+@app.post("/portal/api/desktop/agents/{agent_id}/turns/{execution_id}/share")
+def employee_share(agent_id: str, execution_id: str, body: EmployeeShare,
+                   session: Dict[str, Any] = Depends(_desktop_app)):
+    if not platform_capabilities.is_enabled("channels"):
+        raise HTTPException(status_code=403, detail="Channels are disabled")
+    return _employee_call(session, "share", agent_id, execution_id, body.channel_id, body.reply_digest)
+
+
 @app.post("/api/native-agents/{agent_id}/execute")
 def native_agent_execute(
     agent_id: str,
@@ -4109,10 +4326,45 @@ def model_gateway_routing_update(body: ModelRoutingPolicyBody, request: Request,
     except Exception as exc: raise _identity_http_error(exc, "Model routing policy could not be saved") from exc
 
 
+class DesktopSitePortBody(BaseModel):
+    port: int = Field(ge=1, le=65535)
+
+
+@app.put("/api/security/crypto/desktop-site/port")
+def update_desktop_site_port(body: DesktopSitePortBody,
+                             session: Dict[str,Any] = Depends(require_action("platform.manage"))):
+    from lib import site_tls
+    try:
+        before = site_tls.describe()
+        after = site_tls.set_port(body.port)
+        changed = before.get("port") != after.get("port")
+        local_tls = after.get("mode") in ("auto", "managed")
+        return {"desktop_site": after, "changed": changed,
+                "restart_required": changed and local_tls,
+                "runtime_port": (int(os.environ["MEMORY_SERVER_PORT"])
+                                 if local_tls and os.environ.get("MEMORY_SERVER_PORT", "").isdigit()
+                                 else None)}
+    except (OSError, ValueError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/security/crypto/status")
 def crypto_readiness_status(session: Dict[str,Any] = Depends(require_action("platform.manage"))):
     from lib import crypto_readiness
-    return crypto_readiness.status(str(session["principal_id"]))
+    result = crypto_readiness.status(str(session["principal_id"]))
+    if getattr(_edition_features(), "EDITION", "") == "Enterprise":
+        from lib import site_tls
+        try:
+            result["desktop_site"] = site_tls.describe()
+            runtime_port = os.environ.get("MEMORY_SERVER_PORT", "")
+            if runtime_port.isdigit():
+                result["desktop_site"]["runtime_port"] = int(runtime_port)
+            if runtime_port.isdigit() and result["desktop_site"].get("mode") in ("auto", "managed"):
+                result["desktop_site"]["restart_required"] = (
+                    result["desktop_site"]["port"] != int(runtime_port))
+        except (OSError, ValueError, KeyError):
+            result["desktop_site"] = {"mode": "invalid"}
+    return result
 
 
 class AgentRotationRequest(BaseModel):
@@ -7969,7 +8221,16 @@ async def legacy_compatibility(path: str, request: Request) -> Response:
     gate_response = _legacy_gate(request, normalized)
     if gate_response is not None:
         return gate_response
-    body = await request.body()
+    if normalized.rstrip("/") == "/portal/api/chat/send":
+        from lib.portal_grounding import MAX_CHAT_BYTES
+        buffer = bytearray()
+        async for chunk in request.stream():
+            if len(buffer) + len(chunk) > MAX_CHAT_BYTES:
+                return JSONResponse({"success": False, "code": "CHAT_TOO_LARGE"}, status_code=413)
+            buffer.extend(chunk)
+        body = bytes(buffer)
+    else:
+        body = await request.body()
     if normalized == "/portal/api/chat/send" and request.method == "POST":
         try:
             is_stream = json.loads(body or b"{}").get("stream") is True

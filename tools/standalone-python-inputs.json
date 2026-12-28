@@ -1,0 +1,30 @@
+{
+  "provider": "astral-sh/python-build-standalone",
+  "release": "20261215",
+  "assets": [
+    {
+      "name": "cpython-3.14.11+20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "0d5e1d3b73331d78d11d2d8653f20fb6efb1ac2fac62845cd7fdd87dc2da2758",
+      "bytes": 28284866,
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz"
+    },
+    {
+      "name": "cpython-3.14.11+20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+      "sha256": "31560ea435133f1f81691492e56a84471e618ce242a835eb87e24c79c57c993c",
+      "bytes": 24151264,
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz"
+    },
+    {
+      "name": "cpython-3.14.11+20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "4293429d2be4d04c44dfa43310d4e58a96a4c15e57209285837b92fdf5bc04a6",
+      "bytes": 22747385,
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-aarch64-pc-windows-msvc-install_only_stripped.tar.gz"
+    },
+    {
+      "name": "cpython-3.14.11+20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "2f672c11688b2da2978d8cdad544ae6b8260e015a913f0890b57855da0d7a69d",
+      "bytes": 23771439,
+      "source": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11%2B20261215-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+    }
+  ]
+}

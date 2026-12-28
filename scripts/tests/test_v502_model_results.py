@@ -179,6 +179,31 @@ def test_usage_aliases_details_and_derived_total_have_clear_provenance():
     assert results.normalize_usage(value)["prompt_tokens"] is None
 
 
+def test_usage_rollup_keeps_incomplete_channels_unknown(monkeypatch):
+    import sqlite3
+    db = sqlite3.connect(':memory:')
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+        CREATE TABLE CX_MODEL_USAGE(PROVIDER_KEY TEXT,MODEL_ID TEXT,USAGE_PROVENANCE TEXT,
+                                    TOTAL_TOKENS INTEGER,COST NUMERIC,CURRENCY TEXT,CREATED_AT TEXT);
+        INSERT INTO CX_MODEL_USAGE VALUES
+          ('a','model','PARTIAL',10,1,'CNY','today'),
+          ('a','model','PARTIAL',NULL,NULL,'CNY','today'),
+          ('b','model','PROVIDER_REPORTED',0,0,'CNY','today');
+    """)
+    monkeypatch.setattr(gateway, '_scope', lambda actor: {})
+    monkeypatch.setattr(gateway, '_usage_scope', lambda *a, **kw: ('1=1', {}))
+    monkeypatch.setattr(gateway.model_governance_api, 'external_coverage', lambda *args: {})
+    monkeypatch.setattr(gateway.connection, 'execute_query', lambda sql, params:
+                        db.execute(sql.replace('FETCH FIRST 100 ROWS ONLY', 'LIMIT 100'), params).fetchall())
+    try:
+        rows = {row['provider_key']: row for row in gateway.usage_summary('actor')['items']}
+        assert rows['a']['total_tokens'] is None and rows['a']['cost'] is None
+        assert rows['b']['total_tokens'] == rows['b']['cost'] == 0
+    finally:
+        db.close()
+
+
 def test_missing_usage_preserves_unknown_instead_of_zero():
     assert results.usage_observation(None)["usage_observation"] == "UNAVAILABLE"
     assert set(results.normalize_usage(None).values()) == {None}
@@ -388,6 +413,7 @@ def test_routes_keep_terminal_usage_and_never_disclose_reasoning(routes, route):
     else:
         emitted = b"".join(gateway.stream_forward("actor", "profile", [{"role": "user", "content": "question"}]))
         assert b"answer" in emitted and b"private thought" not in emitted
+        assert b'"provider_profile_id": "profile"' in emitted and b'"profile_version": 7' in emitted
         assert observed["usage"][0][5]["total_tokens"] == 150
     assert len(observed["sends"]) == 1
 
@@ -432,6 +458,7 @@ def test_gateway_sanitizes_completed_nonstream_response(routes):
     install(completion(reasoning_content="private thought"))
     value = gateway.forward("actor", "profile", [{"role": "user", "content": "question"}])
     assert value["choices"][0]["message"] == {"role": "assistant", "content": "answer"}
+    assert value['provider_profile_id'] == 'profile' and value['profile_version'] == 7
     assert "private thought" not in json.dumps(value) and len(observed["replays"]) == 1
 
 

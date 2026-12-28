@@ -81,7 +81,12 @@ def resolve_passage(locator, originals):
         raise ContinuityConflict('PASSAGE_TOO_LARGE', 'The original passage exceeds its byte limit')
     heading_path = []
     fence = None
-    for line in lines[:start + 1]:
+    origin = original.get('provenance') or {}
+    html = origin.get('format') == 'html-v1'
+    heading_lines = set(origin['heading_lines']) if html else set()
+    for number, line in enumerate(lines[:start + 1], 1):
+        if html and number not in heading_lines:
+            continue
         line = line.rstrip('\r\n')
         marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
         if marker and fence is None:
@@ -95,9 +100,22 @@ def resolve_passage(locator, originals):
                 heading_path = [(depth, title) for depth, title in heading_path if depth < level]
                 heading_path.append((level, heading[2][:256]))
     git_file = original.get('git_file')
+    related = []
+    if html:
+        included = set()
+        for link in origin['related_headings']:
+            target = link['heading_line']
+            if (locator.start_line <= link['from_line'] <= end and target in heading_lines and target not in included
+                    and not locator.start_line <= target <= end):
+                included.add(target)
+                related.append({'line': target, 'heading': lines[target - 1].strip()[:256],
+                                'reason': 'SAME_SNAPSHOT_LINK'})
+                if len(related) == 4:
+                    break
     return {**locator.model_dump(mode='json'), 'passage_digest': hashlib.sha256(encoded).hexdigest(),
             'kind': 'GIT_LINES' if git_file else 'SNAPSHOT_LINES',
             'heading_path': [title for _, title in heading_path], 'text': text,
+            **({'related_headings': related} if related else {}),
             **({'git_url': git_file['url'] + f'#L{locator.start_line}-L{locator.end_line}'}
                if git_file else {})}
 

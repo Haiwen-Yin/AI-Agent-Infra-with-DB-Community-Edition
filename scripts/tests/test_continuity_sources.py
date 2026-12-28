@@ -9,10 +9,12 @@ from .test_continuity_work import database
 @pytest.fixture
 def memory_source(database,monkeypatch):
     db=database
-    from lib import continuity_candidates
+    from lib import continuity_candidates, memory_quality
     for statement in continuity_candidates.schema_statements('pg'):
         db.execute(statement)
     db.execute('CREATE TABLE CX_MEMORY_FAMILIES(FAMILY_ID TEXT,CURRENT_VERSION_ID TEXT)')
+    db.execute(next(sql for sql in memory_quality.schema_statements('pg')
+                    if sql.startswith('CREATE TABLE CX_MEMORY_RESTORE_REQUESTS ')))
     db.execute('CREATE TABLE CX_MEMORY_TIME_FACTS(VERSION_ID TEXT,APPLIES_FROM TIMESTAMP,APPLIES_UNTIL TIMESTAMP)')
     db.execute('CREATE TABLE CX_MEMORY_VERSIONS(VERSION_ID TEXT,FAMILY_ID TEXT,TITLE TEXT,BODY_TEXT TEXT,CONTENT_DIGEST TEXT,'
                'MEMORY_TYPE TEXT,MEMORY_SCOPE TEXT,CLASSIFICATION TEXT,LIFECYCLE_STATE TEXT,SECURITY_DOMAIN_ID TEXT,OWNER_PRINCIPAL_ID TEXT,VALID_UNTIL TIMESTAMP,VERSION_NUMBER INTEGER)')

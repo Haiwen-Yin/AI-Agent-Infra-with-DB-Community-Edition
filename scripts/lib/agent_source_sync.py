@@ -418,8 +418,14 @@ def _fetch(source, get):
         text = result['body'].decode('utf-8')
         if '\x00' in text:
             raise ValueError('Binary source text is not supported')
-        return [{'path': '/', 'version': result.get('etag') or hashlib.sha256(result['body']).hexdigest(),
-                 'title': urlsplit(source['endpoint']).path.rsplit('/', 1)[-1] or urlsplit(source['endpoint']).hostname, 'text': text}]
+        endpoint = urlsplit(source['endpoint'])
+        document = {'path': '/', 'version': result.get('etag') or hashlib.sha256(result['body']).hexdigest(),
+                    'title': endpoint.path.rsplit('/', 1)[-1] or endpoint.hostname, 'text': text}
+        if result['content_type'] == 'text/html':
+            from .knowledge_html import extract
+            body, outline = extract(text)
+            document.update(text=body, html=outline, version='html-v1:' + digest(outline))
+        return [document]
     repository = urlsplit(source['endpoint']).path.strip('/')
     commit = source['pinned_commit']
     endpoint = 'https://api.github.com/repos/' + repository + '/git/'
@@ -570,6 +576,7 @@ def run(actor, job_id, *, get=None):
                                     'title': document['title'][:500], 'digest': content_hash, 'cipher': encrypt_section({'text': chunk,
                                         **(_index_source(tx, actor, current, path, chunk, content_hash)
                                            if current['source_kind'] == 'GITHUB' else {}),
+                                        **({'html': document['html']} if 'html' in document else {}),
                                         **({'statuspage': document['statuspage']} if 'statuspage' in document else {})})})
                     evidence = {'family': 'SOURCE', 'entity_id': source['source_id'], 'revision_id': revision, 'content_digest': content_hash}
                     candidate = continuity_candidates._create_candidate(tx, actor, NewCandidate.model_validate({
@@ -677,7 +684,12 @@ def _resolved_source(domain, reference, revision):
     if hashlib.sha256(text.encode()).hexdigest() != reference.content_digest:
         raise ContinuityError('INTEGRITY_ERROR', 'Stored source evidence failed digest verification')
     provenance={}
-    if str(revision['source_version']).startswith('curated:'):
+    if 'html' in stored:
+        outline = stored['html']
+        if revision['source_version'] != 'html-v1:' + digest(outline):
+            raise ContinuityError('INTEGRITY_ERROR', 'Stored HTML outline failed revision verification')
+        provenance = {'provenance': outline}
+    elif str(revision['source_version']).startswith('curated:'):
         from .knowledge_curated import verify_snapshot
         provenance={'provenance':verify_snapshot(revision,stored)}
     elif str(revision['source_version']).startswith('statuspage:'):
@@ -711,7 +723,10 @@ def resolve_source_batch(tx, actor, domain, references, *, omit_denied=False):
     authority_phase={}
     def authorize(source_id):
         try:
-            source=_source(tx,actor,source_id,_read_batch=authority_phase)
+            # Never inherit an enclosing assembly's decisions across body reads.
+            # authority_phase is cleared before the second authorization pass.
+            with identity_api.cached_authorization():
+                source=_source(tx,actor,source_id,_read_batch=authority_phase)
             if source['security_domain_id']!=domain:
                 raise PermissionError('Source evidence must retain its original domain')
             return source

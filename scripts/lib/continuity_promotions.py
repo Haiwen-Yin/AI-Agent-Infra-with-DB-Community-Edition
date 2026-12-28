@@ -194,14 +194,17 @@ def require_memory_original_sources(tx,actor,family_id,version_id,record):
     source contract; it does not retroactively constrain earlier versions.
     """
     from . import continuity_candidates as candidates, memory_lifecycle as memory
-    root=tx.query_one('SELECT CANDIDATE_ID,FAMILY,SECURITY_DOMAIN_ID,STATUS,PROPOSED_BY,CURRENT_REVISION_NO, '
+    root=tx.query_one('SELECT CANDIDATE_ID,FAMILY,SECURITY_DOMAIN_ID,STATUS,PROPOSED_BY,CURRENT_REVISION_NO,RESTORED_FROM, '
         'ORIGIN_VERSION_ID,ORIGIN_DIGEST,ORIGIN_CLASSIFICATION FROM '
         '(SELECT c.CANDIDATE_ID,c.FAMILY,c.SECURITY_DOMAIN_ID,c.STATUS,c.PROPOSED_BY,c.CURRENT_REVISION_NO, '
         'v.VERSION_ID AS ORIGIN_VERSION_ID,v.CONTENT_DIGEST AS ORIGIN_DIGEST,v.CLASSIFICATION AS ORIGIN_CLASSIFICATION, '
-        'ROW_NUMBER() OVER (ORDER BY v.VERSION_NUMBER DESC) AS ORIGIN_POSITION '
-        'FROM CX_ARTIFACT_CANDIDATES c JOIN CX_MEMORY_VERSIONS v ON v.VERSION_ID=c.RESULT_REVISION_ID '
-        'AND v.FAMILY_ID=c.RESULT_ENTITY_ID JOIN CX_MEMORY_VERSIONS target ON target.FAMILY_ID=v.FAMILY_ID '
-        "WHERE c.FAMILY='MEMORY' AND c.RESULT_ENTITY_ID=:family AND target.VERSION_ID=:revision "
+        'r.ORIGIN_VERSION_ID AS RESTORED_FROM, ROW_NUMBER() OVER (ORDER BY v.VERSION_NUMBER DESC) AS ORIGIN_POSITION '
+        'FROM CX_MEMORY_VERSIONS v JOIN CX_MEMORY_VERSIONS target ON target.FAMILY_ID=v.FAMILY_ID '
+        "LEFT JOIN CX_ARTIFACT_CANDIDATES c ON c.FAMILY='MEMORY' AND v.VERSION_ID=c.RESULT_REVISION_ID "
+        'AND v.FAMILY_ID=c.RESULT_ENTITY_ID '
+        'LEFT JOIN CX_MEMORY_RESTORE_REQUESTS r ON r.FAMILY_ID=v.FAMILY_ID AND r.RESULT_VERSION_ID=v.VERSION_ID '
+        'WHERE v.FAMILY_ID=:family AND target.VERSION_ID=:revision '
+        'AND (c.CANDIDATE_ID IS NOT NULL OR r.ORIGIN_VERSION_ID IS NOT NULL) '
         'AND v.VERSION_NUMBER<=target.VERSION_NUMBER) cx_memory_origin WHERE ORIGIN_POSITION=1',
         {'family':family_id,'revision':version_id})
     if root is None:return
@@ -211,6 +214,19 @@ def require_memory_original_sources(tx,actor,family_id,version_id,record):
         raise ContinuityError('CYCLIC_SOURCE','Memory source lineage contains a cycle or exceeds its bound')
     token=_reading_origins.set(stack+(key,))
     try:
+        if root.get('restored_from'):
+            # Restore may cross a newer candidate with unrelated sources.
+            # Follow the immutable receipt, including for manual successors.
+            original = tx.query_one(
+                'SELECT VERSION_ID,SECURITY_DOMAIN_ID,OWNER_PRINCIPAL_ID,MEMORY_SCOPE,CLASSIFICATION,LIFECYCLE_STATE '
+                'FROM CX_MEMORY_VERSIONS WHERE FAMILY_ID=:family AND VERSION_ID=:version',
+                {'family': family_id, 'version': root['restored_from']},
+            )
+            if (not original or original['security_domain_id'] != record['security_domain_id']
+                    or original['lifecycle_state'] not in {*memory.ORDINARY_VISIBLE_STATES, 'SUPERSEDED', 'ARCHIVED'}):
+                raise PermissionError('Restored memory origin unavailable')
+            memory._require_memory_access(actor, dict(original, lifecycle_state='ACTIVE'), purpose='MEMORY_RESTORE')
+            return require_memory_original_sources(tx, actor, family_id, original['version_id'], original)
         if (root['status']!='APPROVED' or record['security_domain_id']!=root['security_domain_id']):
             raise ContinuityError('INTEGRITY_ERROR','Memory candidate provenance is unavailable')
         work._authorize(tx,actor,root['security_domain_id'],write=False)
