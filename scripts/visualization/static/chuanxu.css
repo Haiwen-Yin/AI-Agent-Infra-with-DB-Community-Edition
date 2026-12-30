@@ -1,47 +1,277 @@
-/* Chuanxu product UI foundation. Page templates may add layout extensions. */
+/* Shared template foundation · UI 2.2 */
 :where(*, *::before, *::after) { box-sizing: border-box; }
+/* =====================================================================
+   川序 Chuanxu · UI Design Tokens v2.1  (2026-12-29 修订)
+   品牌基础色沿用《川序品牌视觉系统 1.0》，本文件在其上补齐语义层、
+   状态层、排版、间距、圆角、阴影与暗色主题。
+   规则：
+   1) 页面与组件只允许引用 --cx-* 语义变量，禁止在页面 CSS / JS 里写 hex。
+   2) 亮色为默认（:root），暗色通过 <html data-theme="dark"> 切换。
+   3) 文本对比度：正文与辅助文字对各自背景 ≥ 4.5:1；图形/边框 ≥ 3:1。
+   ===================================================================== */
+
 :root {
   color-scheme: light;
-  --cx-brand-navy: #07172e;
-  --cx-brand-ink: #0b1b33;
-  --cx-brand-cyan: #1dd6f6;
-  --cx-brand-blue: #1769d2;
-  --cx-orchestration: #6546d7;
-  --cx-success: #007f6f;
-  --cx-warning: #a85d00;
-  --cx-danger: #c83c4a;
-  --cx-canvas: #d3dbe4;
-  --cx-surface: #e7ecf1;
-  --cx-surface-strong: #f4f6f8;
-  --cx-text: #102033;
-  --cx-text-secondary: #465a73;
-  --cx-text-muted: #63758b;
-  --cx-border: rgba(31, 70, 115, .3);
-  --cx-border-strong: rgba(31, 70, 115, .46);
-  --cx-shadow: 0 12px 30px rgba(27, 48, 78, .14);
-  --cx-font-ui: "Noto Sans SC", "Microsoft YaHei", "IBM Plex Sans", Arial, sans-serif;
-  --cx-font-mono: "IBM Plex Mono", Consolas, monospace;
-  --cx-sidebar-width: 232px;
-  --cx-radius-control: 6px;
-  --cx-radius-panel: 8px;
-  --cx-radius-modal: 12px;
-  --cx-control-sm: 32px;
-  --cx-control-md: 40px;
-  --cx-focus-ring: 0 0 0 3px rgba(23, 105, 210, .25);
+
+  /* ---------- 品牌原色（Brand 1.0） ---------- */
+  --cx-navy: #07172e;
+  --cx-navy-800: #0b2138;
+  --cx-navy-700: #12304d;
+  --cx-cyan: #1dd6f6;
+  --cx-cyan-deep: #0a8fae;
+  --cx-blue: #1769d2;
+  --cx-purple: #6546d7;
+  --cx-green: #007f6f;
+  --cx-danger-raw: #c83c4a;
+  --cx-amber-raw: #a85d00;
+  --cx-canvas: #dce2e8;
+
+  /* ---------- 字体 ---------- */
+  --cx-font-ui: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --cx-font-mono: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+
+  /* 字号阶梯（px） */
+  --cx-fs-11: 11px;
+  --cx-fs-12: 12px;
+  --cx-fs-13: 13px;
+  --cx-fs-14: 14px;
+  --cx-fs-16: 16px;
+  --cx-fs-18: 18px;
+  --cx-fs-22: 22px;
+  --cx-fs-26: 26px;
+  --cx-fs-30: 30px;
+  --cx-fs-36: 36px;
+
+  /* ---------- 间距（4 的倍数） ---------- */
+  --cx-sp-1: 4px;
+  --cx-sp-2: 8px;
+  --cx-sp-3: 12px;
+  --cx-sp-4: 16px;
+  --cx-sp-5: 20px;
+  --cx-sp-6: 24px;
+  --cx-sp-7: 28px;
+  --cx-sp-8: 32px;
+  --cx-sp-10: 40px;
+  --cx-sp-12: 48px;
+
+  /* ---------- 圆角 ---------- */
+  --cx-radius-xs: 4px;
+  --cx-radius-sm: 6px;
+  --cx-radius-md: 8px;
+  --cx-radius-lg: 10px;
+  --cx-radius-xl: 12px;
+  --cx-radius-2xl: 16px;
+  --cx-radius-full: 999px;
+
+  /* ---------- 布局 ---------- */
+  --cx-sidebar-w: 236px;
+  --cx-pagehead-h: 88px;
+  --cx-content-max: 1400px;
+  --cx-content-pad-x: 32px;
+  --cx-row-h: 50px;
+  --cx-control-h: 34px;
+  --cx-control-h-sm: 28px;
+
+  /* ---------- 中性色（亮色） ---------- */
+  --cx-bg-canvas: var(--cx-canvas);
+  --cx-bg-surface: #f7f8fa;
+  --cx-bg-raised: #ffffff;
+  --cx-bg-sunken: #eef1f4;
+  --cx-bg-hover: #eaf1f8;
+  --cx-bg-active: #e1ebf6;
+  --cx-border: #c9d2dd;
+  --cx-border-strong: #a9b7c7;
+  --cx-divider: #d9e0e9;
+  --cx-overlay: rgba(7, 23, 46, 0.42);
+  --cx-scrim: rgba(220, 226, 232, 0.86);
+
+  /* ---------- 文本 ---------- */
+  --cx-text: #0f2033;
+  --cx-text-2: #3f536a;
+  --cx-text-3: #4d6279;
+  --cx-text-inverse: #f2f7fd;
+  --cx-text-on-dark: #e7eff9;
+  --cx-text-on-dark-2: #a9bdd4;
+  --cx-text-on-dark-3: #8298b0;
+
+  /* ---------- 主色与链接 ---------- */
+  --cx-primary: var(--cx-blue);
+  --cx-primary-hover: #1259b8;
+  --cx-primary-press: #0e4a9e;
+  --cx-on-primary: #ffffff;
+  --cx-on-success: #ffffff;
+  --cx-danger-fill: #b02c3a;
+  --cx-danger-fill-hover: #9a2533;
+  --cx-on-danger: #ffffff;
+  --cx-switch-thumb: #ffffff;
+  --cx-primary-soft: #e3edfb;
+  --cx-primary-soft-text: #1459b3;
+  --cx-link: #1459b3;
+  --cx-link-hover: #0f4a96;
+  --cx-focus: #0a8fae;
+
+  /* ---------- 侧边栏（深海军蓝，亮暗主题通用） ---------- */
+  --cx-side-bg: #07172e;
+  --cx-side-bg-glow: #0d2540;
+  --cx-side-text: #a9bdd4;
+  --cx-side-text-strong: #ffffff;
+  --cx-side-text-muted: #7389a3;
+  --cx-side-hover: rgba(255, 255, 255, 0.06);
+  --cx-side-active: rgba(29, 214, 246, 0.12);
+  --cx-side-line: rgba(255, 255, 255, 0.09);
+  --cx-side-accent: var(--cx-cyan);
+  --cx-side-ver-text: #d7e4f3;
+  --cx-side-warn-text: #ffcf8a;
+  --cx-side-warn-bg: rgba(255, 180, 84, 0.18);
+  --cx-side-avatar-from: #1dd6f6;
+  --cx-side-avatar-to: #2f7be0;
+  --cx-side-avatar-ink: #04121f;
+  --cx-side-dot-ok: #4cc4ad;
+  --cx-side-dot-warn: #f0a44e;
+
+  /* ---------- 状态（前景 / 背景成对出现） ---------- */
+  --cx-success: #006b5e;
+  --cx-success-bg: #dbeee9;
+  --cx-success-dot: #0b8f7c;
+  --cx-info: #1459b3;
+  --cx-info-bg: #dfeafb;
+  --cx-info-dot: #2c7be5;
+  --cx-wait: #8a4d00;
+  --cx-wait-bg: #f8ead6;
+  --cx-wait-dot: #d98514;
+  --cx-review: #5438c0;
+  --cx-review-bg: #e7e1fa;
+  --cx-review-dot: #7358e0;
+  --cx-danger: #b02c3a;
+  --cx-danger-bg: #f8dfe2;
+  --cx-danger-dot: #d14a58;
+  --cx-neutral: #4b5d73;
+  --cx-neutral-bg: #e4e9ef;
+  --cx-neutral-dot: #74879c;
+
+  /* ---------- 数据库标识色（只用于小圆点） ---------- */
+  --cx-db-oracle: #c83c4a;
+  --cx-db-pg: #1769d2;
+  --cx-db-yashan: #007f6f;
+
+  /* ---------- 图表色（按顺序取用） ---------- */
+  --cx-chart-1: #2c7be5;
+  --cx-chart-2: #1dd6f6;
+  --cx-chart-3: #7358e0;
+  --cx-chart-4: #0b8f7c;
+  --cx-chart-5: #d98514;
+  --cx-chart-6: #d14a58;
+  --cx-chart-grid: #d5dde7;
+
+  /* ---------- 阴影 ---------- */
+  --cx-shadow-xs: 0 1px 1px rgba(15, 32, 51, 0.04);
+  --cx-shadow-sm: 0 1px 2px rgba(15, 32, 51, 0.06), 0 1px 1px rgba(15, 32, 51, 0.04);
+  --cx-shadow-md: 0 8px 24px rgba(15, 32, 51, 0.12);
+  --cx-shadow-lg: 0 24px 64px rgba(7, 23, 46, 0.28);
+
+  /* ---------- 动效 ---------- */
+  --cx-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --cx-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --cx-dur-fast: 120ms;
+  --cx-dur: 180ms;
+  --cx-dur-slow: 260ms;
 }
 
-[data-theme="dark"] {
+/* =====================================================================
+   暗色主题（保留同一套语义键，仅替换值）
+   ===================================================================== */
+:root[data-theme="dark"] {
   color-scheme: dark;
-  --cx-canvas: #0a0e1a;
-  --cx-surface: #111827;
-  --cx-surface-strong: #172033;
-  --cx-text: #e8ecf4;
-  --cx-text-secondary: #9ca8c0;
-  --cx-text-muted: #71809b;
-  --cx-border: rgba(79, 142, 247, .2);
-  --cx-border-strong: rgba(79, 142, 247, .38);
-  --cx-shadow: 0 12px 30px rgba(0, 0, 0, .35);
+
+  --cx-bg-canvas: #07131f;
+  --cx-bg-surface: #0f1e31;
+  --cx-bg-raised: #152740;
+  --cx-bg-sunken: #0b1929;
+  --cx-bg-hover: #1a2d47;
+  --cx-bg-active: #1f3450;
+  --cx-border: #243a54;
+  --cx-border-strong: #36506d;
+  --cx-divider: #1e3149;
+  --cx-overlay: rgba(2, 8, 16, 0.62);
+  --cx-scrim: rgba(7, 19, 31, 0.86);
+
+  --cx-text: #e9f0f8;
+  --cx-text-2: #b6c4d6;
+  --cx-text-3: #8a9cb2;
+  --cx-text-inverse: #07131f;
+
+  --cx-primary: #63a4ff;
+  --cx-primary-hover: #7db4ff;
+  --cx-primary-press: #4f95f2;
+  --cx-on-primary: #07131f;
+  --cx-on-success: #06231f;
+  --cx-danger-fill: #ff9aa6;
+  --cx-danger-fill-hover: #ffb3bd;
+  --cx-on-danger: #1b0709;
+  --cx-primary-soft: #162f4e;
+  --cx-primary-soft-text: #8cc4ff;
+  --cx-link: #8cc4ff;
+  --cx-link-hover: #b1d6ff;
+  --cx-focus: #6fd0e6;
+
+  --cx-side-bg: #081624;
+  --cx-side-bg-glow: #0e2338;
+  --cx-side-text: #9db2c9;
+
+  --cx-success: #5fd3bd;
+  --cx-success-bg: #123a35;
+  --cx-success-dot: #4cc4ad;
+  --cx-info: #8cc4ff;
+  --cx-info-bg: #152c4a;
+  --cx-info-dot: #6fb1ff;
+  --cx-wait: #ffb866;
+  --cx-wait-bg: #3a2a12;
+  --cx-wait-dot: #f0a44e;
+  --cx-review: #c3b0ff;
+  --cx-review-bg: #2a2350;
+  --cx-review-dot: #a892f5;
+  --cx-danger: #ff9aa6;
+  --cx-danger-bg: #3d1a20;
+  --cx-danger-dot: #f07c8a;
+  --cx-neutral: #a9b8c9;
+  --cx-neutral-bg: #1b2a3b;
+  --cx-neutral-dot: #8394a8;
+
+  --cx-chart-1: #63a4ff;
+  --cx-chart-2: #4fd6ef;
+  --cx-chart-3: #a892f5;
+  --cx-chart-4: #4cc4ad;
+  --cx-chart-5: #f0a44e;
+  --cx-chart-6: #f07c8a;
+  --cx-chart-grid: #1e3149;
+
+  --cx-shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.24);
+  --cx-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 1px rgba(0, 0, 0, 0.2);
+  --cx-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.38);
+  --cx-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.56);
 }
+
+:root {
+  --cx-brand-navy: var(--cx-navy);
+  --cx-brand-ink: var(--cx-text);
+  --cx-brand-cyan: var(--cx-cyan);
+  --cx-brand-blue: var(--cx-primary);
+  --cx-orchestration: var(--cx-purple);
+  --cx-warning: var(--cx-wait);
+  --cx-surface: var(--cx-bg-raised);
+  --cx-surface-strong: var(--cx-bg-surface);
+  --cx-text-secondary: var(--cx-text-2);
+  --cx-text-muted: var(--cx-text-3);
+  --cx-shadow: var(--cx-shadow-sm);
+  --cx-sidebar-width: var(--cx-sidebar-w);
+  --cx-radius-control: var(--cx-radius-sm);
+  --cx-radius-panel: var(--cx-radius-xl);
+  --cx-radius-modal: var(--cx-radius-2xl);
+  --cx-control-sm: var(--cx-control-h);
+  --cx-control-md: 40px;
+  --cx-focus-ring: 0 0 0 3px color-mix(in srgb,var(--cx-focus) 35%,transparent);
+}
+html[data-theme="dark"] { --cx-canvas: var(--cx-bg-canvas); }
 
 html, body { min-height: 100%; }
 html { background: var(--cx-canvas); }
@@ -720,3 +950,21 @@ html[data-theme="light"] .btn-toggle.active {
 @media (prefers-reduced-motion: reduce) {
   *:not(.spinner), *:not(.spinner)::before, *:not(.spinner)::after { transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+body.cx-ui:has(.portal-card,.login-card,.chat-area) { background: var(--cx-bg-surface) !important; }
+.cx-ui :is(.portal-card,.login-card) {
+  border-radius: var(--cx-radius-2xl) !important; background: var(--cx-bg-raised) !important;
+  box-shadow: var(--cx-shadow-md); border: 1px solid var(--cx-border);
+}
+.cx-ui :is(.portal-card,.login-card) :is(input,select,button) { border-radius: var(--cx-radius-md); }
+.cx-ui :is(.send-btn,.submit-btn,.new-chat-btn,.msg.agent .avatar) {
+  background: var(--cx-primary) !important; color: var(--cx-on-primary) !important;
+}
+.cx-ui .chat-area, .cx-ui .messages { background: var(--cx-bg-surface); }
+.cx-ui .top-bar, .cx-ui .input-area { background: var(--cx-bg-raised); }
+.cx-ui .msg .bubble { padding: 12px 18px; font-size: 1rem; line-height: 1.65; overflow-wrap: anywhere; }
+.cx-ui .msg.user .bubble { background: var(--cx-primary-soft); color: var(--cx-text); }
+.cx-ui .msg.agent .bubble { background: var(--cx-bg-raised); border: 1px solid var(--cx-divider); }
+.cx-ui .session-item.active { background: var(--cx-primary-soft); color: var(--cx-primary-soft-text); }
+.cx-ui .input-row textarea { background: var(--cx-bg-surface); border-radius: var(--cx-radius-md); }
+.cx-ui :is(input,button,a,textarea,select):focus-visible { outline: 2px solid var(--cx-focus); outline-offset: 2px; }

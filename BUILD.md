@@ -1,4 +1,4 @@
-# v5.1.4 源码构建 / Building from source
+# v5.1.5 源码构建 / Building from source
 
 这是社区版源码。直接安装请在本项目 Releases 下载对应运行包和校验文件，按 README 的部署步骤操作。Desktop 只打开已部署站点的员工 Portal，不能替代服务器。根目录 SKILL.md 是平台指南，独立 Skill 正文在 skills/task_lineage/SKILL.md。
 
@@ -10,7 +10,7 @@ This Community checkout contains platform sources, Portal-only Desktop and the s
 
 Run from the repository root on Linux x86-64 with shared-library CPython 3.14, Node.js 24, npm, GCC and binutils. Use an isolated Python environment. Each step builds independently under runtime/. Move previous outputs aside before rebuilding.
 
-    python3.14 tools/build_platform.py /path/to/AI-Agent-Infra-with-DB-Community-Edition-v5.1.4.zip
+    python3.14 tools/build_platform.py /path/to/AI-Agent-Infra-with-DB-Community-Edition-v5.1.5.zip
 
 平台构建会校验 tools/product.json 固定的同版 Release ZIP，仅提取 vendor/ 和 platform-runtime/ 中的依赖。前端按锁文件执行 npm ci 和 npm run build，服务端从本仓库源码组装。输出 runtime/platform/ 下的开发 ZIP 和展开目录。可用 scripts/package_guard.py 校验。源码仓库不含第三方运行库，离线构建需预备依赖包和 npm 缓存。
 

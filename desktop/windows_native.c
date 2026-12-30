@@ -30,6 +30,8 @@ int cx_native_transport_windows(cx_native_client *,const char *,const char *,con
 #define CID_NEW_CHAT 115
 #define CID_SETTINGS 116
 #define CID_LANG 117
+#define CID_SOURCES 118
+#define WM_CITATION (WM_APP+43)
 #define WM_LOGIN_FINISHED (WM_APP+41)
 #define WM_CHAT_FINISHED (WM_APP+42)
 typedef struct { char type[16],id[256],name[256]; } list_target;
@@ -48,7 +50,58 @@ static citation_link citation_links[256];
 static unsigned citation_count;
 static wchar_t *to_wide(const char *s);
 static void notice(const char *text);
-static LONG text_length(void){GETTEXTLENGTHEX x={GTL_NUMCHARS,1200};return (LONG)SendMessageW(transcript,EM_GETTEXTLENGTHEX,(WPARAM)&x,0);}
+static HWND sources_button,reader;
+static unsigned citation_generation;
+static int pressed_source=-1;
+static LONG caret(void){
+    CHARRANGE selection={0};
+    SendMessageW(transcript,EM_EXGETSEL,0,(LPARAM)&selection);
+    return selection.cpMax;
+}
+static void clear_sources(void){
+    citation_generation++;
+    pressed_source=-1;
+    citation_count=0;
+    SecureZeroMemory(citation_links,sizeof citation_links);
+    if(reader)DestroyWindow(reader);
+    if(sources_button)ShowWindow(sources_button,SW_HIDE);
+}
+static int source_at(LPARAM point){
+    POINTL p={(short)LOWORD(point),(short)HIWORD(point)};
+    RECT box;
+    GetClientRect(transcript,&box);
+    if(p.x<0||p.y<0||p.x>=box.right||p.y>=box.bottom)return -1;
+    LONG pos=(LONG)SendMessageW(transcript,EM_CHARFROMPOS,0,(LPARAM)&p);
+    for(unsigned i=0;i<citation_count;i++){
+        citation_link *c=&citation_links[i];
+        if(pos<c->first||pos>c->last)continue;
+        POINTL start={0},end={0};
+        SendMessageW(transcript,EM_POSFROMCHAR,(WPARAM)&start,c->first);
+        SendMessageW(transcript,EM_POSFROMCHAR,(WPARAM)&end,c->last);
+        if(p.y>=start.y&&p.y<end.y+26&&
+           (pos!=c->first||p.x>=start.x)&&(pos!=c->last||p.x<=end.x))return (int)i;
+    }
+    return -1;
+}
+static WNDPROC original_transcript;
+static LRESULT CALLBACK transcript_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
+    if(msg==WM_LBUTTONDOWN)pressed_source=source_at(lp);
+    if(msg==WM_LBUTTONUP){
+        int index=pressed_source;
+        pressed_source=-1;
+        if(index>=0&&index==source_at(lp))
+            PostMessageW(window_ref,WM_CITATION,index,citation_generation);
+    }
+    if(msg==WM_CANCELMODE||msg==WM_CAPTURECHANGED)pressed_source=-1;
+    return CallWindowProcW(original_transcript,h,msg,wp,lp);
+}
+static LRESULT CALLBACK reader_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp){
+    HWND text=GetDlgItem(h,1);
+    if(msg==WM_SIZE&&text){MoveWindow(text,0,0,LOWORD(lp),HIWORD(lp),TRUE);return 0;}
+    if(msg==WM_SETFOCUS&&text){SetFocus(text);return 0;}
+    if(msg==WM_DESTROY&&reader==h)reader=NULL;
+    return DefWindowProcW(h,msg,wp,lp);
+}
 static void append_rich(const char *text,int bold,int italic,COLORREF color){
     wchar_t *wide=to_wide(text);if(!wide)return;
     CHARFORMAT2W f={0};f.cbSize=sizeof f;f.dwMask=CFM_BOLD|CFM_ITALIC|CFM_COLOR|CFM_LINK|CFM_UNDERLINE;f.dwEffects=(bold?CFE_BOLD:0)|(italic?CFE_ITALIC:0)|(bold==2?(CFE_LINK|CFE_UNDERLINE):0);f.crTextColor=color;
@@ -64,30 +117,85 @@ static void append_markdown(const char *text){
         if(!strncmp(q,"### ",4)){heading=1;q+=4;}else if(!strncmp(q,"## ",3)){heading=2;q+=3;}else if(!strncmp(q,"# ",2)){heading=3;q+=2;}
         else if(!strncmp(q,"- ",2)||!strncmp(q,"* ",2)){list=1;q+=2;}
         else if(!strncmp(q,"> ",2)){quote=1;q+=2;}
-        if(heading)append_rich(q,1,0,RGB(0,83,135));else if(list)append_rich("•  ",1,0,RGB(0,105,143));else if(quote)append_rich("│  ",0,1,RGB(80,95,115));
+        if(heading)append_rich(q,1,0,RGB(0,83,135));else if(list)append_rich("•  ",1,0,RGB(23,105,210));else if(quote)append_rich("│  ",0,1,RGB(80,95,115));
         const char *r=q;
         while(*r){
             const char *mark=NULL;int kind=0;
             if(!strncmp(r,"**",2))mark="**",kind=1;else if(*r=='`')mark="`",kind=2;else if(*r=='*')mark="*",kind=3;
-            if(mark){const char *close=strstr(r+strlen(mark),mark);if(close){char part[12000];size_t z=(size_t)(close-r-strlen(mark));if(z>=sizeof part)z=sizeof part-1;memcpy(part,r+strlen(mark),z);part[z]=0;append_rich(part,kind==1,kind==2,kind==2?RGB(130,54,45):RGB(18,45,73));r=close+strlen(mark);continue;}}
-            const char *next=r+1;while(*next&&*next!='*'&&*next!='`')next++;char part[12000];size_t z=(size_t)(next-r);if(z>=sizeof part)z=sizeof part-1;memcpy(part,r,z);part[z]=0;append_rich(part,0,0,RGB(18,45,73));r=next;
+            if(mark){const char *close=strstr(r+strlen(mark),mark);if(close){char part[12000];size_t z=(size_t)(close-r-strlen(mark));if(z>=sizeof part)z=sizeof part-1;memcpy(part,r+strlen(mark),z);part[z]=0;append_rich(part,kind==1,kind==2,kind==2?RGB(130,54,45):RGB(15,32,51));r=close+strlen(mark);continue;}}
+            const char *next=r+1;while(*next&&*next!='*'&&*next!='`')next++;char part[12000];size_t z=(size_t)(next-r);if(z>=sizeof part)z=sizeof part-1;memcpy(part,r,z);part[z]=0;append_rich(part,0,0,RGB(15,32,51));r=next;
         }
-        append_rich("\r",0,0,RGB(18,45,73));p=end?end+1:p+n;
+        append_rich("\r",0,0,RGB(15,32,51));p=end?end+1:p+n;
     }
 }
+static void choose_source(void){
+    if(!citation_count)return;
+    HMENU menu=CreatePopupMenu();
+    if(!menu)return;
+    unsigned generation=citation_generation;
+    for(unsigned i=citation_count;i>0;i--){
+        citation_link *c=&citation_links[i-1];
+        wchar_t *title=to_wide(*c->title?c->title:c->id);
+        if(title){
+            wchar_t label[560];
+            swprintf(label,560,L"[%u] %.100ls",i,title);
+            AppendMenuW(menu,MF_STRING,i,label);
+            free(title);
+        }
+    }
+    RECT r;GetWindowRect(sources_button,&r);
+    UINT selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,window_ref,NULL);
+    DestroyMenu(menu);
+    if(selected)PostMessageW(window_ref,WM_CITATION,selected-1,generation);
+}
 static void show_citation(const citation_link *c){
-    if(!c||!c->id[0])return;
-    char path[800];
-    if(c->digest[0])snprintf(path,sizeof path,"/portal/api/knowledge/%s?digest=%s",c->id,c->digest);
-    else snprintf(path,sizeof path,"/portal/api/knowledge/%s",c->id);
+    if(reader)DestroyWindow(reader);
+    if(!app.authenticated||!c->id[0]||!strcmp(c->id,".")||!strcmp(c->id,"..")||
+       (*c->digest&&(strlen(c->digest)!=64||strspn(c->digest,"0123456789abcdefABCDEF")!=64))){
+        notice(english_ui?"Invalid citation":"引用标识无效");return;
+    }
+    char path[960],encoded[3*sizeof c->id],*out=encoded;
+    for(const unsigned char *p=(const unsigned char*)c->id;*p;p++){
+        if(strchr("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-~",*p))*out++=*p;
+        else out+=sprintf(out,"%%%02X",(unsigned)*p);
+    }
+    *out=0;
+    snprintf(path,sizeof path,"/portal/api/knowledge/%s%s%s",encoded,*c->digest?"?digest=":"",c->digest);
     cx_native_response r={0};cx_json_token *tokens=calloc(4096,sizeof *tokens);cx_json j;
     if(!tokens||!cx_native_get(&app,cx_native_transport_windows,path,&r)||r.status!=200||!cx_json_parse(&j,r.body,strlen(r.body),tokens,4096)){
-        free(tokens);notice(english_ui?"Citation is unavailable or access changed":"引用内容不可用或访问权限已变更");return;
+        free(tokens);
+        notice(r.status==409?(english_ui?"The cited revision has changed":"引用的知识版本已变更"):
+               r.status==403?(english_ui?"Access denied or source withdrawn":"无权访问或引用已撤回"):
+               (english_ui?"Cannot load citation. Check your session and connection.":"无法加载引用，请检查登录状态和网络连接。"));return;
     }
-    size_t item=cx_json_get(&j,0,"item");char title[512]={0},content[12000]={0};
-    cx_json_text(&j,cx_json_get(&j,item,"title"),title,sizeof title);cx_json_text(&j,cx_json_get(&j,item,"content"),content,sizeof content);free(tokens);
-    wchar_t *wt=to_wide(*title?title:c->title),*wc=to_wide(content);
-    if(wt&&wc){size_t cap=wcslen(wt)+wcslen(wc)+8;wchar_t *message=calloc(cap,sizeof *message);if(message){swprintf(message,cap,L"%ls\n\n%ls",wt,wc);MessageBoxW(window_ref,message,english_ui?L"Knowledge citation":L"知识库引用",MB_OK|MB_ICONINFORMATION);free(message);}}
+    size_t item=cx_json_get(&j,0,"item");char title[512],digest[129],id[256];
+    cx_message_field(&j,item,"title",title,sizeof title);
+    cx_message_field(&j,item,"entity_id",id,sizeof id);
+    cx_message_field(&j,item,"digest",digest,sizeof digest);
+    char *content=malloc(CX_NATIVE_RESPONSE_MAX);
+    int ok=content&&!strcmp(id,c->id)&&(!*c->digest||!strcmp(digest,c->digest))&&
+        cx_json_text(&j,cx_json_get(&j,item,"content"),content,CX_NATIVE_RESPONSE_MAX)&&*content;
+    free(tokens);
+    wchar_t *wt=to_wide(*title?title:c->title),*wc=ok?to_wide(content):NULL;
+    free(content);
+    if(wc){
+        reader=CreateWindowExW(WS_EX_TOOLWINDOW,L"CxSourceReader",wt&&*wt?wt:(english_ui?L"Citation":L"知识库引用"),
+            WS_OVERLAPPEDWINDOW,CW_USEDEFAULT,CW_USEDEFAULT,720,510,window_ref,NULL,GetModuleHandleW(NULL),NULL);
+        if(reader){
+            RECT box;GetClientRect(reader,&box);
+            HWND view=CreateWindowW(L"RICHEDIT50W",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|ES_MULTILINE|ES_READONLY,
+                0,0,box.right,box.bottom,reader,(HMENU)1,GetModuleHandleW(NULL),NULL);
+            if(view){
+                SendMessageW(view,EM_SETTEXTMODE,TM_PLAINTEXT,0);
+                SendMessageW(view,EM_EXLIMITTEXT,0,CX_NATIVE_RESPONSE_MAX);
+            }
+            if(view&&SetWindowTextW(view,wc)){
+                SendMessageW(view,WM_SETFONT,SendMessageW(transcript,WM_GETFONT,0,0),TRUE);
+                ShowWindow(reader,SW_SHOW);SetFocus(view);notice("");
+            }else DestroyWindow(reader);
+        }
+    }
+    if(!reader)notice(english_ui?"Citation content is unavailable or has changed":"引用原文不可用或已变更");
     free(wt);free(wc);
 }
 static volatile LONG login_busy;
@@ -161,6 +269,16 @@ static int from_wide(HWND h,char *out,size_t cap){int n=GetWindowTextLengthW(h)+
 static void set_text(HWND h,const char *s){wchar_t *w=to_wide(s);if(w){SetWindowTextW(h,w);free(w);}}
 static HWND add_control(HWND parent,const wchar_t *cls,const wchar_t *text,DWORD style,int id,int x,int y,int w,int h){if(id==CID_LOGIN||id==CID_SAVE||id==CID_SEND)style=(style&~BS_TYPEMASK)|BS_OWNERDRAW;HWND c=CreateWindowExW(!wcscmp(cls,L"EDIT")?WS_EX_CLIENTEDGE:0,cls,text,WS_CHILD|WS_VISIBLE|style,x,y,w,h,parent,(HMENU)(INT_PTR)id,GetModuleHandleW(NULL),NULL);SendMessageW(c,WM_SETFONT,(WPARAM)body_font,TRUE);return c;}
 static void notice(const char *text){set_text(status_label,text);}
+static int review_needed,history_valid;
+static void update_send_label(void){
+    if(send_button)SetWindowTextW(send_button,review_needed?(english_ui?L"Review":L"核对记录"):(english_ui?L"Send":L"发送"));
+}
+static void require_history(int pending){
+    review_needed=pending;
+    EnableWindow(listbox,!pending);
+    EnableWindow(new_chat_button,!pending);
+    update_send_label();
+}
 static void apply_language(void){
     if(language_button)SetWindowTextW(language_button,english_ui?L"中文":L"English");
     if(settings_button)SetWindowTextW(settings_button,english_ui?L"Connection settings":L"连接设置");
@@ -179,15 +297,16 @@ static void apply_language(void){
     if(dashboard_button)SetWindowTextW(dashboard_button,english_ui?L"Open Dashboard":L"打开 Dashboard");
     if(logout_button)SetWindowTextW(logout_button,english_ui?L"Sign out":L"退出登录");
     if(new_chat_button)SetWindowTextW(new_chat_button,english_ui?L"New conversation":L"新建会话");
+    if(sources_button)SetWindowTextW(sources_button,english_ui?L"View sources":L"查看引用");
 #ifdef COMMUNITY_PORTAL
     SetWindowTextW(conversation_title,english_ui?L"Conversations":L"对话列表");
 #else
     SetWindowTextW(conversation_title,english_ui?L"Conversations     [P] Portal     [C] Channel     [A] Agent":L"对话列表     [P] Portal     [C] 频道     [A] Agent");
 #endif
-    if(send_button)SetWindowTextW(send_button,english_ui?L"Send":L"发送");
+    update_send_label();
 }
-static void clear_session(void){if(IsWindow(transcript)){SetWindowTextW(transcript,L"");SetWindowTextW(composer,L"");}SecureZeroMemory(history,sizeof history);app.principal_id[0]=0;memset(app.cookie,0,sizeof app.cookie);memset(app.csrf,0,sizeof app.csrf);app.authenticated=app.mfa_setup=0;memset(conversation,0,sizeof conversation);}
-static void api_logout(void){if(app.authenticated){cx_native_response r={0};cx_native_post(&app,cx_native_transport_windows,"/portal/api/auth/logout","{}",&r);}clear_session();}
+static void clear_session(void){history_valid=0;clear_sources();require_history(0);if(IsWindow(transcript)){SetWindowTextW(transcript,L"");SetWindowTextW(composer,L"");}SecureZeroMemory(history,sizeof history);app.principal_id[0]=0;memset(app.cookie,0,sizeof app.cookie);memset(app.csrf,0,sizeof app.csrf);app.authenticated=app.mfa_setup=0;memset(conversation,0,sizeof conversation);}
+static void api_logout(void){clear_sources();if(app.authenticated){cx_native_response r={0};cx_native_post(&app,cx_native_transport_windows,"/portal/api/auth/logout","{}",&r);}clear_session();}
 /* Keep the current response in memory so language changes need no network round trip. */
 static void message_block(cx_json *json,size_t row,int kind,int mine,int agent,const char *name,const char *time,const char *body){
     if(!*body)return;
@@ -212,31 +331,44 @@ static void message_block(cx_json *json,size_t row,int kind,int mine,int agent,c
             !strcmp(source,"MODEL_SUPPLEMENT")?(english_ui?"No knowledge hit · general model answer":"未命中知识库 · 模型通用回答"):
             !strcmp(source,"MIXED_SOURCES")?(english_ui?"Knowledge hit · partly supplemented by model":"命中知识库 · 部分内容由模型补充"):
             !strcmp(source,"INSUFFICIENT_KNOWLEDGE")?(english_ui?"No knowledge match · answer unavailable":"未命中知识库 · 无法生成回答"):
-            (english_ui?"Answer source":"回答来源");char line[256];snprintf(line,sizeof line,"  [%s]\r",label);append_rich(line,1,0,RGB(0,105,143));}
-        size_t citations=cx_json_get(json,row,"citations");
+            (english_ui?"Answer source":"回答来源");char line[256];snprintf(line,sizeof line,"  [%s]\r",label);append_rich(line,1,0,RGB(23,105,210));}
+        size_t citations=cx_show_citations(source)?cx_json_get(json,row,"citations"):json->count;
         if(citations<json->count&&json->tokens[citations].type=='[')for(unsigned i=0;i<json->tokens[citations].children&&citation_count<256;i++){
             size_t item=cx_json_child(json,citations,i);citation_link *link=&citation_links[citation_count++];memset(link,0,sizeof *link);
-            cx_message_field(json,item,"entity_id",link->id,sizeof link->id);cx_message_field(json,item,"digest",link->digest,sizeof link->digest);cx_message_field(json,item,"title",link->title,sizeof link->title);
-            char line[800];snprintf(line,sizeof line,"  [%u] %s\r",i+1,*link->title?link->title:link->id);link->first=text_length();append_rich(line,2,0,RGB(0,87,160));link->last=text_length();
+            cx_message_field(json,item,"entity_id",link->id,sizeof link->id);
+            size_t version=cx_json_get(json,item,"digest");
+            if(version<json->count&&!cx_json_text(json,version,link->digest,sizeof link->digest))link->id[0]=0;
+            cx_message_field(json,item,"title",link->title,sizeof link->title);
+            char line[800];
+            snprintf(line,sizeof line,"  [%u] %s · %s",i+1,english_ui?"Open source":"查看原文",*link->title?link->title:link->id);
+            link->first=caret();
+            append_rich(line,2,0,RGB(0,87,160));
+            link->last=caret();
+            append_rich("\r",0,0,RGB(15,32,51));
         }
     }
 }
-static void render_messages(void){
+static void render_messages(int acknowledge){
+    history_valid=0;
     cx_json_token *tokens=calloc(20000,sizeof *tokens);
     char *body=malloc(CX_NATIVE_RESPONSE_MAX);
     cx_json j;
-    citation_count=0;
+    clear_sources();
     SendMessageW(transcript,WM_SETREDRAW,FALSE,0);
     SendMessageW(transcript,EM_SETREADONLY,FALSE,0);
     SetWindowTextW(transcript,L"");
     if(!history[0])goto done;
     if(!tokens||!body||!cx_json_parse(&j,history,strlen(history),tokens,20000))goto invalid;
     if(!cx_messages(j,&app,current_type,current_name,conversation,body,message_block))goto invalid;
+    history_valid=1;
+    if(acknowledge)cx_ack_history(&app,cx_native_transport_windows,current_type,current_id,&j);
     if(!GetWindowTextLengthW(transcript))SetWindowTextW(transcript,english_ui?L"No messages":L"暂无消息");
     goto done;
 invalid:
+    clear_sources();
     SetWindowTextW(transcript,english_ui?L"Invalid server response":L"无法读取会话记录");
 done:
+    if(history_valid&&citation_count)ShowWindow(sources_button,SW_SHOW);
     free(tokens);free(body);
     SendMessageW(transcript,EM_SETREADONLY,TRUE,0);
     SendMessageW(transcript,WM_VSCROLL,SB_BOTTOM,0);
@@ -250,7 +382,7 @@ static void refresh_messages(void){
     else snprintf(path,sizeof path,"/portal/api/desktop/agents/%s/turns",current_id);
     if(cx_native_get(&app,cx_native_transport_windows,path,&r)&&r.status==200)strcpy(history,r.body);
     else {history[0]=0;notice(english_ui?"Conversation unavailable. Check access and network.":"无法加载会话，请检查权限和网络。");}
-    render_messages();
+    render_messages(1);
 }
 static void add_target(const char *type,const char *id,const char *name,const char *label){if(target_count>=512)return;list_target *t=&targets[target_count++];snprintf(t->type,sizeof t->type,"%s",type);snprintf(t->id,sizeof t->id,"%s",id);snprintf(t->name,sizeof t->name,"%s",name);wchar_t *w=to_wide(label);if(w){SendMessageW(listbox,LB_ADDSTRING,0,(LPARAM)w);free(w);}}
 static void populate_targets(void){target_count=0;SendMessageW(listbox,LB_RESETCONTENT,0,0);add_target("portal","","Portal","[P] Portal");
@@ -341,16 +473,25 @@ static DWORD WINAPI send_worker(LPVOID value){
     return 0;
 }
 static void finish_send(chat_job *job){
-    InterlockedExchange(&chat_busy,0);EnableWindow(send_button,TRUE);EnableWindow(new_chat_button,TRUE);EnableWindow(logout_button,TRUE);EnableWindow(settings_button,TRUE);
+    InterlockedExchange(&chat_busy,0);EnableWindow(send_button,TRUE);EnableWindow(listbox,TRUE);EnableWindow(composer,TRUE);EnableWindow(new_chat_button,TRUE);EnableWindow(logout_button,TRUE);EnableWindow(settings_button,TRUE);
     if(!job->success||job->response.status<200||job->response.status>=300){
         char error[180]={0};cx_json_token t[128];cx_json j;
         if(job->success&&cx_json_parse(&j,job->response.body,strlen(job->response.body),t,128))cx_json_text(&j,cx_json_get(&j,0,"error"),error,sizeof error);
+        require_history(1);
         if(*error)notice(error);else notice(english_ui?"Send failed or outcome unknown. Refresh history before retrying.":"发送失败或结果未知，请先刷新记录再重试。");
         SecureZeroMemory(job,sizeof *job);free(job);return;
     }
     SetWindowTextW(composer,L"");notice(english_ui?"Answer received":"回答已返回");refresh_messages();SecureZeroMemory(job,sizeof *job);free(job);
 }
 static void send_message(void){
+    if(review_needed){
+        refresh_messages();
+        if(history_valid){
+            require_history(0);
+            notice(english_ui?"Review history before resending.":"请核对历史，已提交的消息请勿重发。");
+        }
+        return;
+    }
     if(InterlockedCompareExchange(&chat_busy,1,0)!=0)return;
     char message[48000],quoted[50000];
     if(!from_wide(composer,message,sizeof message)||!message[0]){InterlockedExchange(&chat_busy,0);notice(english_ui?"Enter a message":"请输入消息");return;}
@@ -359,21 +500,27 @@ static void send_message(void){
     if(!strcmp(current_type,"portal")){strcpy(job->path,"/portal/api/chat/send");snprintf(job->body,sizeof job->body,"{\"message\":%s,\"stream\":true}",quoted);}
     else if(!strcmp(current_type,"channel")){snprintf(job->path,sizeof job->path,"/portal/api/desktop/channels/%s/messages",current_id);snprintf(job->body,sizeof job->body,"{\"body\":%s,\"thread_type\":\"CHANNEL\",\"response_language\":\"en\"}",quoted);}
     else {if(!conversation[0]){InterlockedExchange(&chat_busy,0);free(job);notice(english_ui?"Conversation unavailable. Refresh history first.":"会话不可用，请先刷新记录。");return;}char request[64];snprintf(request,sizeof request,"desktop_%lu_%lu",GetCurrentProcessId(),GetTickCount());snprintf(job->path,sizeof job->path,"/portal/api/desktop/agents/%s/turns",current_id);snprintf(job->body,sizeof job->body,"{\"conversation\":\"%s\",\"request_id\":\"%s\",\"body\":%s,\"language\":\"en\"}",conversation,request,quoted);}
-    SecureZeroMemory(message,sizeof message);EnableWindow(send_button,FALSE);EnableWindow(new_chat_button,FALSE);EnableWindow(logout_button,FALSE);EnableWindow(settings_button,FALSE);notice(english_ui?"Waiting for the answer service…":"正在等待回答…");
+    SecureZeroMemory(message,sizeof message);EnableWindow(send_button,FALSE);EnableWindow(listbox,FALSE);EnableWindow(composer,FALSE);EnableWindow(new_chat_button,FALSE);EnableWindow(logout_button,FALSE);EnableWindow(settings_button,FALSE);notice(english_ui?"Waiting for the answer service…":"正在等待回答…");
     HANDLE thread=CreateThread(NULL,0,send_worker,job,0,NULL);
-    if(!thread){InterlockedExchange(&chat_busy,0);EnableWindow(send_button,TRUE);EnableWindow(new_chat_button,TRUE);EnableWindow(logout_button,TRUE);EnableWindow(settings_button,TRUE);SecureZeroMemory(job,sizeof *job);free(job);notice(english_ui?"Could not start send request":"无法启动发送请求");return;}
+    if(!thread){InterlockedExchange(&chat_busy,0);EnableWindow(send_button,TRUE);EnableWindow(listbox,TRUE);EnableWindow(composer,TRUE);EnableWindow(new_chat_button,TRUE);EnableWindow(logout_button,TRUE);EnableWindow(settings_button,TRUE);SecureZeroMemory(job,sizeof *job);free(job);notice(english_ui?"Could not start send request":"无法启动发送请求");return;}
     CloseHandle(thread);
 }
 static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
-    if(msg==WM_NOTIFY){
-        NMHDR *header=(NMHDR*)lp;
-        if(header&&header->hwndFrom==transcript&&header->code==EN_LINK){ENLINK *link=(ENLINK*)lp;
-            if(link->msg==WM_LBUTTONUP)for(unsigned i=0;i<citation_count;i++)if(link->chrg.cpMin>=citation_links[i].first&&link->chrg.cpMin<citation_links[i].last){show_citation(&citation_links[i]);return 0;}
+    if(msg==WM_CITATION){
+        if((unsigned)lp!=citation_generation||wp>=citation_count||!history_valid||
+           !app.authenticated||strcmp(current_type,"portal"))return 0;
+        if(InterlockedCompareExchange(&chat_busy,0,0)){
+            notice(english_ui?"Wait for the answer before opening a source":"请等待回答完成后再查看引用");
+            return 0;
         }
+        notice(english_ui?"Loading source…":"正在加载引用原文…");
+        UpdateWindow(status_label);
+        show_citation(&citation_links[wp]);
+        return 0;
     }
     if(msg==WM_CTLCOLORSTATIC&&(HWND)lp!=transcript){
         HDC dc=(HDC)wp;int header=GetParent((HWND)lp)==hwnd;
-        SetTextColor(dc,header?RGB(235,248,255):RGB(18,45,73));SetBkMode(dc,OPAQUE);SetBkColor(dc,header?RGB(7,23,46):RGB(246,250,253));
+        SetTextColor(dc,header?RGB(235,248,255):RGB(15,32,51));SetBkMode(dc,OPAQUE);SetBkColor(dc,header?RGB(15,32,51):RGB(247,248,250));
         return (LRESULT)(header?canvas:paper);
     }
     if(msg==WM_DRAWITEM){
@@ -386,25 +533,33 @@ static LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
         return TRUE;
     }
     if(msg==WM_LOGIN_FINISHED){finish_login((login_job*)lp);return 0;}if(msg==WM_CHAT_FINISHED){finish_send((chat_job*)lp);return 0;}if(msg==WM_PAINT){PAINTSTRUCT ps;HDC dc=BeginPaint(hwnd,&ps);if(brand_icon)DrawIconEx(dc,28,18,brand_icon,48,48,0,NULL,DI_NORMAL);EndPaint(hwnd,&ps);return 0;}if(msg==WM_CLOSE){cx_native_diagnostic("window_close_message");if(InterlockedCompareExchange(&chat_busy,0,0)){notice(english_ui?"Wait for the current answer before closing":"请等待当前回答完成后再关闭");return 0;}}if((msg==WM_WTSSESSION_CHANGE&&(wp==WTS_SESSION_LOCK||wp==WTS_REMOTE_DISCONNECT||wp==WTS_CONSOLE_DISCONNECT))||(msg==WM_POWERBROADCAST&&(wp==PBT_APMSUSPEND||wp==PBT_APMRESUMEAUTOMATIC))){cx_native_diagnostic(msg==WM_WTSSESSION_CHANGE?"session_disconnect_or_lock":"power_suspend_or_resume");ShowWindow(hwnd,SW_HIDE);api_logout();DestroyWindow(hwnd);return TRUE;}
-    if(msg==WM_COMMAND){switch(LOWORD(wp)){case CID_LANG:english_ui=!english_ui;apply_language();if(history[0])render_messages();return 0;case CID_SAVE:save_site();return 0;case CID_SETTINGS:toggle_site();return 0;case CID_LOGIN:login();return 0;case CID_MFA_CONFIRM:confirm_mfa();return 0;case CID_LIST:if(HIWORD(wp)==LBN_SELCHANGE)select_target();return 0;case CID_SEND:send_message();return 0;case CID_NEW_CHAT:new_chat();return 0;case CID_DASH:{wchar_t url[360];swprintf(url,360,L"%S/app",app.origin);ShellExecuteW(hwnd,L"open",url,NULL,NULL,SW_SHOWNORMAL);return 0;}case CID_LOGOUT:api_logout();ShowWindow(app_panel,SW_HIDE);ShowWindow(login_panel,SW_SHOW);notice(english_ui?"Signed out":"已退出登录");return 0;}}
+    if(msg==WM_COMMAND&&LOWORD(wp)==CID_SOURCES){choose_source();return 0;}
+    if(msg==WM_COMMAND){switch(LOWORD(wp)){case CID_LANG:english_ui=!english_ui;apply_language();if(history[0])render_messages(0);return 0;case CID_SAVE:save_site();return 0;case CID_SETTINGS:toggle_site();return 0;case CID_LOGIN:login();return 0;case CID_MFA_CONFIRM:confirm_mfa();return 0;case CID_LIST:if(HIWORD(wp)==LBN_SELCHANGE)select_target();return 0;case CID_SEND:send_message();return 0;case CID_NEW_CHAT:new_chat();return 0;case CID_DASH:{wchar_t url[360];swprintf(url,360,L"%S/app",app.origin);ShellExecuteW(hwnd,L"open",url,NULL,NULL,SW_SHOWNORMAL);return 0;}case CID_LOGOUT:api_logout();ShowWindow(app_panel,SW_HIDE);ShowWindow(login_panel,SW_SHOW);notice(english_ui?"Signed out":"已退出登录");return 0;}}
     if(msg==WM_DESTROY){cx_native_diagnostic("window_destroyed");WTSUnRegisterSessionNotification(hwnd);PostQuitMessage(0);return 0;}return DefWindowProcW(hwnd,msg,wp,lp);}
 static void create_ui(HINSTANCE instance,int show,int connected){WNDCLASSW wc={0};wc.lpfnWndProc=window_proc;wc.hInstance=instance;wc.lpszClassName=L"ChuanxuNativeDesktop";wc.hCursor=LoadCursorW(NULL,MAKEINTRESOURCEW(32512));
     body_font=CreateFontW(-16,0,0,0,400,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
     title_font=CreateFontW(-22,0,0,0,600,0,0,0,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
-    canvas=CreateSolidBrush(RGB(7,23,46));paper=CreateSolidBrush(RGB(246,250,253));accent=CreateSolidBrush(RGB(0,105,143));
+    canvas=CreateSolidBrush(RGB(15,32,51));paper=CreateSolidBrush(RGB(247,248,250));accent=CreateSolidBrush(RGB(23,105,210));
     wc.hbrBackground=canvas;if(!RegisterClassW(&wc))return;
     WNDCLASSW panel=wc;panel.lpszClassName=L"CxPanel";panel.lpfnWndProc=panel_proc;panel.hbrBackground=paper;
     if(!RegisterClassW(&panel))return;
+    WNDCLASSW reading=panel;reading.lpszClassName=L"CxSourceReader";reading.lpfnWndProc=reader_proc;
+    if(!RegisterClassW(&reading))return;
     brand_icon=(HICON)LoadImageW(instance,MAKEINTRESOURCEW(1),IMAGE_ICON,48,48,LR_DEFAULTCOLOR);
     window_ref=CreateWindowW(wc.lpszClassName,
 #ifdef CX_COMMUNITY_PRODUCT
-        L"Portal Community Desktop",
+        CX_COMMUNITY_TITLE,
 #else
         L"川序 Desktop",
 #endif
         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX,CW_USEDEFAULT,CW_USEDEFAULT,1040,710,NULL,NULL,instance,NULL);if(!window_ref)return;WTSRegisterSessionNotification(window_ref,NOTIFY_FOR_THIS_SESSION);
     if(brand_icon){SendMessageW(window_ref,WM_SETICON,ICON_BIG,(LPARAM)brand_icon);SendMessageW(window_ref,WM_SETICON,ICON_SMALL,(LPARAM)brand_icon);}
-    HWND title=add_control(window_ref,L"STATIC",L"川序   /   CHUANXU DESKTOP    5.1.4",SS_LEFT,0,88,12,620,34);
+#ifdef CX_COMMUNITY_TITLE
+    const wchar_t *heading=CX_COMMUNITY_TITLE L"   5.1.5";
+#else
+    const wchar_t *heading=L"川序   /   CHUANXU DESKTOP    5.1.5";
+#endif
+    HWND title=add_control(window_ref,L"STATIC",heading,SS_LEFT,0,88,12,580,34);
     SendMessageW(title,WM_SETFONT,(WPARAM)title_font,TRUE);
     status_label=add_control(window_ref,L"STATIC",connected?L"站点已连接 · 使用组织账号登录 / Site ready · Sign in with your organization account":L"先配置组织 HTTPS 站点，再登录 / Set your organization's HTTPS site before signing in",SS_LEFT,100,88,48,920,41);
     language_button=add_control(window_ref,L"BUTTON",L"",WS_TABSTOP,CID_LANG,676,12,108,34);
@@ -431,6 +586,8 @@ static void create_ui(HINSTANCE instance,int show,int connected){WNDCLASSW wc={0
     dashboard_button=add_control(app_panel,L"BUTTON",L"",WS_TABSTOP,CID_DASH,16,6,250,36);
 #endif
     logout_button=add_control(app_panel,L"BUTTON",L"",WS_TABSTOP,CID_LOGOUT,278,6,150,36);new_chat_button=add_control(app_panel,L"BUTTON",L"",WS_TABSTOP,CID_NEW_CHAT,438,6,210,36);
+    sources_button=add_control(app_panel,L"BUTTON",L"",WS_TABSTOP,CID_SOURCES,660,6,180,36);
+    ShowWindow(sources_button,SW_HIDE);
     conversation_title=add_control(app_panel,L"STATIC",L"",SS_LEFT,0,18,51,980,26);
     listbox=add_control(app_panel,L"LISTBOX",L"",WS_TABSTOP|LBS_NOTIFY|WS_VSCROLL|WS_BORDER,CID_LIST,18,82,260,468);
     if(!LoadLibraryW(L"Msftedit.dll")){MessageBoxW(window_ref,L"Windows Rich Edit unavailable",L"Desktop",MB_ICONERROR);DestroyWindow(window_ref);return;}
@@ -438,7 +595,7 @@ static void create_ui(HINSTANCE instance,int show,int connected){WNDCLASSW wc={0
     if(!transcript){DestroyWindow(window_ref);return;}
     SendMessageW(transcript,EM_EXLIMITTEXT,0,8*CX_NATIVE_RESPONSE_MAX);
     SendMessageW(transcript,EM_SETBKGNDCOLOR,0,RGB(255,255,255));
-    SendMessageW(transcript,EM_SETEVENTMASK,0,ENM_LINK);
+    original_transcript=(WNDPROC)SetWindowLongPtrW(transcript,GWLP_WNDPROC,(LONG_PTR)transcript_proc);
     composer=add_control(app_panel,L"EDIT",L"",WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|WS_BORDER,CID_COMPOSER,294,454,574,72);send_button=add_control(app_panel,L"BUTTON",L"",WS_TABSTOP,CID_SEND,878,454,124,72);
     apply_language();EnableWindow(login_button,connected);ShowWindow(mfa_button,SW_HIDE);ShowWindow(window_ref,show);set_site_panel(!connected);}
 int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR args,int show){(void)previous;(void)args;if(FAILED(CoInitializeEx(NULL,COINIT_APARTMENTTHREADED)))return 3;profile_path();SetUnhandledExceptionFilter(diagnostic_exception);cx_native_diagnostic("application_started");

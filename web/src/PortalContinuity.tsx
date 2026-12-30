@@ -30,7 +30,7 @@ export default function PortalContinuity() {
     const result = await response.json();
     if (!response.ok) {
       const detail = result.detail;
-      throw new Error(typeof detail === "string" ? detail : detail?.message || result.message || text("操作未完成，请检查当前权限和服务状态。", "Operation failed; check current permissions and service status."));
+      throw Object.assign(new Error(typeof detail === "string" ? detail : detail?.message || result.message || text("操作未完成，请检查当前权限和服务状态。", "Operation failed. Check current permissions and service status.")), {status: response.status});
     }
     return result;
   };

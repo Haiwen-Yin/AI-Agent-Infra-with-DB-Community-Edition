@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.4 - Community Edition - Web Visualization Server
+"""AI Agent Infra v5.1.5 - Community Edition - Web Visualization Server
 
 Lightweight HTTP server providing session-based auth, page routing,
 and JSON API endpoints for knowledge, memory, agents, tasks, workspaces,
@@ -58,7 +58,7 @@ if edition_features.has_feature('governance'):
 else:
     governance_api = None
 
-VERSION = "5.1.4"
+VERSION = "5.1.5"
 
 TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), 'templates')
 STATIC_DIR = os.path.join(os.path.dirname(__file__), 'static')
@@ -4455,7 +4455,9 @@ class VisHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Connection', 'close')
         self.end_headers()
+        self.close_connection = True
         try:
             for payload in payloads:
                 self.wfile.write(payload)
@@ -4472,8 +4474,20 @@ class VisHandler(BaseHTTPRequestHandler):
         agent_id = sess.get('agent_id', '')
         user_id = sess.get('user_id', '')
         if not agent_id:
-            self._send_json({'success': False, 'error': 'No agent assigned'}, 400)
-            return
+            try:
+                portal_agent = _get_or_assign_portal_agent(str(user_id))
+                if portal_agent:
+                    agent_id = str(portal_agent.get('agent_id') or '')
+                    if agent_id:
+                        sess['agent_id'] = agent_id
+                        sess['portal_agent_unavailable'] = False
+            except Exception:
+                logger.warning('Portal Agent assignment unavailable during chat creation', exc_info=False)
+                portal_agent = None
+            if not agent_id:
+                self._send_json({'success': False, 'error': 'No eligible Portal Agent is available',
+                                 'code': 'PORTAL_AGENT_UNAVAILABLE'}, 409)
+                return
         if self._require_registered_session_agent() is None:
             return
         try:
@@ -5133,8 +5147,8 @@ class VisHandler(BaseHTTPRequestHandler):
             with open(filepath, 'r', encoding='utf-8') as f:
                 html = f.read()
             timeout = _session_timeout()
-            html = html.replace('5.1.4', VERSION)
-            html = html.replace('2026-12-28', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
+            html = html.replace('5.1.5', VERSION)
+            html = html.replace('2026-12-30', os.environ.get('AI_AGENT_RELEASE_DATE', ''))
             html = html.replace('{{DB_DISPLAY}}', _product_database_display())
             html = html.replace('{{EDITION_TIER}}', _product_tier())
             html = html.replace(

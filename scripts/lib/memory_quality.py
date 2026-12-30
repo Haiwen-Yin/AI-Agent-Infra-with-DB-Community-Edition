@@ -370,11 +370,93 @@ def _restore_target(tx, actor, family_id, *, allow_forgotten=True):
     return current
 
 
+def _impact_digest(actor, family_id, current, result):
+    # Bind only the authorized projection. A hidden edge must not change the receipt.
+    neighbors = [dict(item, confidence=str(item.get('confidence'))) for item in result['neighbors']]
+    return content_digest(dict(actor=actor, family=family_id, version=current['version_id'],
+                               neighbors=neighbors, contracts=result['contracts']))
+
+
+def change_impact(actor, family_id):
+    """Review only currently authorized paths from the selected family."""
+    def perform(tx):
+        current = _restore_target(tx, actor, family_id, allow_forgotten=False)
+        if not current['owned']:
+            raise PermissionError('Only the owner may review a memory change')
+        expiry = _expiry(tx, current['version_id'])
+        result = _impact_paths(tx, actor, current)
+        identity_api._audit_tx(tx, actor, 'MEMORY_IMPACT', 'MEMORY', family_id, 'ALLOW', 'Review change impact')
+        return dict(result, family_id=family_id, version_id=current['version_id'],
+                    impact_digest=_impact_digest(actor, family_id, current, result),
+                    state=current['lifecycle_state'], scope=current.get('memory_scope'), **expiry)
+    return connection.execute_transaction_callback(perform)
+
+
+def _impact_paths(tx, actor, root):
+    from .continuity_sources import resolve
+    domain = root.get('security_domain_id')
+    seen = {root['version_id']}
+    pending = [(root['version_id'], 0)]
+    neighbors, contracts = [], {}
+    # Do not report hidden counts or expand through a denied intermediate node.
+    while pending:
+        version, depth = pending.pop(0)
+        if domain and len(contracts) < 12:
+            rows = tx.query(
+                "SELECT DISTINCT s.WORK_CONTRACT_ID FROM CX_WORK_SOURCES s JOIN CX_WORK_CONTRACTS w "
+                "ON w.WORK_CONTRACT_ID=s.WORK_CONTRACT_ID AND w.VERSION=s.REVISION_NO "
+                "WHERE s.FAMILY='MEMORY' AND s.SOURCE_REVISION_ID=:version AND w.SECURITY_DOMAIN_ID=:domain "
+                "ORDER BY s.WORK_CONTRACT_ID" + identity_api._limit_clause('lim'),
+                dict(version=version, domain=domain, lim=12))
+            for row in rows:
+                key = row['work_contract_id']
+                if key in contracts or len(contracts) >= 12:
+                    continue
+                try:
+                    record = work._read_work(tx, actor, key)
+                except (PermissionError, ContinuityError, ContinuityConflict):
+                    continue
+                if record['security_domain_id'] == domain and any(
+                        s['family'] == 'MEMORY' and s['revision_id'] == version for s in record['content']['sources']):
+                    contracts[key] = dict(work_contract_id=key, version=record['version'],
+                                          execution_links=[dict(link_kind=e['link_kind'], entity_id=e['entity_id'])
+                                                           for e in record['execution_links']])
+        if depth >= 2 or len(seen) >= 13:
+            continue
+        rows = tx.query(
+            "SELECT SOURCE_VERSION_ID,TARGET_VERSION_ID,RELATION_TYPE,CONFIDENCE FROM CX_MEMORY_RELATIONS "
+            "WHERE RELATION_STATE='ACTIVE' AND (SOURCE_VERSION_ID=:version OR TARGET_VERSION_ID=:version) "
+            "ORDER BY CASE WHEN RELATION_TYPE='CONTRADICTS' THEN 0 ELSE 1 END, RELATION_ID"
+            + identity_api._limit_clause('lim'), dict(version=version, lim=24))
+        for edge in rows:
+            child = edge['target_version_id'] if edge['source_version_id'] == version else edge['source_version_id']
+            if child in seen or len(seen) >= 13:
+                continue
+            item = tx.query_one(
+                "SELECT v.FAMILY_ID,v.CONTENT_DIGEST,v.SECURITY_DOMAIN_ID FROM CX_MEMORY_VERSIONS v "
+                "JOIN CX_MEMORY_FAMILIES f ON f.FAMILY_ID=v.FAMILY_ID AND f.CURRENT_VERSION_ID=v.VERSION_ID "
+                "WHERE v.VERSION_ID=:version", dict(version=child))
+            if not item or item['security_domain_id'] != domain:
+                continue
+            try:
+                resolve(tx, actor, domain, dict(family='MEMORY', entity_id=item['family_id'],
+                        revision_id=child, content_digest=item['content_digest']), purpose='WORK_CONTEXT')
+            except (PermissionError, ContinuityError, ContinuityConflict):
+                continue
+            seen.add(child)
+            pending.append((child, depth+1))
+            neighbors.append(dict(family_id=item['family_id'], version_id=child, depth=depth+1,
+                                  relation=edge['relation_type'], confidence=edge.get('confidence')))
+    return dict(neighbors=neighbors, contracts=list(contracts.values()), bounded=True)
+
+
 def change_owned_memory(actor, family_id, value):
     """Record a correction or a content-free withdrawal under the family lock."""
     from . import memory_lifecycle as memory
     action = value.get('action')
     fields = {'action', 'expected_version_id', 'reason'}
+    if 'impact_digest' in value:
+        fields.add('impact_digest')
     if action == 'EDIT':
         fields.update({'title', 'body'})
     if action not in ('EDIT', 'FORGET') or set(value) != fields or not all(isinstance(v, str) for v in value.values()):
@@ -388,6 +470,10 @@ def change_owned_memory(actor, family_id, value):
             raise PermissionError('Only the memory owner may change this version')
         if current['version_id'] != expected:
             raise ContinuityConflict('STALE_VERSION', 'The current memory revision changed')
+        if 'impact_digest' in value:
+            actual = _impact_digest(actor, family_id, current, _impact_paths(tx, actor, current))
+            if actual != value['impact_digest']:
+                raise ContinuityConflict('STALE_VERSION', 'Review the current memory impact before changing it')
         expiry = _expiry(tx, expected)
         if action == 'EDIT':
             title = _text(value['title'], 'title', 500)

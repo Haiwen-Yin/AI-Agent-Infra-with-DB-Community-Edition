@@ -143,6 +143,10 @@ export default function GraphPage({ lang, text, onNotice, lineage }: Props) {
       TOOL: ["工具", "Tool"], HUMAN: ["人工节点", "Human"], TIMER: ["定时器", "Timer"],
       SUBGRAPH: ["子图", "Subgraph"], FIXED: ["固定决策", "Fixed"],
       EXPRESSION: ["表达式决策", "Expression"], REPLACE: ["替换", "Replace"],
+      AGGREGATE: ["聚合", "Aggregate"], DIFF: ["差异比较", "Difference"],
+      LLM_JUDGE: ["模型评审", "Model review"], "LLM JUDGE": ["模型评审", "Model review"],
+      MANUAL: ["人工评审", "Manual review"], TEST: ["测试", "Test"],
+      SPEC_VALIDATION: ["规范校验", "Spec validation"], "SPEC VALIDATION": ["规范校验", "Spec validation"],
       APPEND: ["追加", "Append"], SET_UNION: ["集合并集", "Set union"], SUM: ["求和", "Sum"],
     };
     return labels[name] ? `${text(...labels[name])} (${name})` : display(value);

@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.4">
+<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.5">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chuanxu v5.1.4 - Portal Login</title>
+<title>Chuanxu v5.1.5 - Portal Login</title>
 <link rel="stylesheet" href="/static/pages/portal_login.css">
 <script src="/static/chuanxu-prepaint.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
-<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.4", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
+<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.5", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
 </head>
 <body class="cx-ui">
 <div class="portal-card">
@@ -81,7 +81,7 @@
     <div class="error-msg" id="mfaError"></div>
   </div>
 
-  <div class="version-badge">v5.1.4</div>
+  <div class="version-badge">v5.1.5</div>
   <!-- cx-selected-database -->
 </div>
 
@@ -92,6 +92,9 @@ var _langTexts={
 };
 
 function updateLangTexts(){
+  const zhUI = document.documentElement.getAttribute('data-lang') !== 'en';
+  document.querySelector('.portal-language-button')?.setAttribute('aria-label',zhUI?'切换语言':'Switch language');
+  document.querySelector('.cx-theme-toggle')?.setAttribute('aria-label',zhUI?'切换主题':'Toggle theme');
   var lang=document.documentElement.getAttribute('data-lang')||'en';
   Object.keys(_langTexts).forEach(function(id){
     var option=document.getElementById(id);
@@ -254,7 +257,7 @@ function handleLogin(e){
   })
   .catch(function(err){
     btn.disabled=false;
-    document.getElementById('loginError').textContent='Connection error';
+    document.getElementById('loginError').textContent=document.documentElement.lang.startsWith('zh')?'连接失败':'Connection error';
   });
 }
 

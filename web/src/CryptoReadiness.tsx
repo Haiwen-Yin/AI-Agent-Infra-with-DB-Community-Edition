@@ -28,8 +28,8 @@ export default function CryptoReadiness({ request, text: t }: {
     CONFIRMED:t("提供方已确认目标版本","Provider confirmed expected version"),
     OBSERVED:t("已观察到目标版本，需核对变更来源","Version observed. Verify who made the change"),
     DIVERGED:t("提供方版本与预期不符，停止切换","Unexpected provider version. Stop cutover"),
-    ingress:t("外部入口","Ingress"),upstream:t("代理上游","Proxy upstream"),gateway:"Gateway",pool:"Agent Pool",
-    node:t("平台节点","Platform node"),llm:"LLM",embedding:"Embedding",pg:"PostgreSQL",oracle:"Oracle",yashandb:"YashanDB",
+    ingress:t("外部入口","Ingress"),upstream:t("代理上游","Proxy upstream"),gateway:t("网关","Gateway"),pool:t("智能体池","Agent Pool"),
+    node:t("平台节点","Platform node"),llm:"LLM",embedding:t("向量化","Embedding"),pg:"PostgreSQL",oracle:"Oracle",yashandb:"YashanDB",
     config:t("连接配置","Configuration"),"graph-state":t("图状态","Graph state"),
     "model-replay":t("模型回放","Model replay"),"agent-key":t("Agent 密钥","Agent keys"),
   };

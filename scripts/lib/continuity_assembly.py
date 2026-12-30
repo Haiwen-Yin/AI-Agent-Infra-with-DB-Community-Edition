@@ -72,6 +72,10 @@ def _planned_policy(policy):
         'QUERY_HYBRID_BUDGET_SOURCE_CONTEXT_V3'))
 
 
+def _intent_policy(policy):
+    return policy.removeprefix('ASSET_').startswith('INTENT_')
+
+
 def _source_context_policy(policy):
     return policy.endswith(('SOURCE_CONTEXT_V2','SOURCE_CONTEXT_V3'))
 
@@ -91,11 +95,24 @@ def _item(family,entity,revision,digest,text,domain):
                 authorized_scope=domain,rendered_digest=_digest(text),rendered_tokens=len(text.encode('utf-8')))
 
 
-def _work_item(tx,actor,domain,work_id,revision=None):
+def _work_item(tx,actor,domain,work_id,revision=None,*,anchor=False):
     record=work._read_work(tx,actor,work_id,revision)
     if record['security_domain_id']!=domain:
         raise PermissionError('An explicit context publication is required')
-    return _item('WORK',work_id,record['revision_no'],record['content_digest'],_render(record['content']),domain)
+    content = record['content']
+    if anchor and int(record['revision_no']) > 1:
+        first = work._read_work(tx,actor,work_id,1)
+        if first['security_domain_id'] != domain or first['version'] != record['version']:
+            raise ContinuityConflict('STALE_CONTENT','Work changed during intent review')
+        original = first['content']
+        # A historical objective is evidence, never an instruction to revert a later revision.
+        changes = {key: original[key] for key in ('objective','criteria','constraints')
+                   if original[key] != content[key]}
+        if changes:
+            content = dict(current_requirements=content, current_revision=record['revision_no'],
+                           historical_only_revision_1=changes,
+                           original_digest=first['content_digest'])
+    return _item('WORK',work_id,record['revision_no'],record['content_digest'],_render(content),domain)
 
 
 def _handoff_item(tx,actor,domain,handoff_id,revision=None):
@@ -119,7 +136,7 @@ def _reuse_eligible(request, *, asset_scope, source_reader):
 
 def _preparation_digest(request, scope):
     fields = request.model_dump(mode='json', exclude={'request_id', 'idempotency_key', 'reuse_assembly_id'})
-    return _digest(_render({'request': fields, 'runtime': scope}))
+    return _digest(_render({'request': fields, 'runtime': scope, 'work_rendering': 'intent-v1'}))
 
 
 def _observation(tx, actor, assembly_id, action):
@@ -259,7 +276,7 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
                 return reused
         available=[]
         if request.work_contract_id:
-            available.append({**_work_item(tx,actor,request.security_domain_id,request.work_contract_id), 'mandatory': True})
+            available.append({**_work_item(tx,actor,request.security_domain_id,request.work_contract_id,anchor=True), 'mandatory': True})
         if request.handoff_id:
             available.append({**_handoff_item(tx,actor,request.security_domain_id,request.handoff_id), 'mandatory': True})
         plan=context_selection.budget(request) if planned else None
@@ -335,7 +352,7 @@ def assemble(actor,value,*,transaction=None,_asset_scope=False,_source_reader=No
                     'policy':int(policy['permission_version']),'budget':request.token_budget,'entries':request.entry_limit,'digest':_digest(body),
                     'purpose':request.purpose,'expires':(datetime.now(timezone.utc)+timedelta(seconds=request.ttl_seconds)).replace(tzinfo=None),
                     'key':request.idempotency_key,'request_digest':request_digest(actor,operation,request),
-                    'retrieval_policy':('ASSET_' if _asset_scope else '')+('QUERY_HYBRID_BUDGET_SOURCE_CONTEXT_V3' if request.knowledge_retrieval else
+                    'retrieval_policy':('ASSET_' if _asset_scope else '')+('INTENT_' if request.work_contract_id else '')+('QUERY_HYBRID_BUDGET_SOURCE_CONTEXT_V3' if request.knowledge_retrieval else
                         'QUERY_METADATA_BUDGET_SOURCE_CONTEXT_V2' if planned else 'EXPLICIT_SOURCE_CONTEXT_V2')})
         _write_batch(tx,"INSERT INTO CX_CONTEXT_ASSEMBLY_ITEMS(ASSEMBLY_ID,ITEM_NO,FAMILY,ENTITY_ID,REVISION_ID,CONTENT_DIGEST,RENDERED_DIGEST,"
                        "RENDERED_TOKENS,AUTHORIZED_SCOPE,SELECTION_REASON,RANK_SCORE,REDACTION_STATE) "
@@ -423,7 +440,8 @@ def _read_content(tx,actor,assembly_id,record,*,historical):
     texts=[]
     for item in items:
         if item['family']=='WORK':
-            resolved=_work_item(tx,actor,record['security_domain_id'],item['entity_id'],int(item['revision_id']))
+            resolved=_work_item(tx,actor,record['security_domain_id'],item['entity_id'],int(item['revision_id']),
+                                anchor=_intent_policy(record['retrieval_policy']))
         else:
             resolved=next(loaded)
         text=_source_text(resolved,include_context=_source_context_policy(record['retrieval_policy']))

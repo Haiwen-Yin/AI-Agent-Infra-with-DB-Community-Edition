@@ -152,6 +152,40 @@ def test_new_chat_uses_only_current_selection(monkeypatch, payload, expected):
     assert session["agent_id"] == "platform" and "branch_id" not in session
 
 
+def test_new_chat_assigns_agent_for_native_portal_session(monkeypatch):
+    from visualization import server
+    session = dict(user_id="u", principal_id="human")
+    handler = Mock()
+    handler._read_body.return_value = json.dumps({"expert": "general"})
+    monkeypatch.setattr(server, "_get_session", lambda _: ("s", session))
+    monkeypatch.setattr(server, "_get_or_assign_portal_agent", Mock(return_value={"agent_id": "platform"}))
+    handler._require_registered_session_agent.return_value = {"agent_id": "platform"}
+    monkeypatch.setattr(server.connection, "set_agent_context", Mock())
+    monkeypatch.setattr(server.agent_api, "create_session", Mock(return_value="session"))
+    monkeypatch.setattr(server.workspace_api, "create_workspace", Mock(return_value="new"))
+    server.VisHandler._handle_portal_chat_new(handler)
+    handler._send_json.assert_called_once_with({"success": True, "workspace_id": "new"})
+    assert session["agent_id"] == "platform" and session["agent_session_id"] == "session"
+
+
+def test_native_portal_stream_closes_connection_after_done_event():
+    from visualization import server
+    from io import BytesIO
+    handler = Mock()
+    handler.wfile = BytesIO()
+    handler.send_response = Mock()
+    handler.send_header = Mock()
+    handler.end_headers = Mock()
+    handler.close_connection = False
+    server.VisHandler._handle_chat_stream(handler, {
+        "reply": "answer", "citations": [], "answer_source": "KNOWLEDGE", "success": True,
+    })
+    assert handler.close_connection is True
+    assert ("Connection", "close") in [call.args for call in handler.send_header.call_args_list]
+    assert b'"type": "token"' in handler.wfile.getvalue()
+    assert b'"type": "done"' in handler.wfile.getvalue()
+
+
 def test_explicit_revision_cannot_fall_back_to_an_unrelated_answer(flow, monkeypatch):
     policy, _, source, model = flow
     policy["allow_model_supplement"] = "Y"

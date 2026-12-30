@@ -161,3 +161,4 @@ body.desktop-concealed > :not(#desktopPrivacy){display:none!important}
 #employeeHistory p{white-space:pre-wrap}
 #employeeHistory select{max-width:100%;box-sizing:border-box;color:inherit;background:var(--cx-surface);border:1px solid var(--cx-border);border-radius:8px;padding:8px;font:inherit}
 #employeeHistory textarea{display:block;box-sizing:border-box;width:100%;min-height:5em;margin:10px 0;padding:10px;color:inherit;background:var(--cx-surface);border:1px solid var(--cx-border);border-radius:8px;font:inherit;resize:vertical}
+.top-bar .actions select { min-height: 40px; box-sizing: border-box; }

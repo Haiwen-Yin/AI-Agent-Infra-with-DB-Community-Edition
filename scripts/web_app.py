@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.1.4 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.1.5 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -51,7 +51,7 @@ except ModuleNotFoundError as exc:
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.1.4"
+VERSION = "5.1.5"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -2550,8 +2550,10 @@ def login(body: LoginBody, response: Response, request: Request) -> Dict[str, An
             pass
         raise HTTPException(status_code=401, detail="Invalid credentials")
     try:
-        if not identity_api.entry_allowed(str(user["principal_id"]), "APP"):
-            raise HTTPException(status_code=403, detail="Application access is disabled")
+        entry = "PORTAL" if session_scope == "PORTAL" else "APP"
+        if not identity_api.entry_allowed(str(user["principal_id"]), entry):
+            detail = "Portal access is disabled" if entry == "PORTAL" else "Application access is disabled"
+            raise HTTPException(status_code=403, detail=detail)
     except HTTPException:
         raise
     except Exception as exc:

@@ -7,6 +7,8 @@ import ContinuityDiagnostics from "./ContinuityDiagnostics";
 import ContinuityAgentAssets from "./ContinuityAgentAssets";
 import ContinuityNotes from "./ContinuityNotes";
 import ContinuityQuality from "./ContinuityQuality";
+import WorkIntent from "./WorkIntent";
+import { compareIntent } from "./workIntentDiff";
 import PlatformLearning from "./PlatformLearning";
 import SourcePassageEvidence from "./SourcePassageEvidence";
 import { useUrlParam } from "./useUrlState";
@@ -24,6 +26,8 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
   const [members, setMembers] = useState<Row[]>([]);
   const [works, setWorks] = useState<Row[]>([]);
   const [work, setWork] = useState<Row | null>(null);
+  const [comparison, setComparison] = useState<ReturnType<typeof compareIntent> | null>(null);
+  const [intentUnavailable, setIntentUnavailable] = useState(false);
   const [handoffs, setHandoffs] = useState<Row[]>([]);
   const [handoff, setHandoff] = useState<Row | null>(null);
   const [handoffHistory, setHandoffHistory] = useState<Row[]>([]);
@@ -80,6 +84,7 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
   const selectDomain = (value: string) => {
     setRequestedDomain(value);
     setAssetSources([]);
+    setComparison(null); setIntentUnavailable(false);
     currentDomain.current = value; setDomain(value); setWork(null); setHandoff(null); setHistorical(null); setHandoffHistory([]); setRecordedOutcome(null); setWorks([]); setHandoffs([]); setMembers([]); setWorkCursor(""); setHandoffCursor("");
     void run(() => load(value));
   };
@@ -88,6 +93,7 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
     // A bookmark is a selection hint, never authority to enumerate a domain.
     const authorized = domains.some(item => item.security_domain_id === requestedDomain);
     const value = authorized ? requestedDomain : "";
+    setComparison(null); setIntentUnavailable(false);
     currentDomain.current = value; setDomain(value); setAssetSources([]);
     setWork(null); setHandoff(null); setWorks([]); setHandoffs([]); setMembers([]);
     setHistorical(null); setHandoffHistory([]); setRecordedOutcome(null);
@@ -109,18 +115,47 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
     else { setMembers(items => [...items, ...(value.items || [])]); setMemberCursor(value.next_cursor || ""); }
   };
   const selectWork = async (id: string) => {
-    const value = await request(`/api/work-contracts/${encodeURIComponent(id)}`);
-    setWork(value); setHandoff(null); setHistorical(null); setHandoffHistory([]); setRecordedOutcome(null);
+    const epoch = generation.current;
+    const active = () => generation.current === epoch && currentDomain.current === domain;
+    if (!active()) return;
+    setWork(null); setComparison(null); setIntentUnavailable(false);
+    setHandoff(null); setHistorical(null); setHandoffHistory([]); setRecordedOutcome(null);
+    const path = `/api/work-contracts/${encodeURIComponent(id)}`;
+    const value = await request(path);
+    if (!active() || value.work_contract_id !== id || value.security_domain_id !== domain) return;
+    try {
+      const first = value.version === 1 ? value : await request(path + "?revision=1");
+      if (!active()) return;
+      setComparison(compareIntent(value, first));
+      setWork(value);
+    } catch {
+      if (active()) setIntentUnavailable(true);
+    }
   };
   const selectHandoff = async (id: string) => {
-    setRecordedOutcome(null);
+    const epoch = generation.current;
+    if (domain !== currentDomain.current) return;
+    setRecordedOutcome(null); setHistorical(null); setHandoff(null); setHandoffHistory([]);
+    setWork(null); setComparison(null); setIntentUnavailable(false);
     const history = await request(`/api/handoffs/${encodeURIComponent(id)}/history`);
     const latest = history.revisions?.[history.revisions.length - 1]?.revision_no;
     const value = latest ? await request(`/api/handoffs/${encodeURIComponent(id)}/history?revision=${latest}`) : history;
     const acceptedWork = value.expired ? null : await request(`/api/work-contracts/${encodeURIComponent(value.work_contract_id)}?revision=${value.work_revision_no}`);
     const currentWork = value.expired ? null : await request(`/api/work-contracts/${encodeURIComponent(value.work_contract_id)}`);
-    setHandoff({ ...value, accepted_work: acceptedWork, current_work: currentWork }); setWork(null); setHistorical(null); setHandoffHistory(history.revisions || []);
-    if (value.status === "COMPLETED") setRecordedOutcome(await request(`/api/handoffs/${encodeURIComponent(id)}/outcome`));
+    if (history.handoff_id !== id || value.handoff_id !== id || history.version !== value.version ||
+        (!value.expired && (acceptedWork?.security_domain_id !== domain || currentWork?.security_domain_id !== domain ||
+          acceptedWork?.version !== currentWork?.version || acceptedWork?.revision_no !== value.work_revision_no))) {
+      throw new Error(text("交接版本已变化，请重新加载。", "Handoff changed. Reload to review it."));
+    }
+    const original = currentWork && currentWork.version !== 1 && acceptedWork?.revision_no !== 1
+      ? await request(`/api/work-contracts/${encodeURIComponent(value.work_contract_id)}?revision=1`) : acceptedWork;
+    const intent = currentWork ? compareIntent(currentWork, original!) : null;
+    const outcome = !value.expired && value.status === "COMPLETED" ?
+      await request(`/api/handoffs/${encodeURIComponent(id)}/outcome`) : null;
+    if (generation.current !== epoch || domain !== currentDomain.current) return;
+    setHandoff({ ...value, accepted_work: acceptedWork, current_work: currentWork, intent });
+    setHandoffHistory(history.revisions || []);
+    setRecordedOutcome(outcome);
   };
   const saveWork = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const form = event.currentTarget; const data = new FormData(form);
@@ -189,7 +224,8 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
       await post(`/api/handoffs/${encodeURIComponent(handoff!.handoff_id)}/outcome`, {
         expected_version: handoff!.version, expected_revision_no: handoff!.revision_no,
         result: String(data.get("result")), summary: String(data.get("summary")),
-        satisfied_criteria: data.get("verified") ? acceptedWork.content.criteria.map((item: Row) => item.criterion_id) : [],
+        satisfied_criteria: acceptedWork.content.criteria.filter((item:Row) =>
+          data.getAll("verified").includes(item.criterion_id)).map((item:Row) => item.criterion_id),
         reason: String(data.get("reason")), idempotency_key: key(),
       });
       await load(domain); await selectHandoff(handoff!.handoff_id); setNotice(text("交接结果已记录。", "Handoff outcome recorded."));
@@ -197,7 +233,7 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
   };
   const field = (name: string, zh: string, en: string, value = "", multiline = false) => <label className="workbench-field"><span>{text(zh, en)}</span>{multiline ? <textarea name={name} required defaultValue={value} maxLength={4000} rows={3} /> : <input name={name} required defaultValue={value} maxLength={4000} />}</label>;
   const recipientCanRespond = !!handoff && handoff.to_principal_id === principalId && !handoff.expired && handoff.executable !== false;
-  const domainControls = <><label className="workbench-field"><span>{text("安全域", "Security Domain")}</span><select value={domain} disabled={busy} onChange={e => selectDomain(e.target.value)}><option value="">{text("请选择安全域", "Select a Security Domain")}</option>{domains.map(item => <option key={item.security_domain_id} value={item.security_domain_id}>{item.display_name || item.domain_name || item.security_domain_id}</option>)}</select></label><button type="button" className="small-button" disabled={busy || !domain} onClick={() => void run(() => load(domain))}><RefreshCw size={14} />{text("刷新", "Refresh")}</button>{domainCursor && <button type="button" className="small-button" disabled={busy} onClick={() => void run(() => moreChoices("domain"))}>{text("加载更多安全域", "Load more domains")}</button>}</>;
+  const domainControls = <><label className="workbench-field"><span>{text("安全域", "Security Domain")}</span><select value={domain} disabled={busy} onChange={e => selectDomain(e.target.value)}><option value="">{text("请选择安全域", "Select a Security Domain")}</option>{domains.map(item => <option key={item.security_domain_id} value={item.security_domain_id}>{(item.display_name || item.domain_name) === "Default Security Domain" ? text("默认安全域", "Default Security Domain") : item.display_name || item.domain_name || item.security_domain_id}</option>)}</select></label><button type="button" className="small-button" disabled={busy || !domain} onClick={() => void run(() => load(domain))}><RefreshCw size={14} />{text("刷新", "Refresh")}</button>{domainCursor && <button type="button" className="small-button" disabled={busy} onClick={() => void run(() => moreChoices("domain"))}>{text("加载更多安全域", "Load more domains")}</button>}</>;
   return <section className="page-stack continuity-workbench" aria-label={assetsOnly ? text("资产与来源工作台", "Assets and sources workbench") : text("工作交接", "Work continuity")}>
     {!assetsOnly && <PlatformLearning request={request} text={text} />}
     {!assetsOnly && <div className="page-toolbar">{domainControls}</div>}
@@ -208,8 +244,10 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
       {assetsOnly && <ContinuityAgentAssets scopeControls={domainControls} key={`${domain}-assets`} request={request} text={text} domain={domain} canWrite={canWrite} canManage={canManage} canOperateAgents={canOperateAgents} onSourceRefsChange={setAssetSources} />}
       {!assetsOnly && <>
       <section className="panel"><h3>{text("我负责或创建的工作", "Work I own or created")}</h3>
+        {intentUnavailable && <p role="alert">{text("无法核对原始版本。请检查权限并重新选择工作契约。","Original revision unavailable. Check access and reselect the contract.")}</p>}
         {workCursor && <button className="small-button" type="button" disabled={busy} onClick={() => void run(() => more("work"))}>{text("加载更多工作", "Load more work")}</button>}
-        <div className="page-toolbar"><select aria-label={text("选择工作契约", "Select work contract")} disabled={busy} value={work?.work_contract_id || ""} onChange={e => e.target.value && void run(() => selectWork(e.target.value))}><option value="">{text("选择工作", "Select work")}</option>{works.map(item => <option key={item.work_contract_id} value={item.work_contract_id}>{String(item.work_contract_id).slice(-12)} · {status(item.status)}</option>)}</select><button type="button" className="small-button" disabled={busy} onClick={() => { setWork(null); setHandoff(null); }}>{text("新建工作", "New work")}</button></div>
+        <div className="page-toolbar"><select aria-label={text("选择工作契约", "Select work contract")} disabled={busy} value={work?.work_contract_id || ""} onChange={e => e.target.value && void run(() => selectWork(e.target.value))}><option value="">{text("选择工作", "Select work")}</option>{works.map(item => <option key={item.work_contract_id} value={item.work_contract_id}>{String(item.work_contract_id).slice(-12)} · {status(item.status)}</option>)}</select><button type="button" className="small-button" disabled={busy} onClick={() => { setWork(null); setComparison(null); setIntentUnavailable(false); setHandoff(null); }}>{text("新建工作", "New work")}</button></div>
+        {work && comparison && <WorkIntent current={work} comparison={comparison} text={text} />}
         {!handoff && <form key={work ? `${work.work_contract_id}-${work.version}` : `new-${domain}`} onSubmit={saveWork}><fieldset disabled={busy || !canWrite || !!work && work.owner_principal_id !== principalId} className="operation-explainer-form"><legend>{work ? text("修订工作契约", "Revise work contract") : text("创建工作契约", "Create work contract")}</legend>
           {field("objective", "工作目标", "Objective", work?.content.objective || "", true)}
           {!work && <details><summary>{text("关联已有执行资源（可选）", "Link existing execution resources (optional)")}</summary><p>{text("关联保留原资源权限，接收交接不会自动获得这些资源的访问权。", "Links retain the original resource permissions; accepting a handoff does not grant access to them.")}</p>{[
@@ -239,13 +277,26 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
         {handoffCursor && <button className="small-button" type="button" disabled={busy} onClick={() => void run(() => more("handoff"))}>{text("加载更多交接", "Load more handoffs")}</button>}
         {handoff?.accepted_work && <section><h4>{text("交接时的验收条件", "Acceptance criteria at handoff")}</h4><ul>{handoff.accepted_work.content.criteria.map((item: Row) => <li key={item.criterion_id}>{item.description} — {item.verification}</li>)}</ul></section>}
         {handoff && <><p>{status(handoff.status)} · {text("修订", "Revision")} {handoff.revision_no}</p>{handoff.expired ? <p>{text("交接已过期，正文不再用于执行。", "This handoff expired; its content is no longer executable.")}</p> : <><p className="continuity-body">{handoff.content.summary}</p><ul>{handoff.content.next_actions.map((item: Row) => <li key={item.action_id}>{item.description} — {item.acceptance}</li>)}</ul></>}
+          {!handoff.expired && handoff.intent && <>
+            <p>{text("交接依据版本","Offered work revision")} {handoff.work_revision_no} · {text("当前身份","Current identity")} {principalId}</p>
+            {handoff.work_revision_no !== handoff.current_work.version &&
+              <p role="alert">{text("交接后工作契约已有新版本，请核对本次承诺的范围。","Work has changed since the offer. Check the agreed scope.")}</p>}
+            <WorkIntent current={handoff.current_work} comparison={handoff.intent} text={text}/>
+            {handoff.resume_checkpoint && <p>{text("恢复检查点","Resume checkpoint")} · {handoff.resume_checkpoint.entity_id} · {handoff.resume_checkpoint.revision_id}</p>}
+            {handoff.content.risks_and_blockers?.map((item:string,i:number)=><p key={i}>{text("风险与阻塞","Risks and blockers")} · {item}</p>)}
+            {handoff.content.open_questions?.map((item:string,i:number)=><p key={i}>{text("待确认","Open question")} · {item}</p>)}
+            <ol className="cx-revision-timeline">{handoffHistory.map(r=>
+              <li key={r.revision_no}><time>{r.created_at}</time> · {text("交接修订","Handoff revision")} {r.revision_no} · {text("工作版本","Work revision")} {r.work_revision_no}</li>)}</ol>
+          </>}
           {handoff.source_passages?.map((passage: Row, index: number) =>
             <SourcePassageEvidence key={`${handoff.handoff_id}:${handoff.revision_no}:${index}`}
               passage={passage} request={request} text={text} />)}
           <label className="workbench-field"><span>{text("交接历史修订", "Handoff history revision")}</span><select value={historical?.handoff_id ? String(historical.revision_no) : ""} disabled={busy} onChange={e => { const revision = e.target.value; if (revision) void run(async () => setHistorical(await request(`/api/handoffs/${encodeURIComponent(handoff.handoff_id)}/history?revision=${revision}`))); }}><option value="">{text("选择历史修订", "Select historical revision")}</option>{handoffHistory.map(item => <option key={item.revision_no} value={item.revision_no}>{text("修订", "Revision")} {item.revision_no} · {item.reason}</option>)}</select></label>
           {!handoff.expired && handoff.from_principal_id === principalId && handoff.status === "OFFERED" && <form key={`${handoff.handoff_id}-${handoff.version}`} onSubmit={reviseHandoff}><fieldset disabled={busy || !canWrite} className="operation-explainer-form"><legend>{text("修订待接收交接", "Revise offered handoff")}</legend><p>{text("本次关联的工作修订", "Work revision linked by this change")}: {handoff.current_work.revision_no}</p><p className="continuity-body">{handoff.current_work.content.objective}</p><ul>{handoff.current_work.content.criteria.map((item: Row) => <li key={item.criterion_id}>{item.description} — {item.verification}</li>)}</ul>{field("summary", "修订后的交接说明", "Revised handoff summary", handoff.content.summary, true)}{handoff.content.next_actions.map((item: Row, i: number) => <React.Fragment key={item.action_id}>{field(`action-${i}`, "下一步行动", "Next action", item.description)}{field(`acceptance-${i}`, "行动验收标准", "Action acceptance", item.acceptance)}</React.Fragment>)}{field("reason", "修订原因", "Revision reason")}<p>{text("保存时关联上述工作版本，接收者须确认新的交接修订。", "Saving links the work revision shown above; the recipient must acknowledge the new handoff revision.")}</p><button className="primary-button">{text("保存交接修订", "Save handoff revision")}</button></fieldset></form>}
           <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void run(() => decide(String(data.get("decision")), String(data.get("reason")))); }}><fieldset disabled={busy || !canWrite || !recipientCanRespond || !["OFFERED", "ACKNOWLEDGED", "IN_PROGRESS"].includes(handoff.status)} className="operation-explainer-form"><legend>{text("处理交接", "Respond to handoff")}</legend><select key={handoff.status} name="decision" aria-label={text("处理方式", "Decision")}>{handoff.status === "OFFERED" && <option value="ACKNOWLEDGED">{text("确认接收", "Accept")}</option>}{handoff.status === "ACKNOWLEDGED" && <option value="IN_PROGRESS">{text("开始执行", "Start")}</option>}<option value="REJECTED">{text("拒绝", "Reject")}</option></select>{field("reason", "处理原因", "Decision reason")}<button className="primary-button">{text("提交决定", "Submit decision")}</button></fieldset></form>
-          <form onSubmit={outcome}><fieldset disabled={busy || !canWrite || !recipientCanRespond || !["ACKNOWLEDGED", "IN_PROGRESS"].includes(handoff.status)} className="operation-explainer-form"><legend>{text("提交执行结果", "Submit outcome")}</legend><select key={handoff.status} name="result" aria-label={text("结果", "Result")}>{handoff.status === "IN_PROGRESS" && <option value="COMPLETED">{text("已完成", "Completed")}</option>}<option value="BLOCKED">{text("受阻", "Blocked")}</option><option value="FAILED">{text("失败", "Failed")}</option></select>{handoff.status === "ACKNOWLEDGED" && <p>{text("请先开始执行，再提交已完成的结果。", "Start execution before submitting a completed outcome.")}</p>}{field("summary", "结果说明", "Outcome summary", "", true)}<label><input name="verified" type="checkbox" />{text("我已验证交接时的全部验收条件", "I verified every criterion in the offered work revision")}</label>{field("reason", "提交原因", "Submission reason")}<button className="primary-button">{text("记录结果", "Record outcome")}</button></fieldset></form>
+          <form key={`${handoff.handoff_id}:${handoff.version}`} onSubmit={outcome}><fieldset disabled={busy || !canWrite || !recipientCanRespond || !["ACKNOWLEDGED", "IN_PROGRESS"].includes(handoff.status)} className="operation-explainer-form"><legend>{text("提交执行结果", "Submit outcome")}</legend><select key={handoff.status} name="result" aria-label={text("结果", "Result")}>{handoff.status === "IN_PROGRESS" && <option value="COMPLETED">{text("已完成", "Completed")}</option>}<option value="BLOCKED">{text("受阻", "Blocked")}</option><option value="FAILED">{text("失败", "Failed")}</option></select>{handoff.status === "ACKNOWLEDGED" && <p>{text("请先开始执行，再提交已完成的结果。", "Start execution before submitting a completed outcome.")}</p>}{field("summary", "结果说明", "Outcome summary", "", true)}{handoff.accepted_work?.content.criteria.map((item:Row) =>
+            <label key={item.criterion_id}><input name="verified" value={item.criterion_id} type="checkbox" />
+              {text("已核验","Verified")} · {item.description} · {item.verification}</label>)}{field("reason", "提交原因", "Submission reason")}<button className="primary-button">{text("记录结果", "Record outcome")}</button></fieldset></form>
           {recordedOutcome && <section><h4>{text("已记录的执行结果", "Recorded outcome")}</h4><p>{status(recordedOutcome.result)} · {recordedOutcome.summary}</p><form onSubmit={e => {
             e.preventDefault(); const data = new FormData(e.currentTarget);
             void run(async () => {

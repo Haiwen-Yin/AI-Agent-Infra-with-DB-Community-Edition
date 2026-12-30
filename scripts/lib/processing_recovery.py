@@ -562,6 +562,7 @@ def _recovery_view(tx, receipt, *, replayed=False):
     successor = _link(tx, receipt["successor_continuity_id"])
     status = {"SUCCEEDED": "COMPLETED", "FAILED": "REJECTED", "CANCELLED": "REJECTED", "UNOBSERVED": "UNKNOWN"}.get(successor["status"], state["status"])
     return {"recovery_id": receipt["recovery_id"], "block_id": receipt["block_id"], "original_attempt_id": receipt.get("original_attempt_id"),
+            "created_at": receipt.get("created_at"),
             "successor_continuity_id": receipt["successor_continuity_id"], "status": status, "admission_id": state.get("admission_id"),
             "replayed": replayed, "dispatched": state["status"] in {"DISPATCHED", "COMPLETED", "UNKNOWN"}, "content_approved": False}
 
@@ -669,7 +670,7 @@ def read_diagnostics(tx, *, actor, continuity_id, authority=None, after="", limi
         "WHERE b.CONTINUITY_ID=:chain AND b.BLOCK_ID>:after_id AND b.BLOCK_ID<=:last_id ORDER BY r.CREATED_AT,r.RECOVERY_ID",
         {"chain": continuity_id, "after_id": after or "!", "last_id": blocks[-1]["block_id"]})] if blocks else []
     allowed = {"block_id", "continuity_id", "attempt_id", "target_kind", "target_id", "target_revision", "reason_code", "category",
-               "retrieval_path", "match_state", "status", "version", "requests_used", "steps_used", "tokens_used"}
+               "retrieval_path", "match_state", "status", "version", "requests_used", "steps_used", "tokens_used", "created_at"}
     frozen = row(tx.query_one("SELECT * FROM CX_PROCESSING_TARGETS WHERE CONTINUITY_ID=:chain", {"chain": continuity_id}))
     return {"continuity_id": continuity_id, "budget_id": budget["budget_id"], "policy_digest": budget["policy_digest"], "lifecycle_status": link["status"], "canonical_task_id": link["canonical_task_id"],
             "target": _target(frozen).model_dump() if frozen else None,

@@ -100,7 +100,7 @@ export default function NetworkAccessPolicy({ request, text }: {
     {!!policy?.history?.length && <details className="ip-access-history"><summary>{text("最近 20 次策略记录", "Last 20 policy revisions")}</summary>
       <div className="table-scroll"><table><thead><tr>{[text("版本", "Revision"), text("状态", "State"), text("模式", "Mode"), text("操作人", "Actor"), text("原因", "Reason")].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>
         {policy.history.map((item: Row) => <tr key={item.revision}><td>{item.revision}</td><td>{item.enabled === "Y" ? text("开启", "Enabled") : text("关闭", "Disabled")}</td>
-          <td>{item.list_mode === "ALLOWLIST" ? text("白名单", "Allowlist") : text("黑名单", "Denylist")}</td><td>{item.updated_by}</td><td>{item.reason}</td></tr>)}</tbody></table></div>
+          <td>{item.list_mode === "ALLOWLIST" ? text("白名单", "Allowlist") : text("黑名单", "Denylist")}</td><td>{item.updated_by === "SYSTEM_BOOTSTRAP" ? text("系统初始化", "System setup") : item.updated_by}</td><td>{item.updated_by === "SYSTEM_BOOTSTRAP" && item.reason === "Initial disabled source IP policy" ? text("初始来源 IP 策略未启用", item.reason) : item.reason}</td></tr>)}</tbody></table></div>
     </details>}
   </section>;
 }

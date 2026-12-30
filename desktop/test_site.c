@@ -34,8 +34,8 @@ int main(void) {
     assert(employee_page("https://intranet.example:8443/portal/chat"));
     assert(!employee_page("https://intranet.example:8443/desktop/connect?protocol=2"));
     assert(!employee_page("https://intranet.example:8443/desktop/channels?thread=7"));
-    assert(employee_page("https://intranet.example:8443/app"));
-    assert(employee_page("https://intranet.example:8443/app/monitor"));
+    assert(!employee_page("https://intranet.example:8443/app"));
+    assert(!employee_page("https://intranet.example:8443/app/monitor"));
     assert(!employee_page("https://intranet.example:8443/portal/../app"));
     assert(!employee_page("https://intranet.example:8443/portal%2f..%2fapp"));
     assert(!employee_page("https://intranet.example:8443@other/portal"));

@@ -1,4 +1,4 @@
-# Migration guide v5.1.4
+# Migration guide v5.1.5
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -8,7 +8,7 @@
 
 Verify the archive digest and signature against the existing trusted policy. Stop if verification fails.
 
-Upgrade from v5.1.3 to v5.1.4 using the matching edition. Back up the database, private configuration and historical keys separately. Verify the migration ledger through 134 on PostgreSQL or 132 on Oracle and YashanDB. This upgrade preserves historical checksums and adds three SQL steps for employee turns, worktree bindings and channel reads. Verify steps 132–134 on PostgreSQL and 130–132 on Oracle and YashanDB. Do not repeat the prior Oracle Enterprise repair 128a. Test recovery with the original keys before retiring them.
+Upgrade from v5.1.4 to v5.1.5 using the matching edition. Back up the database, private configuration and historical keys separately. Verify the migration ledger through 134 on PostgreSQL or 132 on Oracle and YashanDB. This upgrade preserves historical checksums and adds three SQL steps for employee turns, worktree bindings and channel reads. Verify steps 132–134 on PostgreSQL and 130–132 on Oracle and YashanDB. Do not repeat the prior Oracle Enterprise repair 128a. Test recovery with the original keys before retiring them.
 
 With Enterprise replay writer coordination enabled, a Dashboard operator with `users.security.manage` and `model_usage.manage` can register recovery dependencies in the current policy scope. POST an integer `policy_version` and the backup file's lowercase 64-digit hexadecimal `backup_sha256` to `/api/security/crypto/replay/writer/backup-holds`. Register each affected epoch separately. Repeating a registration returns the same reference. Never send backup contents or keys.
 
@@ -41,12 +41,12 @@ ROLLBACK;
 In v5.0.7, PostgreSQL migration 128 restores read-only access to the authorized
 context view and keeps its grant table internal. Oracle and YashanDB end at 127.
 
-For v5.1.4, use the generated baseline and the explicit upgrade source
-v5.1.3. On PostgreSQL, Oracle and YashanDB, migration 122
+For v5.1.5, use the generated baseline and the explicit upgrade source
+v5.1.4. On PostgreSQL, Oracle and YashanDB, migration 122
 adds department leader visibility settings and 123 adds context merge and task
 provenance records. Oracle and PostgreSQL append migration 124 for individual context read grants. Migration 125 reconciles checkpoint-derived branch parents. Upgrade verifies predecessor objects and applied SQL
 digests before applying the missing migrations. Back up the database before
-running `upgrade --from-version 5.1.3` with the new package.
+running `upgrade --from-version 5.1.4` with the new package.
 Run `verify` independently after the upgrade.
 [Property graph guide](property-graph-lineage.md)
 
@@ -161,8 +161,8 @@ Use the installed package's Python environment and work from its root:
 
 ```bash
 bash scripts/install_platform.sh upgrade \
-  --database pg --edition community --version 5.1.4 \
-  --from-version 5.1.3 \
+  --database pg --edition community --version 5.1.5 \
+  --from-version 5.1.4 \
   --config /absolute/path/config.json \
   --confirm-database-backup
 ```
@@ -243,10 +243,10 @@ checksum, skip a failed fragment or assume an interrupted statement committed.
 
 ```bash
 bash scripts/install_platform.sh status \
-  --database pg --edition community --version 5.1.4 \
+  --database pg --edition community --version 5.1.5 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 bash scripts/install_platform.sh resume \
-  --database pg --edition community --version 5.1.4 \
+  --database pg --edition community --version 5.1.5 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 ```
 
@@ -260,7 +260,7 @@ verified, stop and use the database's documented recovery procedure.
 
 ```bash
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.1.4 \
+  --database pg --edition community --version 5.1.5 \
   --config /absolute/path/config.json
 ```
 

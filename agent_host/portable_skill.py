@@ -18,7 +18,7 @@ else:
 
 DOMAIN = b"chuanxu-portable-skill/v1\n"
 SCOPES = ("graphs.read", "tasks.read")
-SUPPORTED_VERSIONS = ("5.1.1", "5.1.2", "5.1.3", "5.1.4")
+SUPPORTED_VERSIONS = ("5.1.1", "5.1.2", "5.1.3", "5.1.4", "5.1.5")
 CONTRACT = dict(schema="chuanxu-portable-skill/v1", api_level=1, family="skill",
                 os="any", architecture="any", skill_id="task-lineage",
                 capabilities=list(SCOPES), adapters=[], inputs=["task_id"],

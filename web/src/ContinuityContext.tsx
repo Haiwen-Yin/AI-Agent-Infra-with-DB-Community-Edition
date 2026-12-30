@@ -21,6 +21,10 @@ export default function ContinuityContext({ request, text, domain, domains, work
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [knowledgeSearch, setKnowledgeSearch] = useState(false);
+  const [reuseFor, setReuseFor] = useState("");
+  const reuse = !!workId && reuseFor === workId && !knowledgeSearch && !handoffId;
+  const prior = useRef<{work:string; domain:string; id:string} | null>(null);
+  useEffect(() => { prior.current = null; setReuseFor(""); }, [domain, workId, handoffId, knowledgeSearch]);
   const pending = useRef(new Map<string, Row>());
   const [requestId, setRequestId] = useState("");
   useEffect(() => {
@@ -58,13 +62,28 @@ export default function ContinuityContext({ request, text, domain, domains, work
       <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void run(async () => {
         setAssembly(null);
         const value = await post("/api/context/assemble", { request_id: String(data.get("request_id")), security_domain_id: domain,
-          work_contract_id: data.get("include_work") && workId ? workId : null, handoff_id: data.get("include_handoff") && handoffId ? handoffId : null,
+          work_contract_id: (reuse || data.get("include_work")) && workId ? workId : null, handoff_id: data.get("include_handoff") && handoffId ? handoffId : null,
+          ...(reuse ? {allow_preparation_reuse:true, model_name:String(data.get("model_name")),
+            reuse_scope:{turn_id:String(data.get("turn_id")),branch_id:String(data.get("branch_id"))},
+            ...(prior.current?.work===workId && prior.current?.domain===domain ? {reuse_assembly_id:prior.current.id} : {})} : {}),
           sources, ...(knowledgeSearch ? { query_text: String(data.get("knowledge_query")), knowledge_retrieval: "hybrid" } : {}),
           token_budget: Number(data.get("token_budget")), entry_limit: Number(data.get("entry_limit")), ttl_seconds: Number(data.get("ttl_seconds")), purpose: String(data.get("purpose")) });
-        setAssembly(await request(`/api/context/assemblies/${encodeURIComponent(value.assembly_id)}`)); await list("assembly");
+        const verified = await request(`/api/context/assemblies/${encodeURIComponent(value.assembly_id)}`);
+        prior.current = reuse && workId && value.preparation?.eligible ? {work:workId,domain,id:value.assembly_id} : null;
+        setAssembly({...verified,preparation:value.preparation});
+        setRequestId(newRequestId());
+        await list("assembly");
       }); }}><fieldset className="operation-explainer-form" disabled={busy}><legend>{text("准备上下文", "Prepare context")}</legend>
         <label className="workbench-field"><span>{text("请求标识", "Request ID")}</span><input name="request_id" required maxLength={128} value={requestId} onChange={event => setRequestId(event.target.value)} /></label>
-        {workId && <label key={workId}><input name="include_work" type="checkbox" />{text("包含当前选择的工作契约", "Include the selected work contract")} · {workId}</label>}
+        {workId && !reuse && <label key={workId}><input name="include_work" type="checkbox" />{text("包含当前选择的工作契约", "Include the selected work contract")} · {workId}</label>}
+        {workId && !handoffId && !knowledgeSearch && <label><input type="checkbox" checked={reuse}
+          onChange={e=>{prior.current=null; setReuseFor(e.target.checked ? workId : "");}}/>
+          {text("包含当前工作并尝试复用同轮准备结果","Include current work and try same-turn preparation reuse")}</label>}
+        {reuse && <>
+          <label>{text("轮次标识","Turn ID")}<input name="turn_id" required maxLength={128}/></label>
+          <label>{text("分支标识","Branch ID")}<input name="branch_id" required maxLength={128}/></label>
+          <label>{text("模型名称","Model name")}<input name="model_name" required maxLength={128}/></label>
+        </>}
         {handoffId && <label key={handoffId}><input name="include_handoff" type="checkbox" />{text("包含当前选择的交接", "Include the selected handoff")} · {handoffId}</label>}
         {sources.map((source, i) => <fieldset className="operation-explainer-form" key={i}><legend>{text("组装来源", "Assembly source")} {i + 1}</legend>{sourceFields(source, value => setSources(previous => previous.map((item, index) => index === i ? value : item)))}<button type="button" className="small-button" onClick={() => setSources(previous => previous.filter((_, index) => index !== i))}>{text("移除此来源", "Remove source")}</button></fieldset>)}
         <button type="button" className="small-button" disabled={sources.length >= 100} onClick={() => setSources(previous => [...previous, blank()])}>{text("添加组装来源", "Add assembly source")}</button>
@@ -76,6 +95,9 @@ export default function ContinuityContext({ request, text, domain, domains, work
       </fieldset></form>
       <div className="page-toolbar"><button type="button" className="small-button" disabled={busy} onClick={() => void run(() => list("assembly"))}>{text("加载我的组装记录", "Load my assemblies")}</button><select disabled={busy} aria-label={text("选择组装记录", "Select assembly")} value={assembly?.assembly_id || ""} onChange={e => { const id = e.target.value; if (id) void run(async () => { setAssembly(null); setAssembly(await request(`/api/context/assemblies/${encodeURIComponent(id)}`)); }); }}><option value="">{text("选择组装记录", "Select assembly")}</option>{assemblies.map(item => <option key={item.assembly_id} value={item.assembly_id}>{String(item.assembly_id).slice(-12)} · {status(item.status)}</option>)}</select>{assemblyCursor && <button type="button" className="small-button" disabled={busy} onClick={() => void run(() => list("assembly", assemblyCursor))}>{text("加载更多组装记录", "Load more assemblies")}</button>}</div>
       {assembly && <section aria-label={text("已组装上下文", "Prepared context")}><h4>{status(assembly.status)}</h4><p>{assembly.assembly_id} · {assembly.content_digest}</p><p>{text("条目数", "Entries")}: {assembly.item_count} · {text("Token 计数方法", "Token accounting")}: {assembly.token_count_method || text("UTF-8 字节数保守上限", "Conservative UTF-8 byte upper bound")}</p><p>{assembly.retrieval_policy?.includes("QUERY_HYBRID") ? text("按任务混合检索并固定精确知识版本，受条数和预算限制；使用时重新校验权限。", "Task hybrid retrieval pins exact Knowledge revisions within entry and budget limits; use rechecks current authority.") : text("显式来源按请求或元数据相关性选取，受条数和预算限制；使用时重新校验权限。", "Explicit sources follow request order or metadata relevance within entry and budget limits; use rechecks current authority.")}</p><ul>{assembly.items.map((item: Row) => <li key={item.item_no}>{familyName(item.family)} · {item.entity_id} · {item.revision_id} · {item.content_digest} · {text("预算用量", "Budget usage")}: {item.rendered_tokens}</li>)}</ul><details><summary>{text("查看已授权正文", "View authorized content")}</summary><p className="continuity-body">{assembly.text || text("没有选中条目。", "No entries selected.")}</p></details></section>}
+      {assembly?.preparation && <p role="status">{assembly.preparation.state==="REUSED"
+        ? text("已复用同轮准备结果，已重新核对授权与来源。","Preparation reused after access and source checks.")
+        : text("本次已重新组装上下文。","Context prepared from scratch.")}</p>}
       {assembly && <ContextEvidence assembly={assembly} text={text} />}
     </section>
     <section className="panel" aria-label={text("上下文发布与撤回", "Context publication and revocation")}><h3>{text("上下文发布与撤回", "Context publication and revocation")}</h3><p>{text("发布固定精确来源版本、目标安全域、用途、密级和有效期。撤回后新请求不可再使用此授权，历史仍保留。", "A publication pins an exact source revision, target domain, purpose, classification and expiry. Revocation prevents further use of that grant while retaining history.")}</p>

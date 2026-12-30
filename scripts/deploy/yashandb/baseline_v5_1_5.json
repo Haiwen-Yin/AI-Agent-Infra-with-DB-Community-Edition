@@ -1,9 +1,9 @@
 {
-  "version": "5.1.4",
-  "database": "pg",
+  "version": "5.1.5",
+  "database": "yashandb",
   "fresh_install": true,
   "deployment": "bootstrap-deployment-agent",
-  "required_terminal_migration": "134_v5_1_4_channel_reads.sql",
+  "required_terminal_migration": "132_v5_1_4_channel_reads.sql",
   "historical_chain": "retained-for-audit",
   "withdrawn_upgrade_sources": [
     "4.4.8"

@@ -8,6 +8,10 @@ void cx_native_diagnostic(const char *stage);
 #define CX_NATIVE_RESPONSE_MAX (512u*1024u)
 #define CX_NATIVE_COOKIE_MAX 1024
 #define CX_NATIVE_CSRF_MAX 256
+static inline int cx_show_citations(const char *source) {
+    return source && (!strcmp(source,"KNOWLEDGE_GROUNDED") ||
+                      !strcmp(source,"KNOWLEDGE_EXTRACTS") || !strcmp(source,"MIXED_SOURCES"));
+}
 typedef struct {
     char origin[280],host[254],pin[65]; unsigned port;
     char cookie[CX_NATIVE_COOKIE_MAX],csrf[CX_NATIVE_CSRF_MAX];
@@ -97,6 +101,58 @@ static inline int cx_native_logout(cx_native_client *c,cx_native_transport tx) {
 
 static inline void cx_message_field(cx_json *j,size_t row,const char *key,char *out,size_t cap){
     if(!cx_json_text(j,cx_json_get(j,row,key),out,cap))out[0]=0;
+}
+static inline int cx_read_id(const char *id){
+    return id && *id && strlen(id)<=128 &&
+        strspn(id,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_:-")==strlen(id);
+}
+/* Only acknowledge successfully rendered messages from the foreground history request. */
+static inline void cx_ack_history(cx_native_client *c,cx_native_transport tx,const char *type,
+                                  const char *target,cx_json *page){
+    int channel=!strcmp(type,"channel");
+    if((!channel && strcmp(type,"agent")) || !cx_read_id(target))return;
+    size_t rows=cx_json_get(page,0,"items");
+    if(rows>=page->count||page->tokens[rows].type!='['||!page->tokens[rows].children)return;
+    cx_native_response *r=calloc(1,sizeof *r);
+    if(!r)return;
+    char ids[13400]={0},body[14000],path[384],id[129];
+    unsigned count=0;
+    for(unsigned n=0;n<page->tokens[rows].children && n<100;n++){
+        size_t row=cx_json_child(page,rows,n);
+        cx_message_field(page,row,channel?"message_id":"execution_id",id,sizeof id);
+        if(!cx_read_id(id))continue;
+        if(channel){
+            char sender[256],first[134];
+            cx_message_field(page,row,"principal_id",sender,sizeof sender);
+            size_t text=cx_json_get(page,row,"body_text");
+            if(!strcmp(sender,c->principal_id)||text>=page->count||page->tokens[text].type!='s'
+               ||page->tokens[text].end-page->tokens[text].start<=2)continue;
+            snprintf(first,sizeof first,"%s\"%s\"",count?",":"",id);
+            strcat(ids,first);
+            count++;
+        }else{
+            char status[32];
+            cx_message_field(page,row,"status",status,sizeof status);
+            size_t unread=cx_json_get(page,row,"unread");
+            if(strcmp(status,"COMPLETED")||unread>=page->count||page->tokens[unread].type!='b'
+               ||page->data[page->tokens[unread].start]!='t')continue;
+            snprintf(path,sizeof path,"/portal/api/desktop/agents/%s/turns/%s/read",target,id);
+            if(!cx_native_post(c,tx,path,"{}",r)||r->status!=200)break;
+        }
+    }
+    if(channel && count){
+        const char *route="/portal/api/desktop/channel-reads";
+        snprintf(body,sizeof body,"{\"channel_ids\":[\"%s\"]}",target);
+        cx_json j;cx_json_token tokens[64];char reader[65];
+        if(cx_native_post(c,tx,route,body,r)&&r->status==200&&cx_native_object(&j,r,tokens,64)){
+            cx_message_field(&j,cx_json_get(&j,0,target),"reader",reader,sizeof reader);
+            if(cx_read_id(reader)){
+                snprintf(body,sizeof body,"{\"channel_ids\":[\"%s\"],\"reader\":\"%s\",\"message_ids\":[%s]}",target,reader,ids);
+                cx_native_post(c,tx,route,body,r);
+            }
+        }
+    }
+    free(r);
 }
 typedef void (*cx_message_sink)(cx_json *,size_t,int,int,int,const char *,const char *,const char *);
 static inline int cx_messages(cx_json j,const cx_native_client *client,const char *type,

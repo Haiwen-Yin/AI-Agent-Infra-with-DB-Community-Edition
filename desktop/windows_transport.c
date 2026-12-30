@@ -105,7 +105,7 @@ static int establish(cx_tls *tls,cx_native_client *site){
 }
 int cx_native_transport_windows(cx_native_client *c,const char *method,const char *path,const char *body,cx_native_response *r){
     cx_native_diagnostic("https_transport_entered");cx_tls tls={0};cx_native_diagnostic("tls_establishment_started");if(!establish(&tls,c)){cx_native_diagnostic("tls_establishment_failed");return 0;}cx_native_diagnostic("tls_establishment_succeeded");char request[8192];size_t bl=body?strlen(body):0;
-    int n=snprintf(request,sizeof request,"%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: Chuanxu-Native-Desktop/5.1.4\r\n",method,path,c->host,c->port);if(n<0||(size_t)n>=sizeof request)goto failed;size_t used=(size_t)n;
+    int n=snprintf(request,sizeof request,"%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: Chuanxu-Native-Desktop/5.1.5\r\n",method,path,c->host,c->port);if(n<0||(size_t)n>=sizeof request)goto failed;size_t used=(size_t)n;
     if(body){static const char ct[]="Content-Type: application/json\r\n";if(used+sizeof ct>=sizeof request)goto failed;memcpy(request+used,ct,sizeof ct-1);used+=sizeof ct-1;}
     if(c->cookie[0]){n=snprintf(request+used,sizeof request-used,"Cookie: %s\r\n",c->cookie);if(n<0||(size_t)n>=sizeof request-used)goto failed;used+=(size_t)n;}
     if(c->csrf[0]){n=snprintf(request+used,sizeof request-used,"X-CSRF-Token: %s\r\n",c->csrf);if(n<0||(size_t)n>=sizeof request-used)goto failed;used+=(size_t)n;}

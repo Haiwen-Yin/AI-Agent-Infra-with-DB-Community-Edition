@@ -165,7 +165,9 @@ def test_dashboard_relogin_keeps_the_new_cookie_and_csrf_together(monkeypatch):
     changes = []
     monkeypatch.setattr(identity_api, "set_entry_access", lambda *args: changes.append(args) or {"app_enabled": False})
 
-    def create_session(principal_id, user_id, _node, **_kwargs):
+    created_scopes = []
+    def create_session(principal_id, user_id, _node, **kwargs):
+        created_scopes.append(kwargs.get("session_scope"))
         issued = len(sessions) + 1
         session_id, csrf_token = f"session-{issued}", f"csrf-{issued}"
         sessions[session_id] = {"principal_id": principal_id, "user_id": user_id, "mfa_level": "NONE",
@@ -184,6 +186,19 @@ def test_dashboard_relogin_keeps_the_new_cookie_and_csrf_together(monkeypatch):
         assert second.cookies[cookie_name] == client.cookies[cookie_name] == "session-2"
         assert len([header for header in second.headers.get_list("set-cookie")
                     if header.startswith(cookie_name + "=")]) == 1
+        assert created_scopes == ["DASHBOARD", "DASHBOARD"]
+
+        monkeypatch.setattr(identity_api, "entry_allowed", lambda actor, entry: entry == "APP")
+        assert client.post("/portal/api/login", json=credentials).status_code == 403
+        monkeypatch.setattr(identity_api, "entry_allowed", lambda actor, entry: entry == "PORTAL")
+        assert client.post("/api/auth/login", json=credentials).status_code == 403
+        assert created_scopes == ["DASHBOARD", "DASHBOARD"]
+        portal = client.post("/portal/api/login", json=credentials)
+        portal_cookie = "portal_session_id_8154"
+        assert portal.status_code == 200, portal.text
+        assert portal.cookies[portal_cookie] == "session-3"
+        assert created_scopes[-1] == "PORTAL"
+        monkeypatch.setattr(identity_api, "entry_allowed", lambda *_args: True)
 
         route = "/api/users/owned-user/entry-access"
         payload = {"app_enabled": False, "reason": "Verify the new session"}

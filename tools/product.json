@@ -11,7 +11,7 @@
     "NOTICE",
     "README.md",
     "README_zh.md",
-    "RELEASE_NOTES_v5.1.4.md",
+    "RELEASE_NOTES_v5.1.5.md",
     "SKILL.md",
     "build-manifest.json",
     "config.example.json",
@@ -25,6 +25,6 @@
     "start_web_server.sh",
     "web"
   ],
-  "file": "AI-Agent-Infra-with-DB-Community-Edition-v5.1.4.zip",
-  "sha256": "f021bf8f6216a027531c96a4860536a70d1e55c4e25f617c68a5d550a6800d41"
+  "file": "AI-Agent-Infra-with-DB-Community-Edition-v5.1.5.zip",
+  "sha256": "4d1a870cd07b12bf976c747d5167643c2b0fe139e4f68edc2cfe0d341c35fdf5"
 }

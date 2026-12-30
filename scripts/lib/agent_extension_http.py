@@ -332,6 +332,10 @@ def install(app, require_action, schema_owner_context=nullcontext, *, prefix="/a
     def memory_restore_options(family_id: str, session=Depends(require_action("workspaces.write"))):
         return invoke(memory_quality.restorable_versions, session, family_id)
 
+    @router.get(root + "/memory/{family_id}/impact")
+    def memory_impact(family_id: str, session=Depends(require_action("workspaces.write"))):
+        return invoke(memory_quality.change_impact, session, family_id)
+
     @router.post(root + "/memory/{family_id}/change")
     def memory_change(family_id: str, body: BoundedBody, session=Depends(require_action("workspaces.write"))):
         return invoke(memory_quality.change_owned_memory, session, family_id, bounded_json(body.value))

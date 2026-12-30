@@ -1,0 +1,158 @@
+/* UI 2.2 semantic bridge for existing Dashboard and Portal continuity controls. */
+html:root, html[data-theme="dark"] {
+  --page: var(--cx-bg-surface);
+  --surface: var(--cx-bg-raised);
+  --surface-strong: var(--cx-bg-raised);
+  --surface-soft: var(--cx-bg-sunken);
+  --line: var(--cx-border);
+  --ink: var(--cx-text);
+  --muted: var(--cx-text-3);
+  --brand: var(--cx-primary);
+  --brand-deep: var(--cx-primary-soft-text);
+  --danger: var(--cx-danger);
+  --accent: var(--cx-wait);
+  --shadow: var(--cx-shadow-sm);
+  background: var(--page);
+  color: var(--ink);
+  font: 14px/1.55 var(--cx-font-ui);
+}
+body, .cx-app { background: var(--page); color: var(--ink); }
+.cx-skip { position: fixed; top: -100px; left: 12px; z-index: 110; }
+.cx-skip:focus { top: 8px; padding: 10px; background: var(--surface); color: var(--cx-link); }
+:where(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--cx-focus); outline-offset: 2px;
+}
+.cx-app > .cx-header {
+  background: linear-gradient(170deg,var(--cx-side-bg-glow),var(--cx-side-bg));
+  color: var(--cx-side-text); padding: 0 12px; gap: 0;
+  border: 0; box-shadow: none;
+}
+.cx-header .cx-brand { min-height: 70px; padding-inline: 8px; color: var(--cx-side-text-strong); }
+.cx-header .cx-brand strong { color: inherit; font-size: 18px; white-space: normal; line-height: 1.15; }
+.cx-header .cx-brand > span:first-of-type { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.cx-header .cx-brand :is(.cx-brand-pillars,.cx-brand-product,.cx-deployment-database) { display: none; }
+.cx-header .cx-release-version { font: 11px var(--cx-font-mono); color: var(--cx-side-ver-text); border: 0; }
+.cx-header .cx-nav-stack { min-height: 0; overflow: auto; grid-area: auto; scrollbar-width: thin; }
+.cx-header .cx-nav { display: flex; align-items: stretch; gap: 8px; }
+.cx-header .cx-nav-row { display: flex; flex: none; gap: 2px; align-items: stretch; }
+.cx-group-label { padding: 12px 10px 4px; color: var(--cx-side-text); font-size: 12px; line-height: 1.4; }
+.cx-header .cx-nav a {
+  justify-content: start; gap: 10px; padding: 8px 10px; min-height: 36px;
+  color: var(--cx-text-on-dark); line-height: 1.4; font-size: 14px;
+  border: 0; border-radius: var(--cx-radius-md);
+}
+.cx-header .cx-nav a:hover { background: var(--cx-side-hover); }
+.cx-header .cx-nav a.active { color: var(--cx-side-accent); background: var(--cx-side-active); font-weight: 600; }
+.cx-header .cx-actions { justify-content: center; justify-self: stretch; gap: 4px; }
+.cx-header .cx-actions > * { background: transparent; border: 0; color: var(--cx-side-text); }
+.cx-header .cx-actions button:hover { background: var(--cx-side-hover); color: var(--cx-side-text-strong); }
+.cx-header .cx-session-clock.warn { color: var(--cx-side-warn-text); background: var(--cx-side-warn-bg); }
+.cx-header .cx-sync-indicator.active { color: var(--cx-side-accent); }
+.cx-main { min-width: 0; width: 100%; max-width: var(--cx-content-max); padding-block: 24px 64px; }
+.cx-main .section-heading-main { display: grid; gap: 6px; min-width: 0; }
+.cx-main .section-heading-main p { color: var(--muted); font-size: 14px; line-height: 1.6; white-space: normal; }
+.cx-app :is(.panel,.info-panel,.metric,.view-toggle), .cx-auth-panel {
+  border-radius: var(--cx-radius-xl); border: 1px solid var(--line);
+  background: var(--surface); box-shadow: var(--shadow);
+}
+.cx-app .panel { padding: 18px; min-width: 0; }
+.cx-app :is(.view-toggle button,.small-button,.primary-button,.icon-button,.language-button),
+.cx-auth-page :is(input,button,select) { border-radius: var(--cx-radius-sm); font-size: 13px; }
+:is(.cx-app,.cx-auth-page) .primary-button { background: var(--brand); color: var(--cx-on-primary); }
+.cx-app .small-button:not(.danger,.active) { color: var(--cx-text-2); background: var(--surface); border-color: var(--line); }
+.cx-app :is(.view-toggle button.active,.small-button.active,.small-button:not(.danger):enabled:hover) {
+  color: var(--cx-primary-soft-text); background: var(--cx-primary-soft); border-color: transparent;
+}
+.cx-app :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),select,textarea) {
+  min-height: var(--cx-control-h); border-radius: var(--cx-radius-sm); font-size: 14px;
+}
+.cx-app .table-wrap { border-radius: var(--cx-radius-md); }
+.cx-app .table-wrap th { background: var(--cx-bg-sunken); color: var(--cx-text-2); font-size: 13px; }
+.cx-app .table-wrap td { height: var(--cx-row-h); font-size: 14px; }
+.cx-app .table-wrap tbody tr:hover { background: var(--cx-bg-hover); }
+.cx-app .detail-drawer:not(.wide) { width: min(640px,100vw); }
+.work-intent { margin-block: 16px; overflow-wrap: anywhere; }
+.intent-columns { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,300px),1fr)); gap: 12px; }
+.intent-columns article { padding: 16px; background: var(--cx-bg-surface); border-radius: var(--cx-radius-md); }
+.intent-columns h4 { color: var(--cx-primary-soft-text); margin: 0; font-size: 16px; }
+.intent-columns p { margin-block: 6px 12px; white-space: pre-wrap; }
+.intent-item { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.intent-item :is(span,small) { font-size: 13px; color: var(--cx-text-3); }
+@media (min-width: 900px) {
+  .cx-app:has(> .cx-header) { display: grid; grid-template-columns: var(--cx-sidebar-w) minmax(0,1fr); align-items: start; }
+  .cx-app > .cx-header { height: 100dvh; grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr) auto; }
+  .cx-header .cx-nav-stack { align-self: stretch; }
+  .cx-header :is(.cx-nav,.cx-nav-row) { flex-direction: column; }
+  .cx-header .cx-nav a { white-space: normal; }
+  .cx-header .cx-nav svg { flex: none; }
+  .cx-header .cx-actions { padding-block: 12px; border-top: 1px solid var(--cx-side-line); }
+  .cx-main { padding-inline: clamp(16px,2.3vw,var(--cx-content-pad-x)); }
+}
+@media (min-width: 781px) and (max-width: 1350px) {
+  .organization-workspace { grid-template-columns: 196px minmax(0,1fr); }
+  .organization-inspector { grid-column: 1 / -1; border-top: 1px solid var(--line); }
+  .organization-panel-content { max-height: none; }
+}
+@media (max-width: 899px) {
+  .cx-app > .cx-header { grid-template-columns: minmax(0,1fr) auto; grid-template-rows: auto auto; }
+  .cx-header .cx-brand { min-height: 56px; padding: 0; gap: 5px; }
+  .cx-header .cx-nav-stack { grid-area: 2 / 1 / 3 / -1; padding-bottom: 6px; }
+  .cx-header .cx-nav { width: max-content; }
+  .cx-header .cx-nav-row { width: auto; border-right: 1px solid var(--cx-side-line); padding-right: 8px; }
+  .cx-group-label { display: none; }
+  .cx-main .section-heading { flex-wrap: wrap; }
+}
+@media (max-width: 480px) {
+  .cx-header .cx-actions { gap: 1px; }
+  .cx-header .cx-brand > img { width: 28px; height: 28px; }
+  .cx-header .cx-brand strong { font-size: 14px; }
+  .cx-header .cx-release-version { margin: 0; padding: 0; }
+  .cx-app .panel { padding: 12px; }
+}
+
+.cx-execution-history, .cx-revision-timeline { overflow-wrap: anywhere; }
+.cx-execution-history ol, .cx-revision-timeline {
+  padding: 0 0 0 16px;
+  border-inline-start: 2px solid var(--cx-border);
+  list-style: none;
+}
+.cx-execution-history li, .cx-revision-timeline li { padding-block: 6px; }
+.cx-execution-history time { display: block; color: var(--cx-text-3); font-variant-numeric: tabular-nums; }
+.cx-execution-history summary { cursor: pointer; color: var(--cx-primary-soft-text); }
+
+/* Keep labels, controls and help in separate shared tracks. */
+.cx-app .workbench-field.workbench-action > button { grid-row: 2; margin-block: 0; }
+.cx-app .workbench-field.workbench-action > :is(small,.cx-form-hint) { grid-row: 3; }
+.cx-app .framework-help summary { cursor: pointer; font-weight: 600; }
+.cx-app .framework-help[open] summary { margin-bottom: 12px; }
+.cx-app .framework-help { overflow-wrap: anywhere; }
+.cx-app .external-registration-form { grid-template-columns: repeat(4,minmax(0,1fr)) minmax(max-content,auto); }
+.cx-app .external-registration-form > button { white-space: nowrap; min-height: 42px; margin: 0; }
+.cx-app .workbench-form { grid-template-columns: repeat(5,minmax(0,1fr)); }
+.cx-app .platform-configuration-shell, .cx-app .platform-config-nav-row { min-width: 0; max-width: 100%; }
+.cx-app .platform-config-nav-row > .view-toggle { min-width: 0; max-width: 100%; flex: 0 1 auto; flex-wrap: wrap; }
+.cx-app .platform-config-nav-row > .platform-config-secondary-tabs { flex-basis: 100%; margin-top: 6px; padding-left: 4px; border-left: 0; }
+.cx-app .platform-config-nav-row button { white-space: normal; min-width: 0; }
+.cx-app .cursor-pager :is(button, select) { min-height: 34px; box-sizing: border-box; }
+.cx-app .principal-picker .principal-picker-toggle { width: 34px; height: 34px; }
+.cx-app :is(.organization-search,.compose-controls) > .icon-button { width: 38px; height: 38px; }
+.cx-app .continuity-scope-controls .small-button,
+.cx-app .page-toolbar > .small-button,
+.cx-app .operation-explainer-form > button { min-height: 38px; margin-block: 0; align-self: end; }
+.cx-app .operation-explainer-form > button { height: fit-content; }
+.cx-app .operation-explainer-form:has(> .workbench-field) > button { align-self: start; margin-top: 21px; }
+.cx-app .domain-detail-grid .inline-form { align-items: end; }
+@media (max-width: 1250px) {
+  .cx-app :is(.external-registration-form,.workbench-form) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .cx-app .external-registration-form > button { grid-column: 1 / -1; justify-self: start; }
+}
+@media (max-width: 700px) {
+  .cx-app :is(.external-registration-form,.workbench-form) { grid-template-columns: minmax(0,1fr); }
+  .cx-app .external-registration-form > button { width: 100%; white-space: normal; }
+}
+
+.cx-app .page-toolbar.channel-management-picker { align-items: end; }
+.cx-app .channel-management-picker > .icon-button { min-height: 38px; width: auto; padding-inline: 12px; }
+.cx-app .domain-detail-grid .domain-inline-form { align-items: end; }
+.cx-app .domain-inline-form > .small-button { min-height: 38px; }
+.cx-app .organization-modebar, .cx-app .organization-layout-actions { flex-wrap: wrap; max-width: 100%; }

@@ -1,5 +1,14 @@
 # Changelog
 
+## v5.1.5 - 2026-12-30
+
+- Dashboard 按工作类型组织导航，按权限显示入口。交接时可以对照原始目标、当前修订和验收条件。
+- Dashboard groups pages by type of work and filters them by permission. Handoffs show the original objective alongside the current revision and acceptance criteria.
+- 修订或遗忘个人记忆前，先查看有权访问的两跳关联内容。确认时再次检查版本与权限。
+- Review related memories and work within two authorized hops before revising or forgetting a memory. The platform checks versions and access again at confirmation.
+- Desktop 核对未确认的发送结果。企业版频道和私聊记录已读位置。升级沿用 v5.1.4 的表结构。
+- Desktop checks unconfirmed sends. Enterprise channels and direct messages retain read positions. The upgrade preserves the v5.1.4 schema.
+
 ## v5.1.4 - 2026-12-28
 
 ### Core updates / 核心升级

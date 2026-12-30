@@ -59,6 +59,8 @@ import {
   X,
 } from "lucide-react";
 import "./app.css";
+import "./chuanxu-tokens-v2.css";
+import "./unified.css";
 import { FleetOverview, MonitorSummary, Presentation } from "./Operations";
 import ChannelComposer from "./ChannelComposer";
 import type { ChannelComposerHandle } from "./ChannelComposer";
@@ -131,7 +133,7 @@ function requestActivity(delta: number) {
 }
 
 const nav = [
-  ["monitor", "监控", "Monitor", Activity],
+  ["monitor", "总览", "Overview", Activity],
   ["wallboard", "管理大屏", "Executive wallboard", Activity],
   ["agents", "智能体", "Agents", Bot],
   ["tasks", "任务", "Tasks", PlayCircle],
@@ -213,7 +215,7 @@ const validationFieldLabels: Record<string, [string, string]> = {
   execution_mode: ["接入模式", "execution mode"],
   dimension: ["向量维度", "vector dimension"],
   distance_metric: ["距离度量", "distance metric"],
-  api_key: ["API Key", "API key"],
+  api_key: ["API 密钥", "API key"],
   secret_reference: ["企业密钥引用", "enterprise secret reference"],
   agent_id: ["智能体 ID", "Agent ID"],
   agent_name: ["智能体名称", "Agent name"],
@@ -501,15 +503,18 @@ function App() {
       />
     );
 
-  const allowedPages = new Set<string>(
-    capabilities?.pages || nav.map((item) => item[0]),
-  );
+  const allowedPages = new Set<string>(Array.isArray(capabilities?.pages) ? capabilities.pages : []);
+  const destination = page === "native-agents" ? "agents" :
+    page === "deployment" || page === "platform-operations" ? "platform" : page;
+  const available = allowedPages.has(destination) || allowedPages.has(page);
+  const firstPage = nav.find(([key]) => allowedPages.has(key))?.[0];
   return (
     <div className="cx-app">
+      <a className="cx-skip" href="#cx-main">{text("跳到主要内容", "Skip to content")}</a>
       <Header
         lang={lang}
         theme={theme}
-        page={page}
+        page={destination}
         allowedPages={allowedPages}
         releaseVersion={String(capabilities?.release_version || "")}
         expiresAt={me.expires_at}
@@ -545,18 +550,21 @@ function App() {
           </button>
         </div>
       )}
-      <main className="cx-main">
+      <main className="cx-main" id="cx-main" tabIndex={-1}>
         <PageErrorBoundary lang={lang} text={text}>
-          <PageView
+          {available ? <PageView
             key={page}
-            page={allowedPages.has(page) ? page : (nav.find((item) => allowedPages.has(item[0]))?.[0] || "agents")}
+            page={page}
             lang={lang}
             me={me}
             capabilities={capabilities}
             text={text}
             onNotice={setNotice}
             onCapabilitiesChanged={refreshCapabilities}
-          />
+          /> : <section className="info-panel" role="status">
+            <h1>{text("当前账号无法访问此页面", "This page is unavailable for your account")}</h1>
+            {firstPage && <a href={`/app/${firstPage}`}>{text("前往可访问的页面", "Open an available page")}</a>}
+          </section>}
         </PageErrorBoundary>
       </main>
     </div>
@@ -634,17 +642,40 @@ function Header({
     return () => window.clearInterval(timer);
   }, [deadline, onSessionExpired]);
   const clock = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-  const visibleNav = nav.filter((item) => allowedPages.has(item[0]));
-  const midpoint = Math.ceil(visibleNav.length / 2);
-  const navRows = [visibleNav.slice(0, midpoint), visibleNav.slice(midpoint)];
+  const navRows = [
+    [text("运行","Operations"), ["monitor","wallboard","agents","tasks"]],
+    [text("知识与工作","Knowledge & work"), ["knowledge","memory","skills","workspaces"]],
+    [text("编排与协作","Orchestration & collaboration"), ["specs","branches","loops","graph","channels","barriers"]],
+    [text("治理","Governance"), ["approvals","compliance","audit"]],
+    [text("管理","Administration"), ["users","organization","security-domains","platform"]],
+  ] as const;
+  const home = nav.find(([key]) => allowedPages.has(key))?.[0];
+  const navViewport = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const viewport = navViewport.current;
+    if (!viewport) return;
+    const reveal = () => {
+      const item = viewport.querySelector('[aria-current="page"]');
+      if (!item) return;
+      const box = viewport.getBoundingClientRect(), target = item.getBoundingClientRect();
+      if (target.left < box.left || target.right > box.right)
+        viewport.scrollLeft += target.left - box.left - (box.width - target.width) / 2;
+      if (target.top < box.top || target.bottom > box.bottom)
+        viewport.scrollTop += target.top - box.top - (box.height - target.height) / 2;
+    };
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [page, lang, home]);
   return (
     <header className={`cx-header${productIdentity.brand_key === "agentx" ? " cx-agentx-header" : ""}`}>
       <a
         className="cx-brand"
-        href="/app/monitor"
+        href={home && `/app/${home}`}
         onClick={(event) => {
           event.preventDefault();
-          onNavigate("monitor");
+          if (home) onNavigate(home);
         }}
         aria-label={text(
           `${productBrand("zh")} AI Agent 管理平台`,
@@ -653,7 +684,7 @@ function Header({
       >
         <img className={productLogoClass} src={productLogo} alt={productIdentity.brand_key === "agentx" ? "OpenTenBase" : ""} />
         <span>
-          <ProductWordmark lang={lang} theme={theme} />
+          <ProductWordmark lang={lang} theme="dark" />
           <small>
             <span className="cx-brand-product">
               {text("AI Agent 管理平台", "AI Agent Management Platform")}
@@ -681,16 +712,19 @@ function Header({
           <span>{text("可运维", "Operable")}</span>
         </span>
       </a>
-      <div className="cx-nav-stack">
+      <div className="cx-nav-stack" ref={navViewport}>
         <nav
           className="cx-nav"
           aria-label={text("主导航", "Primary navigation")}
         >
-          {navRows.map((row, rowIndex) => (
-            <span className="cx-nav-row" key={`nav-row-${rowIndex}`}>
+          {navRows.map(([label, keys]) => {
+            const row = keys.flatMap(key => nav.filter(item => item[0] === key && allowedPages.has(key)));
+            return row.length > 0 && <span className="cx-nav-row" key={keys[0]} role="group" aria-label={label}>
+              <span className="cx-group-label" aria-hidden="true">{label}</span>
               {row.map(([key, zh, en, Icon]) => (
                 <a
                   className={key === page ? "active" : ""}
+                  aria-current={key === page ? "page" : undefined}
                   href={`/app/${key}`}
                   onClick={(event) => {
                     event.preventDefault();
@@ -698,12 +732,12 @@ function Header({
                   }}
                   key={key}
                 >
-                  <Icon size={14} />
+                  <Icon size={17} />
                   <span>{text(zh, en)}</span>
                 </a>
               ))}
-            </span>
-          ))}
+            </span>;
+          })}
         </nav>
       </div>
       <div className="cx-actions">
@@ -1495,14 +1529,14 @@ function PlatformCapabilitiesPage({
       const blocked = Boolean(item.mandatory) || !item.edition_available;
       return <div className="capability-row" key={String(item.capability_key)}>
         <div><strong>{lang === "zh" ? item.display_name_zh : item.display_name_en}</strong><small>{String(item.capability_key)} · v{String(item.version)}</small></div>
-        <div className="capability-dependencies">{item.dependencies?.length ? `${text("依赖", "Depends on")}: ${item.dependencies.join(", ")}` : text("无功能依赖", "No capability dependencies")}</div>
+        <div className="capability-dependencies">{item.dependencies?.length ? `${text("依赖", "Depends on")}: ${item.dependencies.map((key: string) => { const dep = payload.items?.find((row: Row) => row.capability_key === key); return (lang === "zh" ? dep?.display_name_zh : dep?.display_name_en) || key; }).join(lang === "zh" ? "、" : ", ")}` : text("无功能依赖", "No capability dependencies")}</div>
         <button type="button" role="switch" aria-checked={Boolean(item.effective_enabled)} className={`capability-switch ${item.effective_enabled ? "active" : ""}`} disabled={blocked} onClick={() => { setSelected(item); setReason(""); }} title={blocked ? text("系统保护或当前版本不可用", "Protected by the system or unavailable in this edition") : text("变更功能状态", "Change capability state")}><span /><b>{item.effective_enabled ? text("开启", "On") : text("关闭", "Off")}</b></button>
       </div>;
     })}</div></InfoPanel>)}
     {!loading && activeTab === "graph" && <InfoPanel title={text("图工程生产基线", "Graph Engineering Production baseline")} text={text} protectedView>
-      <div className="profile-status"><div><span>{text("当前运行档案", "Current runtime profile")}</span><strong>{text("生产", "Production")}</strong></div><span className="tag">Production</span></div>
-      <p className="cx-form-hint">{text("运行档案固定为 Production，不提供实验档案切换。以下能力可在生产治理边界内受控调整：变更必须填写原因；启用或受控启用时必须提供证据引用；核心能力和依赖由数据库服务端强制校验。", "The runtime profile is fixed to Production and has no experimental-profile switch. The capabilities below can be adjusted inside governed Production boundaries: every change requires a reason, enablement or controlled enablement requires evidence, and the database enforces core and dependency checks.")}</p>
-      <DataTable headers={[text("能力", "Capability"), text("状态", "State"), text("版本", "Version"), text("原因", "Reason"), text("操作", "Action")]} rows={listPayload(graphMatrix, ["items"]).map((item) => { const mandatory = String(item.mandatory || "N").toUpperCase() === "Y"; return [lang === "zh" ? item.display_name_zh : item.display_name_en, displayRowValue(lang, item.state), item.version, item.reason || "-", <button type="button" className="small-button" disabled={busy || mandatory} onClick={() => { setGraphSelected(item); setGraphState(String(item.state || "CONTROLLED").toUpperCase()); setGraphReason(""); setGraphEvidence(""); }}>{mandatory ? text("核心能力", "Core capability") : text("调整", "Adjust")}</button>]; })} empty={text("Graph Production Profile 不可用", "Graph Production Profile unavailable")} text={text} />
+      <div className="profile-status"><div><span>{text("当前运行档案", "Current runtime profile")}</span><strong>{text("生产", "Production")}</strong></div></div>
+      <p className="cx-form-hint">{text("运行档案固定为生产档案，不提供实验档案切换。以下能力可在生产治理边界内受控调整：变更必须填写原因；启用或受控启用时必须提供证据引用；核心能力和依赖由数据库服务端强制校验。", "The runtime profile is fixed to Production and has no experimental-profile switch. The capabilities below can be adjusted inside governed Production boundaries: every change requires a reason, enablement or controlled enablement requires evidence, and the database enforces core and dependency checks.")}</p>
+      <DataTable headers={[text("能力", "Capability"), text("状态", "State"), text("版本", "Version"), text("原因", "Reason"), text("操作", "Action")]} rows={listPayload(graphMatrix, ["items"]).map((item) => { const mandatory = String(item.mandatory || "N").toUpperCase() === "Y"; return [lang === "zh" ? item.display_name_zh : item.display_name_en, displayRowValue(lang, item.state), item.version, systemLabel(lang, item.reason) || "-", <button type="button" className="small-button" disabled={busy || mandatory} onClick={() => { setGraphSelected(item); setGraphState(String(item.state || "CONTROLLED").toUpperCase()); setGraphReason(""); setGraphEvidence(""); }}>{mandatory ? text("核心能力", "Core capability") : text("调整", "Adjust")}</button>]; })} empty={text("Graph Production Profile 不可用", "Graph Production Profile unavailable")} text={text} />
     </InfoPanel>}
     {!loading && activeTab === "registration" && <ExternalRegistrationPolicyPanel lang={lang} text={text} onNotice={onNotice} />}
     {!loading && activeTab === "session" && <InfoPanel title={text("会话策略", "Session policies")} text={text}><p className="cx-form-hint">{text("Dashboard 与 Portal 分别配置。空闲超时默认 5 分钟；绝对会话时长限制单次登录的最长存续时间。", "Dashboard and Portal are configured independently. Idle timeout defaults to five minutes; absolute lifetime caps one login session.")}</p><div className="two-column-panels">{(["dashboard", "portal"] as const).map((kind) => <form key={kind} className="compact-form" onSubmit={(event) => { event.preventDefault(); void updatePolicy(kind, event.currentTarget); }}><strong>{kind === "dashboard" ? "Dashboard" : "Portal"}</strong><label>{text("空闲秒数", "Idle seconds")}<input name="idle_timeout_seconds" type="number" min="60" max="86400" defaultValue={String(policies[kind]?.idle_timeout_seconds || 300)} /></label><label>{text("绝对秒数", "Absolute seconds")}<input name="absolute_timeout_seconds" type="number" min="60" max="86400" defaultValue={String(policies[kind]?.absolute_timeout_seconds || 28800)} /></label><label>{text("变更原因", "Change reason")}<input name="reason" required /></label><button className="small-button" disabled={busy}><Check size={14} />{text("保存策略", "Save policy")}</button></form>)}</div></InfoPanel>}
@@ -1710,7 +1744,7 @@ function PlatformPoolGovernancePanel({
       <ConfigField label={text("操作", "Action")} hint={text("激活要求共享 Agent Pool 运行目录已绑定。", "Activation requires the shared Agent Pool runtime directory binding.")} action><button className="small-button" disabled={busy}><Check size={14} />{text("激活节点", "Activate node")}</button></ConfigField>
     </form>
     <DataTable headers={[text("节点", "Node"), text("接入方式", "Integration"), text("状态", "Status"), text("最后心跳", "Last heartbeat"), text("运行时版本", "Runtime version")]} rows={(data.onboardings || []).map((item: Row) => [item.node_key, displayRowValue(lang, item.integration_kind), displayRowValue(lang, item.status), displayRowValue(lang, item.last_heartbeat_at) || "-", item.runtime_version || "-"])} empty={text("暂无主机接入记录", "No host onboarding records")} text={text} />
-    <DataTable headers={[text("运行主机", "Runtime host"), text("Host Manager", "Host Manager"), text("引导状态", "Bootstrap state"), text("远程 root", "Remote root"), text("UID/GID 范围", "UID/GID range"), text("恢复通道", "Recovery channel")]} rows={(data.runtimeHosts || []).map((item: Row) => [item.node_key, item.host_manager_version || "-", displayRowValue(lang, item.bootstrap_state), displayRowValue(lang, item.root_remote_login), `${item.uid_min || "-"} - ${item.uid_max || "-"}`, item.recovery_channel || "-"])} empty={text("暂无已验证运行主机", "No verified runtime hosts")} text={text} />
+    <DataTable headers={[text("运行主机", "Runtime host"), text("主机管理器", "Host Manager"), text("引导状态", "Bootstrap state"), text("远程 root", "Remote root"), text("UID/GID 范围", "UID/GID range"), text("恢复通道", "Recovery channel")]} rows={(data.runtimeHosts || []).map((item: Row) => [item.node_key, item.host_manager_version || "-", displayRowValue(lang, item.bootstrap_state), displayRowValue(lang, item.root_remote_login), `${item.uid_min || "-"} - ${item.uid_max || "-"}`, item.recovery_channel || "-"])} empty={text("暂无已验证运行主机", "No verified runtime hosts")} text={text} />
     </InfoPanel>
     <div className="pool-config-stack"><InfoPanel title={text("Agent Pool 目录配置", "Agent Pool directory configuration")} text={text}><div className="pool-config-stack">{storageRegistration("AGENT_POOL_RUNTIME")}{storageRegistration("AGENT_POOL_AGENT_RUNTIME")}</div></InfoPanel></div>
     {bindingPanel("AGENT_POOL_RUNTIME")}
@@ -1942,11 +1976,11 @@ function LLMProviderProfilesPanel({ lang, capabilities, text, onNotice }: {
       <ConfigField label={text("配置键", "Profile key")} hint={text("平台内唯一标识。", "Unique platform identifier.")}><input name="profile_key" required /></ConfigField>
       <ConfigField label={text("服务地址", "Provider URL")} hint={text("受控的 OpenAI 兼容服务根地址。", "Approved OpenAI-compatible service root.")}><input name="provider_url" type="url" required /></ConfigField>
       <ConfigField label={text("模型 ID", "Model ID")} hint={text("服务端发布的模型标识。", "Model identifier exposed by the provider.")}><input name="model_id" required /></ConfigField>
-      <ConfigField label={text("API Key", "API key")} hint={text("可留空；填写后仅保存密文。", "Optional; stored only as ciphertext.")}><input name="api_key" type="password" autoComplete="new-password" /></ConfigField>
+      <ConfigField label={text("API 密钥", "API key")} hint={text("可留空；填写后仅保存密文。", "Optional; stored only as ciphertext.")}><input name="api_key" type="password" autoComplete="new-password" /></ConfigField>
       <ConfigField label={text("保存原因", "Save reason")} hint={text("至少三个字符并写入审计。", "At least three characters and audited.")}><input name="reason" required /></ConfigField>
       <ConfigField label={text("测试与保存", "Test and save")} hint={testedVersion === draftVersion ? text("测试通过，可以保存。", "Test passed; saving is enabled.") : text("修改任一字段后需重新测试。", "Retest after changing any field.")} action><div className="action-button-row"><button type="button" className="small-button" disabled={busy || testing} onClick={() => void testProfile()}><Activity className={testing ? "spin" : ""} size={14} />{text("测试", "Test")}</button><button className="primary-button" disabled={busy || testedVersion !== draftVersion}><Plus size={14} />{text("保存", "Save")}</button></div></ConfigField>
     </form>}
-    {loading ? <PageLoading text={text} /> : <DataTable headers={[text("配置", "Profile"), text("模型", "Model"), text("密钥", "Secret"), text("健康", "Health"), text("模型路由", "Model routing"), text("操作", "Action")]} rows={profiles.map((item) => { const id = String(item.profile_id || ""); const saved = routingByProfile[id] || { direct: true, gateway: false, address: "" }; const draft = routingDraft[id] || saved; const changed = draft.direct !== saved.direct || draft.gateway !== saved.gateway; const update = (key: "direct" | "gateway") => setRoutingDraft((current) => ({ ...current, [id]: { ...draft, [key]: !draft[key] } })); return [item.profile_key, item.model_id, item.secret_present ? text("已加密", "Encrypted") : text("未设置", "Not set"), displayRowValue(lang, item.health_state), canManage ? <div className="route-mode-control"><div className="route-mode-options"><label className={draft.direct ? "route-choice active" : "route-choice"}><input type="checkbox" checked={draft.direct} onChange={() => update("direct")} disabled={busy} />{text("直连", "Direct")}</label><label className={draft.gateway ? "route-choice active" : "route-choice"}><input type="checkbox" checked={draft.gateway} onChange={() => update("gateway")} disabled={busy} />{text("平台网关", "Gateway")}</label><input className="route-address" value={draft.address} readOnly title={draft.address} aria-label={text("平台自动分发地址", "Platform-distributed URL")} /></div><button type="button" className={`small-button route-confirm${changed ? " pending" : ""}`} disabled={busy || !changed} onClick={() => void confirmRouting(item)}><Check size={13} />{text("确认变更", "Confirm")}</button></div> : text("只读", "Read-only"), canManage && String(item.status || "").toUpperCase() !== "RETIRED" ? <span className="actions-row"><button className="small-button" disabled={busy} onClick={() => void probe(String(item.profile_id))}>{text("探活", "Probe")}</button><button className="small-button danger" disabled={busy} onClick={() => setReasonDialog({ kind: "retire", item })}>{text("移除", "Retire")}</button></span> : displayRowValue(lang, item.status)]; })} empty={text("暂无 LLM 配置", "No LLM profiles")} text={text} />}
+    {loading ? <PageLoading text={text} /> : <DataTable headers={[text("配置", "Profile"), text("模型", "Model"), text("密钥", "Secret"), text("健康", "Health"), text("模型路由", "Model routing"), text("操作", "Action")]} rows={profiles.map((item) => { const id = String(item.profile_id || ""); const saved = routingByProfile[id] || { direct: true, gateway: false, address: "" }; const draft = routingDraft[id] || saved; const changed = draft.direct !== saved.direct || draft.gateway !== saved.gateway; const update = (key: "direct" | "gateway") => setRoutingDraft((current) => ({ ...current, [id]: { ...draft, [key]: !draft[key] } })); return [systemLabel(lang,item.profile_key), item.model_id, item.secret_present ? text("已加密", "Encrypted") : text("未设置", "Not set"), displayRowValue(lang, item.health_state), canManage ? <div className="route-mode-control"><div className="route-mode-options"><label className={draft.direct ? "route-choice active" : "route-choice"}><input type="checkbox" checked={draft.direct} onChange={() => update("direct")} disabled={busy} />{text("直连", "Direct")}</label><label className={draft.gateway ? "route-choice active" : "route-choice"}><input type="checkbox" checked={draft.gateway} onChange={() => update("gateway")} disabled={busy} />{text("平台网关", "Gateway")}</label><input className="route-address" value={draft.address} readOnly title={draft.address} aria-label={text("平台自动分发地址", "Platform-distributed URL")} /></div><button type="button" className={`small-button route-confirm${changed ? " pending" : ""}`} disabled={busy || !changed} onClick={() => void confirmRouting(item)}><Check size={13} />{text("确认变更", "Confirm")}</button></div> : text("只读", "Read-only"), canManage && String(item.status || "").toUpperCase() !== "RETIRED" ? <span className="actions-row"><button className="small-button" disabled={busy} onClick={() => void probe(String(item.profile_id))}>{text("探活", "Probe")}</button><button className="small-button danger" disabled={busy} onClick={() => setReasonDialog({ kind: "retire", item })}>{text("移除", "Retire")}</button></span> : displayRowValue(lang, item.status)]; })} empty={text("暂无 LLM 配置", "No LLM profiles")} text={text} />}
     <DetailDrawer open={Boolean(reasonDialog)} title={text("输入变更原因", "Enter change reason")} onClose={() => { if (!busy) setReasonDialog(null); }} text={text}>{reasonDialog && <form className="configuration-form compact-configuration-form" onSubmit={(event) => { event.preventDefault(); const reason = String(new FormData(event.currentTarget).get("reason") || "").trim(); if (reason.length < 3) return; if (reasonDialog.kind === "retire") void retire(reasonDialog.item, reason); else void confirmRouting(reasonDialog.item, reason); }}><ConfigField label={text("原因", "Reason")} hint={text("至少三个字符并写入审计。", "At least three characters and audited.")}><input name="reason" required /></ConfigField><button className={`small-button confirm-drawer-button${reasonDialog.kind === "retire" ? " danger" : ""}`} disabled={busy}><Check size={14} />{text(reasonDialog.kind === "retire" ? "确认移除" : "确认变更", reasonDialog.kind === "retire" ? "Confirm retirement" : "Confirm change")}</button></form>}</DetailDrawer>
     {capabilities?.model_runtime_context_enabled && canAction(capabilities, "model_gateway.manage") && <ModelEndpointCapacity request={(path, options) => api<Row>(path, options)} text={text} profiles={profiles} />}
   </InfoPanel>;
@@ -2002,11 +2036,11 @@ function ModelGovernancePanel({ lang, capabilities, text, onNotice }: {
     {loading ? <PageLoading text={text} /> : tab === "quota" ? <>
       {canGateway && <InfoPanel title={text("新增配额策略", "Create quota policy")} text={text}><form className="configuration-form compact-configuration-form" onSubmit={(event) => { event.preventDefault(); const row = formRow(event.currentTarget); void submit("/api/model-gateway/quotas", row, text("配额策略已创建", "Quota policy created")); }}>
         <ConfigField label={text("策略键", "Policy key")} hint={text("同一策略键按版本递增。", "Versions advance under one policy key.")}><input name="policy_key" required /></ConfigField>
-        <ConfigField label={text("作用范围", "Scope")} hint={text("全局无需范围 ID；其他范围必须指定 ID。", "Global requires no ID; other scopes require one.")}><div className="inline-field-pair"><select name="scope_type" defaultValue="GLOBAL"><option value="GLOBAL">Global</option><option value="CREDENTIAL">Credential</option><option value="PRINCIPAL">Principal</option><option value="AGENT">Agent</option><option value="HUMAN">Human</option><option value="ORGANIZATION">Organization</option><option value="SECURITY_DOMAIN">Security Domain</option><option value="PROFILE">Profile</option><option value="MODEL">Model</option><option value="COST_CENTER">Cost Center</option></select><input name="scope_id" placeholder="ID" /></div></ConfigField>
-        <ConfigField label={text("度量与限制", "Metric and limit")} hint={text("成本限制必须填写币种。", "Cost limits require a currency.")}><div className="inline-field-pair"><select name="metric" defaultValue="TOKEN"><option value="TOKEN">Token</option><option value="COST">Cost</option></select><input name="limit_value" inputMode="decimal" required placeholder="100000" /><input name="currency" placeholder="CNY/USD" /></div></ConfigField>
-        <ConfigField label={text("执行方式", "Enforcement")} hint={text("硬限制拒绝调用；预警模式继续调用并记录告警。", "Hard limits reject dispatch; warn mode records a warning.")}><div className="inline-field-pair"><select name="enforcement" defaultValue="HARD"><option value="HARD">Hard</option><option value="WARN">Warn</option></select><select name="window_type" defaultValue="MONTHLY"><option value="DAILY">Daily</option><option value="MONTHLY">Monthly</option></select></div></ConfigField>
+        <ConfigField label={text("作用范围", "Scope")} hint={text("全局无需范围 ID；其他范围必须指定 ID。", "Global requires no ID; other scopes require one.")}><div className="inline-field-pair"><select name="scope_type" defaultValue="GLOBAL"><option value="GLOBAL">{text("全局", "Global")}</option><option value="CREDENTIAL">{text("凭据", "Credential")}</option><option value="PRINCIPAL">{text("主体", "Principal")}</option><option value="AGENT">{text("智能体", "Agent")}</option><option value="HUMAN">{text("人员", "Human")}</option><option value="ORGANIZATION">{text("组织", "Organization")}</option><option value="SECURITY_DOMAIN">{text("安全域", "Security Domain")}</option><option value="PROFILE">{text("模型配置", "Profile")}</option><option value="MODEL">{text("模型", "Model")}</option><option value="COST_CENTER">{text("成本中心", "Cost Center")}</option></select><input name="scope_id" placeholder="ID" /></div></ConfigField>
+        <ConfigField label={text("度量与限制", "Metric and limit")} hint={text("成本限制必须填写币种。", "Cost limits require a currency.")}><div className="inline-field-pair"><select name="metric" defaultValue="TOKEN"><option value="TOKEN">{text("词元", "Token")}</option><option value="COST">{text("成本", "Cost")}</option></select><input name="limit_value" inputMode="decimal" required placeholder="100000" /><input name="currency" placeholder="CNY/USD" /></div></ConfigField>
+        <ConfigField label={text("执行方式", "Enforcement")} hint={text("硬限制拒绝调用；预警模式继续调用并记录告警。", "Hard limits reject dispatch; warn mode records a warning.")}><div className="inline-field-pair"><select name="enforcement" defaultValue="HARD"><option value="HARD">{text("硬限制", "Hard")}</option><option value="WARN">{text("仅预警", "Warn")}</option></select><select name="window_type" defaultValue="MONTHLY"><option value="DAILY">{text("每日", "Daily")}</option><option value="MONTHLY">{text("每月", "Monthly")}</option></select></div></ConfigField>
         <ConfigField label={text("单次预留量", "Reservation amount")} hint={text("调用前按此数量原子预留。", "Reserved atomically before dispatch.")}><input name="reservation_value" inputMode="decimal" required defaultValue="4096" /></ConfigField>
-        <ConfigField label={text("断流策略", "Incomplete policy")} hint={text("按预留量结算或释放。", "Settle the reservation or release it.")}><select name="incomplete_policy" defaultValue="CHARGE_RESERVED"><option value="CHARGE_RESERVED">Charge reserved</option><option value="RELEASE">Release</option></select></ConfigField>
+        <ConfigField label={text("断流策略", "Incomplete policy")} hint={text("按预留量结算或释放。", "Settle the reservation or release it.")}><select name="incomplete_policy" defaultValue="CHARGE_RESERVED"><option value="CHARGE_RESERVED">{text("按预留量结算", "Charge reserved")}</option><option value="RELEASE">{text("释放预留量", "Release")}</option></select></ConfigField>
         <ConfigField label={text("合规原因", "Compliance reason")} hint={text("必填并留存。", "Required and retained.")}><input name="reason" required /></ConfigField>
         <ConfigField label={text("操作", "Action")} hint={text("策略生效后参与下一次调用。", "Applies to the next matching call.")} action><button className="primary-button" disabled={busy}><Plus size={14} />{text("创建策略", "Create policy")}</button></ConfigField>
       </form></InfoPanel>}
@@ -2299,7 +2333,7 @@ function DeploymentModelsPage({
           <ConfigField label={text("向量维度", "Vector dimension")} hint={observedDimension ? text("已由模型测试自动识别；不可手工修改。", "Discovered by the provider test; cannot be edited manually.") : text("点击测试后由模型服务自动识别；不可手工填写。", "Discovered automatically by the provider test; do not enter it manually.")}><output className="derived-value" aria-live="polite">{observedDimension || text("待测试", "Pending test")}</output></ConfigField>
           <ConfigField label={text("距离度量", "Distance metric")} hint={text("推荐余弦距离；仅在服务要求时选择其他项。", "Cosine is recommended; choose another only when required.")}><select name="distance_metric" defaultValue="COSINE"><option value="COSINE">{text("余弦距离（推荐）", "Cosine (recommended)")}</option><option value="EUCLIDEAN">{text("欧氏距离", "Euclidean")}</option><option value="DOT_PRODUCT">{text("点积", "Dot product")}</option></select></ConfigField>
           <ConfigField label={text("向量归一化", "Normalize vectors")} hint={text("平台统一契约强制启用，所有写入同一空间的智能体使用一致规则；这不代表不同智能体会产生相同向量。", "The platform Contract enforces one rule for every Agent writing to the Space; this does not make Agents produce identical vectors.")}><output className="derived-value enforced-value">{text("平台强制启用", "Enforced by platform")}</output></ConfigField>
-          <ConfigField label={text("API Key", "API key")} hint={text("如填写，仅以加密密文保存且不会回显；留空即按无 API Key 测试和保存。", "When provided, stored only as ciphertext and never returned; leave empty to test and save without an API key.")}><input name="api_key" type="password" autoComplete="new-password" /></ConfigField>
+          <ConfigField label={text("API 密钥", "API key")} hint={text("如填写，仅以加密密文保存且不会回显；留空即按无 API Key 测试和保存。", "When provided, stored only as ciphertext and never returned; leave empty to test and save without an API key.")}><input name="api_key" type="password" autoComplete="new-password" /></ConfigField>
           <ConfigField label={text("企业密钥引用", "Enterprise secret reference")} hint={text("可替代直接保存密钥的企业密管引用。", "Enterprise secret-manager reference instead of a direct key.")}><input name="secret_reference" /></ConfigField>
           <ConfigField label={text("变更原因", "Change reason")} hint={text("写入审计记录，至少三个字符。", "Written to audit; at least three characters.")}><input name="reason" required /></ConfigField>
           <ConfigField label={text("自动测试并配置", "Test and configure automatically")} hint={testedDraftVersion === draftVersion ? text("已完成测试并自动维护统一契约、默认空间和平台绑定。", "The test passed and the unified Contract, default Space, and platform binding were maintained automatically.") : text("点击后先测试模型服务；成功后自动识别维度并完成平台配置。", "The provider is tested first; on success the dimension is discovered and platform configuration is completed automatically.")} action><button type="button" className="primary-button" disabled={busy || testing} onClick={() => void testProfile()}><Activity className={testing ? "spin" : ""} size={15} />{testing ? text("测试并配置中", "Testing and configuring") : text("测试并自动配置", "Test and configure")}</button></ConfigField>
@@ -2325,9 +2359,9 @@ function DeploymentModelsPage({
         </form>
         <DataTable headers={[text("主体", "Subject"), text("效果", "Effect"), text("模型限制", "Profile limit"), text("请求限制", "Request limits"), text("有效期", "Validity"), text("状态", "Status"), text("操作", "Action")]} rows={grants.map((item) => [`${displayRowValue(lang, item.subject_type)} · ${item.subject_id}`, displayRowValue(lang, item.effect), item.allowed_profile_id || text("当前绑定", "Current Binding"), `${item.max_batch_size} ${text("条", "texts")} · ${item.max_input_chars} ${text("字符", "chars")}`, `${displayRowValue(lang, item.valid_from || text("立即", "Immediate"))} → ${displayRowValue(lang, item.valid_until || text("长期", "No expiry"))}`, displayRowValue(lang, item.status), String(item.status || "").toUpperCase() === "ACTIVE" ? <button type="button" className="small-button danger" disabled={busy} onClick={() => void revokeAccessGrant(item)}><Trash2 size={13} />{text("撤销", "Revoke")}</button> : "-"])} empty={text("尚未配置外部 Agent 的 Embedding 调用授权", "No external Agent Embedding access grants configured")} text={text} />
       </InfoPanel>}
-      <InfoPanel title={text("自动化结果", "Automated results")} text={text}><p className="cx-form-hint">{text("配置、契约、默认空间、平台绑定和迁移任务均由上方的自动化流程维护。以下为只读状态，不提供手工创建、修改或补偿入口。", "The configuration, Contract, default Space, platform binding, and migration jobs are maintained by the automated workflow above. These are read-only results; no manual create, update, or compensation path is available here.")}</p><DataTable headers={[text("配置", "Profile"), text("模式", "Mode"), text("模型", "Model"), text("维度", "Dimension"), text("密钥", "Secret"), text("状态", "State")]} rows={profiles.map((item) => [item.profile_key, displayRowValue(lang, item.execution_mode), item.model_id || "-", item.dimension, item.secret_present ? text("已加密", "Encrypted") : "-", displayRowValue(lang, item.health_state)])} empty={text("尚未配置 Embedding", "No Embedding configured")} text={text} /><DataTable headers={[text("契约", "Contract"), text("模型", "Model"), text("维度", "Dimension"), text("模式", "Mode"), text("状态", "State")]} rows={contracts.map((item) => [item.contract_id, item.model_id || "-", item.dimension, displayRowValue(lang, item.execution_mode), displayRowValue(lang, item.status)])} empty={text("尚未创建契约", "No Contract created")} text={text} /><DataTable headers={[text("空间", "Space"), text("契约", "Contract"), text("验证", "Validation"), text("默认", "Default"), text("可写", "Writable")]} rows={spaces.map((item) => [item.space_key, item.contract_id || "-", displayRowValue(lang, item.validation_state), item.is_default, item.write_enabled])} empty={text("尚未创建空间", "No Space created")} text={text} />
-      <DataTable headers={[text("范围", "Scope"), text("主体", "Subject"), text("配置", "Profile"), text("空间", "Space"), text("版本", "Version")]} rows={bindings.map((item) => [displayRowValue(lang, item.binding_scope), item.binding_subject_id, item.profile_key || item.profile_id, item.space_key || item.space_id, item.version])} empty={text("平台默认绑定尚未建立", "No platform default binding")} text={text} /><DataTable headers={[text("任务", "Job"), text("类型", "Kind"), text("状态", "State"), text("目标空间", "Target space"), text("时间", "Time")]} rows={jobs.map((item) => [item.job_id, displayRowValue(lang, item.job_kind), displayRowValue(lang, item.status), item.target_space_id, displayRowValue(lang, item.created_at)])} empty={text("没有自动迁移任务", "No automated migration jobs")} text={text} /></InfoPanel>
-      <InfoPanel title={text("部署证据", "Deployment evidence")} text={text}><DataTable headers={[text("运行", "Run"), text("数据库", "Database"), text("版本", "Version"), text("状态", "State"), text("当前步骤", "Current step"), text("时间", "Time")]} rows={runs.map((item) => [item.run_id, item.database_dialect, item.package_version, displayRowValue(lang, item.status), item.current_step || "-", displayRowValue(lang, item.updated_at)])} empty={text("当前数据库没有部署证据", "No deployment evidence in this database")} text={text} /></InfoPanel>
+      <InfoPanel title={text("自动化结果", "Automated results")} text={text}><p className="cx-form-hint">{text("配置、契约、默认空间、平台绑定和迁移任务均由上方的自动化流程维护。以下为只读状态，不提供手工创建、修改或补偿入口。", "The configuration, Contract, default Space, platform binding, and migration jobs are maintained by the automated workflow above. These are read-only results; no manual create, update, or compensation path is available here.")}</p><DataTable headers={[text("配置", "Profile"), text("模式", "Mode"), text("模型", "Model"), text("维度", "Dimension"), text("密钥", "Secret"), text("状态", "State")]} rows={profiles.map((item) => [systemLabel(lang,item.profile_key), displayRowValue(lang, item.execution_mode), item.model_id || "-", item.dimension, item.secret_present ? text("已加密", "Encrypted") : "-", displayRowValue(lang, item.health_state)])} empty={text("尚未配置 Embedding", "No Embedding configured")} text={text} /><DataTable headers={[text("契约", "Contract"), text("模型", "Model"), text("维度", "Dimension"), text("模式", "Mode"), text("状态", "State")]} rows={contracts.map((item) => [item.contract_id, item.model_id || "-", item.dimension, displayRowValue(lang, item.execution_mode), displayRowValue(lang, item.status)])} empty={text("尚未创建契约", "No Contract created")} text={text} /><DataTable headers={[text("空间", "Space"), text("契约", "Contract"), text("验证", "Validation"), text("默认", "Default"), text("可写", "Writable")]} rows={spaces.map((item) => [systemLabel(lang, item.space_key), item.contract_id || "-", displayRowValue(lang, item.validation_state), item.is_default, item.write_enabled])} empty={text("尚未创建空间", "No Space created")} text={text} />
+      <DataTable headers={[text("范围", "Scope"), text("主体", "Subject"), text("配置", "Profile"), text("空间", "Space"), text("版本", "Version")]} rows={bindings.map((item) => [displayRowValue(lang, item.binding_scope), item.binding_subject_id, systemLabel(lang, item.profile_key || item.profile_id), systemLabel(lang, item.space_key || item.space_id), item.version])} empty={text("平台默认绑定尚未建立", "No platform default binding")} text={text} /><DataTable headers={[text("任务", "Job"), text("类型", "Kind"), text("状态", "State"), text("目标空间", "Target space"), text("时间", "Time")]} rows={jobs.map((item) => [item.job_id, displayRowValue(lang, item.job_kind), displayRowValue(lang, item.status), item.target_space_id, displayRowValue(lang, item.created_at)])} empty={text("没有自动迁移任务", "No automated migration jobs")} text={text} /></InfoPanel>
+      <InfoPanel title={text("部署证据", "Deployment evidence")} text={text}><DataTable headers={[text("运行", "Run"), text("数据库", "Database"), text("版本", "Version"), text("状态", "State"), text("当前步骤", "Current step"), text("时间", "Time")]} rows={runs.map((item) => [item.run_id, item.database_dialect, item.package_version, displayRowValue(lang, item.status), systemLabel(lang, item.current_step || "-"), displayRowValue(lang, item.updated_at)])} empty={text("当前数据库没有部署证据", "No deployment evidence in this database")} text={text} /></InfoPanel>
     </>}
   </section>;
 }
@@ -2427,6 +2461,15 @@ function NativeAgentsPage({
   const agents = listPayload(data.agents, ["items"]);
   const templates = listPayload(data.templates, ["items"]);
   const templateVersions = listPayload(data.templateVersions, ["items"]);
+  function templateTitle(item: Row) {
+    let spec = item.content_json;
+    if (typeof spec === "string") {
+      try { spec = JSON.parse(spec); } catch { spec = null; }
+    }
+    const name = spec?.[lang === "zh" ? "display_name_zh" : "display_name_en"];
+    if (typeof name === "string" && name.trim()) return name;
+    return systemLabel(lang, item.display_name);
+  }
   function templateAction(item: Row) {
     if (!canManage || item.template_kind !== templateKind || item.template_status === "RETIRED") return "–";
     const retire = item.status === "PUBLISHED";
@@ -2544,7 +2587,7 @@ function NativeAgentsPage({
   if (templateKind) {
     if (!canManage) return null;
     if (loading) return <PageLoading text={text} />;
-    return <InfoPanel title={expert ? text("专家模板版本", "Expert template versions") : text("Agent 模板版本", "Agent template versions")} text={text}><p className="cx-form-hint">{expert ? text("发布后可在 Portal 新会话中选择。专家只指导回答，不创建 Agent 或授予权限。更新后旧会话保留原版本，停用后需重新选择。", "Published experts guide new Portal chats without creating Agents or granting access. Existing chats keep their version until retirement, then require a new choice.") : text("发布版本会形成不可变快照；回滚通过重新发布历史版本完成。既有 Agent 继续绑定原版本。模板只定义建议和安全基线，不直接授予资源权限。", "Publishing creates an immutable snapshot. Rollback republishes a historical version, while existing Agents remain pinned to their original version. Templates describe guidance and safeguards, and do not grant resource permissions.")}</p><form className="configuration-form compact-configuration-form" onSubmit={createTemplateDraft}><ConfigField label={text("模板标识与名称", "Template key and name")} hint={text("两类模板共用唯一标识。沿用同类标识可创建新版本。", "Keys are unique across both kinds. Reuse a key of the same kind to add a version.")}><div className="inline-field-pair"><input name="template_key" pattern="[a-z][a-z0-9-]{1,126}" required /><input name="display_name" maxLength={256} required /></div></ConfigField><ConfigField label={text("场景分类与风险", "Scenario category and risk")} hint={text("办公场景可选择企业办公分类。", "Choose Enterprise office for workplace scenarios.")}><div className="inline-field-pair"><select name="category" defaultValue="ENTERPRISE_OFFICE">{[["ENTERPRISE_OFFICE","企业办公","Enterprise office"],["KNOWLEDGE","知识","Knowledge"],["CUSTOMER_SERVICE","客户服务","Customer service"],["IT_OPERATIONS","IT 运维","IT operations"],["RESEARCH_DEVELOPMENT","研发","Research and development"],["DATA_ANALYSIS","数据分析","Data analysis"],["SECURITY_COMPLIANCE","安全合规","Security and compliance"],["MULTI_AGENT","多 Agent 协作","Multi-Agent collaboration"],["GENERAL","通用","General"]].map(([value,zh,en]) => <option key={value} value={value}>{text(zh,en)}</option>)}</select><select name="risk_level" defaultValue="LOW"><option value="LOW">{text("低风险","Low risk")}</option><option value="MEDIUM">{text("中风险","Medium risk")}</option><option value="HIGH">{text("高风险","High risk")}</option></select></div></ConfigField><ConfigField label={text("用途说明", "Purpose summary")} hint={expert ? text("提供中英文说明，便于 Portal 目录展示。", "Provide Chinese and English summaries for the Portal catalog.") : text("说明此 Agent 适用的业务任务。", "Describe the business tasks for this Agent.")}><div className="inline-field-pair"><input name="summary_zh" maxLength={2000} required /><input name="summary_en" maxLength={2000} required /></div></ConfigField><TemplateGuidance expert={expert} key={templateRevision} text={text} busy={busy}/><ConfigField label={text("变更原因", "Change reason")} hint={text("写入审计记录，至少三个字符。", "Recorded in audit; at least three characters.")}><input name="reason" minLength={3} maxLength={2000} required /></ConfigField><ConfigField label={text("操作", "Action")} hint={text("新模板先保存为受限、只读草稿。", "New templates are saved as restricted, read-only drafts.")} action><button className="primary-button" disabled={busy || !canManage}><Plus size={14} />{text("创建模板草稿", "Create template draft")}</button></ConfigField></form><DataTable headers={[text("模板", "Template"), text("分类", "Category"), text("版本", "Version"), text("风险", "Risk"), text("状态", "State"), text("操作", "Action")]} rows={templateVersions.map((item) => [<span>{item.display_name}<small> · {item.template_key}</small></span>, displayRowValue(lang, item.category), `v${item.version_no}`, displayRowValue(lang, item.risk_level), displayRowValue(lang, item.template_status === "RETIRED" ? "RETIRED" : item.status), templateAction(item)])} empty={text("暂无模板版本", "No template versions")} text={text} /></InfoPanel>;
+    return <InfoPanel title={expert ? text("专家模板版本", "Expert template versions") : text("Agent 模板版本", "Agent template versions")} text={text}><p className="cx-form-hint">{expert ? text("发布后可在 Portal 新会话中选择。专家只指导回答，不创建 Agent 或授予权限。更新后旧会话保留原版本，停用后需重新选择。", "Published experts guide new Portal chats without creating Agents or granting access. Existing chats keep their version until retirement, then require a new choice.") : text("发布版本会形成不可变快照；回滚通过重新发布历史版本完成。既有 Agent 继续绑定原版本。模板只定义建议和安全基线，不直接授予资源权限。", "Publishing creates an immutable snapshot. Rollback republishes a historical version, while existing Agents remain pinned to their original version. Templates describe guidance and safeguards, and do not grant resource permissions.")}</p><form className="configuration-form compact-configuration-form" onSubmit={createTemplateDraft}><ConfigField label={text("模板标识与名称", "Template key and name")} hint={text("两类模板共用唯一标识。沿用同类标识可创建新版本。", "Keys are unique across both kinds. Reuse a key of the same kind to add a version.")}><div className="inline-field-pair"><input name="template_key" pattern="[a-z][a-z0-9-]{1,126}" required /><input name="display_name" maxLength={256} required /></div></ConfigField><ConfigField label={text("场景分类与风险", "Scenario category and risk")} hint={text("办公场景可选择企业办公分类。", "Choose Enterprise office for workplace scenarios.")}><div className="inline-field-pair"><select name="category" defaultValue="ENTERPRISE_OFFICE">{[["ENTERPRISE_OFFICE","企业办公","Enterprise office"],["KNOWLEDGE","知识","Knowledge"],["CUSTOMER_SERVICE","客户服务","Customer service"],["IT_OPERATIONS","IT 运维","IT operations"],["RESEARCH_DEVELOPMENT","研发","Research and development"],["DATA_ANALYSIS","数据分析","Data analysis"],["SECURITY_COMPLIANCE","安全合规","Security and compliance"],["MULTI_AGENT","多 Agent 协作","Multi-Agent collaboration"],["GENERAL","通用","General"]].map(([value,zh,en]) => <option key={value} value={value}>{text(zh,en)}</option>)}</select><select name="risk_level" defaultValue="LOW"><option value="LOW">{text("低风险","Low risk")}</option><option value="MEDIUM">{text("中风险","Medium risk")}</option><option value="HIGH">{text("高风险","High risk")}</option></select></div></ConfigField><ConfigField label={text("用途说明", "Purpose summary")} hint={expert ? text("提供中英文说明，便于 Portal 目录展示。", "Provide Chinese and English summaries for the Portal catalog.") : text("说明此 Agent 适用的业务任务。", "Describe the business tasks for this Agent.")}><div className="inline-field-pair"><input name="summary_zh" maxLength={2000} required /><input name="summary_en" maxLength={2000} required /></div></ConfigField><TemplateGuidance expert={expert} key={templateRevision} text={text} busy={busy}/><ConfigField label={text("变更原因", "Change reason")} hint={text("写入审计记录，至少三个字符。", "Recorded in audit; at least three characters.")}><input name="reason" minLength={3} maxLength={2000} required /></ConfigField><ConfigField label={text("操作", "Action")} hint={text("新模板先保存为受限、只读草稿。", "New templates are saved as restricted, read-only drafts.")} action><button className="primary-button" disabled={busy || !canManage}><Plus size={14} />{text("创建模板草稿", "Create template draft")}</button></ConfigField></form><DataTable headers={[text("模板", "Template"), text("分类", "Category"), text("版本", "Version"), text("风险", "Risk"), text("状态", "State"), text("操作", "Action")]} rows={templateVersions.map((item) => [<span>{templateTitle(item)}<small> · {item.template_key}</small></span>, displayRowValue(lang, item.category), `v${item.version_no}`, displayRowValue(lang, item.risk_level), displayRowValue(lang, item.template_status === "RETIRED" ? "RETIRED" : item.status), templateAction(item)])} empty={text("暂无模板版本", "No template versions")} text={text} /></InfoPanel>;
   }
   return <>
     {!embedded && <SectionHeading title={text("原生智能体", "Native Agents")} subtitle={text("平台原生管理智能体不依赖外部 Agent；业务智能体通过申请、审批、部署和激活形成可审计生命周期。LLM 只提供推理能力，不是安全边界。", "Platform-native management Agents bootstrap without an external Agent; business Agents follow an auditable request, approval, deployment, and activation lifecycle. An LLM provides reasoning only and is never a security boundary.")} text={text} actions={<PageRefresh loading={loading} onRefresh={load} text={text} />} />}
@@ -2569,13 +2612,13 @@ function NativeAgentsPage({
           }}><Bot className={busy ? "spin" : ""} size={15} />{busy ? text("处理中", "Working") : text("初始化或刷新状态", "Initialize or refresh status")}</button>}
         </InfoPanel>
       </div>
-      <InfoPanel title={text("平台内置管理智能体与业务 Agent", "Built-in management Agents and business Agents")} text={text}><p className="cx-form-hint">{text("在此为平台内置管理 Agent 和平台生成的业务 Agent 选择模型。保存模型与激活分别操作；所有变更均写入审计。", "Choose a model for built-in management Agents and platform-created business Agents here. Model selection and activation are separate audited actions.")}</p><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /><DataTable headers={[text("智能体", "Agent"), text("来源", "Source"), text("状态", "Status"), text("模型配置", "LLM profile"), text("操作", "Action")]} rows={agents.map((item) => [<button type="button" className="table-link" onClick={() => setSelected(item)}>{String(item.agent_name || item.display_name || item.agent_id)}</button>, statusLabel(item.source), statusLabel(item.status), modelLabel(item.llm_profile_id), canManage ? <span className="actions-row"><button type="button" className="small-button" disabled={busy} onClick={() => setRequestedModelAgent(String(item.agent_id))}>{text("配置模型", "Configure model")}</button>{String(item.status).toUpperCase() !== "ACTIVE" && <><button type="button" className="small-button" disabled={busy || !profiles.length} onClick={() => void activate(item)} title={!profiles.length ? text("请先创建 LLM 服务商配置", "Create an LLM Provider Profile first") : text("激活智能体", "Activate Agent")}>{text("激活", "Activate")}</button>{!profiles.length && <small className="button-hint">{text("请先配置模型", "Configure a model first")}</small>}</>} </span> : statusLabel(item.activation_state)])} empty={text("暂无可见原生智能体", "No visible native Agents")} text={text} /><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /></InfoPanel>
+      <InfoPanel title={text("平台内置管理智能体与业务 Agent", "Built-in management Agents and business Agents")} text={text}><p className="cx-form-hint">{text("在此为平台内置管理 Agent 和平台生成的业务 Agent 选择模型。保存模型与激活分别操作；所有变更均写入审计。", "Choose a model for built-in management Agents and platform-created business Agents here. Model selection and activation are separate audited actions.")}</p><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /><DataTable headers={[text("智能体", "Agent"), text("来源", "Source"), text("状态", "Status"), text("模型配置", "LLM profile"), text("操作", "Action")]} rows={agents.map((item) => [<button type="button" className="table-link" onClick={() => setSelected(item)}>{String(String(item.agent_id).startsWith("SYSTEM_") ? systemLabel(lang, item.agent_name || item.display_name) || item.agent_id : item.agent_name || item.display_name || item.agent_id)}</button>, statusLabel(item.source), statusLabel(item.status), modelLabel(item.llm_profile_id), canManage ? <span className="actions-row"><button type="button" className="small-button" disabled={busy} onClick={() => setRequestedModelAgent(String(item.agent_id))}>{text("配置模型", "Configure model")}</button>{String(item.status).toUpperCase() !== "ACTIVE" && <><button type="button" className="small-button" disabled={busy || !profiles.length} onClick={() => void activate(item)} title={!profiles.length ? text("请先创建 LLM 服务商配置", "Create an LLM Provider Profile first") : text("激活智能体", "Activate Agent")}>{text("激活", "Activate")}</button>{!profiles.length && <small className="button-hint">{text("请先配置模型", "Configure a model first")}</small>}</>} </span> : statusLabel(item.activation_state)])} empty={text("暂无可见原生智能体", "No visible native Agents")} text={text} /><CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} /></InfoPanel>
 
-      <InfoPanel title={text("业务智能体申请", "Business Agent request")} text={text}><p className="cx-form-hint">{text("申请不会直接创建运行中的智能体；社区版由管理员直接处理，企业版按职责分离审批。", "A request does not create a running Agent directly; Community is handled by an administrator, while Enterprise uses separated approval.")}</p><form className="configuration-form native-request-form" onSubmit={submitRequest}><ConfigField label={text("智能体名称", "Agent name")} hint={text("面向业务的可读名称。", "Readable business-facing name.")}><input name="agent_name" required /></ConfigField><ConfigField label={text("受管模板", "Managed template")} hint={text("模板是能力倾向、隔离要求和安全基线的受管选项，不会直接授予数据库、网络、Skill 或 Tool 权限。", "A template is a managed option for capability tendencies, isolation requirements, and security baselines; it does not directly grant database, network, Skill, or Tool authority.")}><select name="template_key" required onChange={changeRequestTemplate}>{templates.filter((item) => String(item.template_kind).toUpperCase() === "BUSINESS").map((item) => <option key={item.template_key} value={item.template_key}>{item.display_name}</option>)}</select></ConfigField><ConfigField label={text("负责人", "Owner")} hint={text("按名称搜索已有人员；默认选择当前用户。", "Search for an existing person by name; the current user is selected by default.")}><PrincipalPicker name="owner_principal_id" text={text} kind="HUMAN" required defaultValue={String(me?.principal_id || me?.profile?.principal_id || "")} defaultDisplayName={String(me?.display_name || me?.profile?.display_name || me?.profile?.username || "")} /></ConfigField><ConfigField label={text("LLM 配置", "LLM profile")} hint={text("可延后配置，但激活前必须绑定已批准配置。", "May be set later, but is mandatory before activation.")}><select name="provider_profile_id" defaultValue=""><option value="">{text("稍后配置", "Configure later")}</option>{profiles.map((item) => <option key={item.profile_id} value={item.profile_id}>{item.profile_key}</option>)}</select></ConfigField><ConfigField label={text("部署目标", "Deployment target")} hint={text("选择受管运行时或已接入的目标。", "Choose a managed runtime or connected target.")}><select name="deployment_target_id" defaultValue="DT_LOCAL_MANAGED">{targets.map((item) => <option key={item.target_id} value={item.target_id}>{item.target_key} · {item.target_type}</option>)}</select></ConfigField><ConfigField label={text("隔离级别", "Isolation level")} hint={text("隔离范围由部署适配器和数据库授权共同执行。", "Enforced by the deployment adapter and database authorization.")}><select name="isolation_level" defaultValue="DOMAIN_ISOLATED"><option value="DOMAIN_ISOLATED" disabled={templateIsolation(requestTemplateKey) !== "DOMAIN_ISOLATED"}>{text("域隔离", "Domain isolated")}</option><option value="DEDICATED_CONTAINER" disabled={templateIsolation(requestTemplateKey) === "DEDICATED_RUNTIME"}>{text("专用容器", "Dedicated container")}</option><option value="DEDICATED_RUNTIME">{text("专用运行时", "Dedicated runtime")}</option></select></ConfigField><ConfigField label={text("数据分类", "Data classification")} hint={text("用于审批和后续治理策略。", "Used for approval and downstream governance.")}><select name="classification" defaultValue="INTERNAL"><option value="INTERNAL">{text("内部", "Internal")}</option><option value="CONFIDENTIAL">{text("机密", "Confidential")}</option><option value="RESTRICTED">{text("受限", "Restricted")}</option></select></ConfigField><ConfigField label={text("业务目的", "Business purpose")} hint={text("说明预期工作及获准访问范围。", "Describe intended work and approved access scope.")} multiline><textarea name="purpose" required /></ConfigField><ConfigField label={text("申请原因", "Request reason")} hint={text("写入审计记录，至少三个字符。", "Written to audit; at least three characters.")}><input name="reason" required /></ConfigField><ConfigField label={text("操作", "Action")} hint={text("提交后进入处理队列。", "Submits the request for processing.")} action><button className="primary-button" disabled={busy || !canEnroll}><Plus size={15} />{text("提交申请", "Submit request")}</button></ConfigField></form></InfoPanel>
+      <InfoPanel title={text("业务智能体申请", "Business Agent request")} text={text}><p className="cx-form-hint">{text("申请不会直接创建运行中的智能体；社区版由管理员直接处理，企业版按职责分离审批。", "A request does not create a running Agent directly; Community is handled by an administrator, while Enterprise uses separated approval.")}</p><form className="configuration-form native-request-form" onSubmit={submitRequest}><ConfigField label={text("智能体名称", "Agent name")} hint={text("面向业务的可读名称。", "Readable business-facing name.")}><input name="agent_name" required /></ConfigField><ConfigField label={text("受管模板", "Managed template")} hint={text("模板是能力倾向、隔离要求和安全基线的受管选项，不会直接授予数据库、网络、Skill 或 Tool 权限。", "A template is a managed option for capability tendencies, isolation requirements, and security baselines; it does not directly grant database, network, Skill, or Tool authority.")}><select name="template_key" required onChange={changeRequestTemplate}>{templates.filter((item) => String(item.template_kind).toUpperCase() === "BUSINESS").map((item) => <option key={item.template_key} value={item.template_key}>{templateTitle(item)}</option>)}</select></ConfigField><ConfigField label={text("负责人", "Owner")} hint={text("按名称搜索已有人员；默认选择当前用户。", "Search for an existing person by name; the current user is selected by default.")}><PrincipalPicker name="owner_principal_id" text={text} kind="HUMAN" required defaultValue={String(me?.principal_id || me?.profile?.principal_id || "")} defaultDisplayName={String(me?.display_name || me?.profile?.display_name || me?.profile?.username || "")} /></ConfigField><ConfigField label={text("LLM 配置", "LLM profile")} hint={text("可延后配置，但激活前必须绑定已批准配置。", "May be set later, but is mandatory before activation.")}><select name="provider_profile_id" defaultValue=""><option value="">{text("稍后配置", "Configure later")}</option>{profiles.map((item) => <option key={item.profile_id} value={item.profile_id}>{item.profile_key}</option>)}</select></ConfigField><ConfigField label={text("部署目标", "Deployment target")} hint={text("选择受管运行时或已接入的目标。", "Choose a managed runtime or connected target.")}><select name="deployment_target_id" defaultValue="DT_LOCAL_MANAGED">{targets.map((item) => <option key={item.target_id} value={item.target_id}>{item.target_key} · {displayRowValue(lang, item.target_type)}</option>)}</select></ConfigField><ConfigField label={text("隔离级别", "Isolation level")} hint={text("隔离范围由部署适配器和数据库授权共同执行。", "Enforced by the deployment adapter and database authorization.")}><select name="isolation_level" defaultValue="DOMAIN_ISOLATED"><option value="DOMAIN_ISOLATED" disabled={templateIsolation(requestTemplateKey) !== "DOMAIN_ISOLATED"}>{text("域隔离", "Domain isolated")}</option><option value="DEDICATED_CONTAINER" disabled={templateIsolation(requestTemplateKey) === "DEDICATED_RUNTIME"}>{text("专用容器", "Dedicated container")}</option><option value="DEDICATED_RUNTIME">{text("专用运行时", "Dedicated runtime")}</option></select></ConfigField><ConfigField label={text("数据分类", "Data classification")} hint={text("用于审批和后续治理策略。", "Used for approval and downstream governance.")}><select name="classification" defaultValue="INTERNAL"><option value="INTERNAL">{text("内部", "Internal")}</option><option value="CONFIDENTIAL">{text("机密", "Confidential")}</option><option value="RESTRICTED">{text("受限", "Restricted")}</option></select></ConfigField><ConfigField label={text("业务目的", "Business purpose")} hint={text("说明预期工作及获准访问范围。", "Describe intended work and approved access scope.")} multiline><textarea name="purpose" required /></ConfigField><ConfigField label={text("申请原因", "Request reason")} hint={text("写入审计记录，至少三个字符。", "Written to audit; at least three characters.")}><input name="reason" required /></ConfigField><ConfigField label={text("操作", "Action")} hint={text("提交后进入处理队列。", "Submits the request for processing.")} action><button className="primary-button" disabled={busy || !canEnroll}><Plus size={15} />{text("提交申请", "Submit request")}</button></ConfigField></form></InfoPanel>
       <InfoPanel title={text("申请与审批", "Requests and approvals")} text={text}><DataTable headers={[text("名称", "Name"), text("模板", "Template"), text("隔离", "Isolation"), text("状态", "Status"), text("操作", "Action")]} rows={requests.map((item) => [String(item.agent_name), String(item.template_key), displayRowValue(lang, item.isolation_level), statusLabel(item.status), String(item.status).toUpperCase() === "APPROVAL_PENDING" && canDecide ? <span className="actions-row"><button className="small-button" disabled={busy} onClick={() => void decide(item, "APPROVE")}>{text("批准", "Approve")}</button><button className="small-button" disabled={busy} onClick={() => void decide(item, "REJECT")}>{text("拒绝", "Reject")}</button></span> : statusLabel(item.decided_by || item.applicant_principal_id)])} empty={text("暂无可见申请", "No visible requests")} text={text} /></InfoPanel>
       <div className="native-contract-panels">
         <InfoPanel title={text("受管 Skill / Tool 清单", "Managed Skill / Tool manifests")} text={text}><p className="cx-form-hint">{text("内置清单按版本和摘要固定，普通读取不暴露私钥；业务 Agent 只能继承已审批清单。", "Built-in manifests are pinned by version and digest; ordinary reads never expose private keys, and business Agents may inherit only approved manifests.")}</p><DataTable headers={[text("清单", "Manifest"), text("类型", "Kind"), text("版本", "Version"), text("校验", "Verification"), text("状态", "Status")]} rows={manifests.map((item) => [item.manifest_key, displayRowValue(lang, item.manifest_kind), item.version, statusLabel(item.signature_status), statusLabel(item.status)])} empty={text("暂无受管清单", "No managed manifests")} text={text} /></InfoPanel>
-        <InfoPanel title={text("部署适配器契约", "Deployment adapter contract")} text={text}><p className="cx-form-hint">{text("以下是平台提供的参考生命周期，不代表已经内置客户专属虚拟化、SaaS、MaaS 或 Agent 平台连接器。连接器必须保留数据库授权、隔离、回调校验和审计边界。", "These are reference lifecycle contracts, not built-in customer-specific virtualization, SaaS, MaaS, or Agent connectors. Every connector must preserve database authorization, isolation, callback validation, and audit boundaries.")}</p><DataTable headers={[text("类型", "Type"), text("生命周期", "Lifecycle"), text("网络调用", "Network calls"), text("说明", "Note")]} rows={referenceAdapters.map((item) => [item.target_type, (item.lifecycle || []).join(" · "), item.network_calls ? text("允许", "Allowed") : text("不执行", "None"), item.security_note])} empty={text("暂无适配器契约", "No adapter contracts")} text={text} /></InfoPanel>
+        <InfoPanel title={text("部署适配器契约", "Deployment adapter contract")} text={text}><p className="cx-form-hint">{text("以下是平台提供的参考生命周期，不代表已经内置客户专属虚拟化、SaaS、MaaS 或 Agent 平台连接器。连接器必须保留数据库授权、隔离、回调校验和审计边界。", "These are reference lifecycle contracts, not built-in customer-specific virtualization, SaaS, MaaS, or Agent connectors. Every connector must preserve database authorization, isolation, callback validation, and audit boundaries.")}</p><DataTable headers={[text("类型", "Type"), text("生命周期", "Lifecycle"), text("网络调用", "Network calls"), text("说明", "Note")]} rows={referenceAdapters.map((item) => [displayRowValue(lang, item.target_type), (item.lifecycle || []).join(" · "), item.network_calls ? text("允许", "Allowed") : text("不执行", "None"), item.security_note])} empty={text("暂无适配器契约", "No adapter contracts")} text={text} /></InfoPanel>
       </div>
     </>}
     <DetailDrawer open={Boolean(configuringAgent)} title={text("配置 Agent 模型", "Configure Agent model")} onClose={() => { setConfiguringAgent(null); setRequestedModelAgent(""); }} text={text}>
@@ -2725,13 +2768,19 @@ function MemoryRestore({ familyId, selected, text, onRestored }: {
   const pending = useRef<{ signature: string; key: string } | null>(null);
   const versions = listPayload(history.data, ["items"]);
   const [action, setAction] = useState("");
+  const impact = usePageResource<Row>(action && selectedVersion && history.data.can_change &&
+    !history.error && !error ? path + "/impact" : null, api, {});
+  const reviewed = !impact.loading && !impact.error && impact.data.family_id === familyId &&
+    !!selectedVersion && impact.data.version_id === selectedVersion && !!impact.data.impact_digest;
+  const [reviewChanged, setReviewChanged] = useState(false);
 
   async function change(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !action || !selectedVersion || selectedVersion !== history.data.current_version_id) return;
+    if (busy || !reviewed || !action || !selectedVersion || selectedVersion !== history.data.current_version_id) return;
     const form = new FormData(event.currentTarget);
     const value = {
       action, expected_version_id: selectedVersion, reason: String(form.get("changeReason") || "").trim(),
+      impact_digest: impact.data.impact_digest,
       ...(action === "EDIT" ? { title: form.get("title"), body: form.get("body") } : {}),
     };
     setBusy(true);
@@ -2739,7 +2788,12 @@ function MemoryRestore({ familyId, selected, text, onRestored }: {
     try {
       await api(path + "/change", { method: "POST", body: JSON.stringify({ value }) });
       onRestored(action);
-    } catch {
+    } catch (failure) {
+      if ((failure as {status?:number})?.status === 409) {
+        setReviewChanged(true);
+        impact.reload();
+        return;
+      }
       setError(text("变更未确认，请刷新并核对版本、内容和权限。", "Change unconfirmed. Refresh and check the version, content and permissions."));
     } finally {
       setBusy(false);
@@ -2786,6 +2840,21 @@ function MemoryRestore({ familyId, selected, text, onRestored }: {
               <option value="FORGET">{text("遗忘", "Forget")}</option>
             </select>
           </label>
+          {reviewChanged && <p role="alert">{text("关联内容已变化，请重新核对影响范围后再确认。", "Related items changed. Review the refreshed impact before confirming.")}</p>}
+          {action && (impact.loading ? <PageLoading text={text}/> : !reviewed ?
+            <p role="alert">{text("无法确认当前版本或权限。请刷新后重试。","Version or access unconfirmed. Refresh before retrying.")}</p> :
+            <section className="memory-impact" aria-live="polite">
+              <h3>{text("变更影响预览","Change impact")}</h3>
+              <p>{text("仅列出可访问的两层关联，最多展示 12 条记忆和 12 份工作契约。","Up to two hops, 12 memories and 12 work contracts within your access.")}</p>
+              <p>{text("范围","Scope")} {impact.data.scope} · {text("有效期至","Valid until")} {impact.data.valid_until || text("未指定","Unspecified")} · {text("适用期至","Applies until")} {impact.data.applies_until || text("未指定","Unspecified")}</p>
+              {!impact.data.neighbors.length && !impact.data.contracts.length &&
+                <p>{text("本次预览未发现可见关联。","No visible links in this preview.")}</p>}
+              {impact.data.neighbors.map((n:Row)=><p key={n.version_id}>
+                {n.relation === "CONTRADICTS" ? <strong>{text("存在冲突，请复核","Conflict — review required")}</strong> : n.relation}
+                {" · "}{n.family_id} · {text("关系置信度","Link confidence")} {n.confidence ?? text("未知","Unknown")}</p>)}
+              {impact.data.contracts.map((w:Row)=><p key={w.work_contract_id}>{text("工作契约","Work contract")} {w.work_contract_id} · v{w.version}
+                {w.execution_links.map((link:Row)=> <span key={link.link_kind}> · {link.link_kind} {link.entity_id}</span>)}</p>)}
+            </section>)}
           {action === "EDIT" && <>
             <label className="workbench-field"><span>{text("新标题", "New title")}</span>
               <input required name="title" defaultValue={selected?.title} maxLength={500} disabled={busy} /></label>
@@ -2794,11 +2863,11 @@ function MemoryRestore({ familyId, selected, text, onRestored }: {
           </>}
           {action === "FORGET" && <label className="workbench-field">
             <span>{text("确认停止召回。历史仍保留，可凭条目编号申请恢复。", "Stop recall and keep history for authorized recovery using the memory ID.")}</span>
-            <input type="checkbox" required disabled={busy} /></label>}
+            <input key={impact.data.impact_digest || "pending"} type="checkbox" required disabled={busy || !reviewed} /></label>}
           {action && <>
             <label className="workbench-field"><span>{text("操作原因", "Reason")}</span>
               <input name="changeReason" required maxLength={1000} disabled={busy} /></label>
-            <div className="workbench-field workbench-action"><button className="primary-button" disabled={busy}>
+            <div className="workbench-field workbench-action"><button className="primary-button" disabled={busy || !reviewed}>
               {action === "FORGET" ? text("确认遗忘", "Confirm forgetting") : text("保存修订", "Save revision")}
             </button></div>
           </>}
@@ -2986,7 +3055,7 @@ function MemoryLifecyclePage({
         </form>
       </InfoPanel>
     </div>}
-    {view === "jobs" && <><InfoPanel title={text("有效策略", "Effective policies")} text={text}><p className="cx-form-hint">{text("策略版本约束作业的可执行范围；策略本身不直接修改记忆。", "Policy versions constrain job execution scope; a policy does not modify Memory by itself.")}</p>{policyResource.loading && <PageLoading text={text} />}<DataTable headers={[text("名称", "Name"), text("版本", "Version"), text("状态", "State")]} rows={policies.map((item) => [item.policy_name, item.policy_version, item.status])} empty={text("没有可见策略", "No policy is visible")} text={text} /></InfoPanel><InfoPanel title={text("作业队列", "Job queue")} text={text}><p className="cx-form-hint">{text("作业先入队，再由持有有效租约的 Worker 处理；状态变化保留在数据库审计链中。", "Jobs queue first, then a Worker with a valid lease processes them; state changes remain in the database audit chain.")}</p>{jobResource.loading && <PageLoading text={text} />}<DataTable headers={[text("类型", "Type"), text("状态", "State"), text("模式", "Mode"), text("创建时间", "Created")]} rows={jobs.map((item) => [item.job_type, item.status, ["Y", "TRUE", "1"].includes(String(item.dry_run).toUpperCase()) ? text("仅预览", "Preview-only") : text("执行", "Execution"), displayRowValue(lang, item.created_at)])} empty={text("没有记忆作业", "No Memory jobs")} text={text} /></InfoPanel></>}
+    {view === "jobs" && <><InfoPanel title={text("有效策略", "Effective policies")} text={text}><p className="cx-form-hint">{text("策略版本约束作业的可执行范围；策略本身不直接修改记忆。", "Policy versions constrain job execution scope; a policy does not modify Memory by itself.")}</p>{policyResource.loading && <PageLoading text={text} />}<DataTable headers={[text("名称", "Name"), text("版本", "Version"), text("状态", "State")]} rows={policies.map((item) => [systemLabel(lang, item.policy_name), item.policy_version, item.status === "ACTIVE" ? text("生效中", "Active") : displayRowValue(lang, item.status)])} empty={text("没有可见策略", "No policy is visible")} text={text} /></InfoPanel><InfoPanel title={text("作业队列", "Job queue")} text={text}><p className="cx-form-hint">{text("作业先入队，再由持有有效租约的 Worker 处理；状态变化保留在数据库审计链中。", "Jobs queue first, then a Worker with a valid lease processes them; state changes remain in the database audit chain.")}</p>{jobResource.loading && <PageLoading text={text} />}<DataTable headers={[text("类型", "Type"), text("状态", "State"), text("模式", "Mode"), text("创建时间", "Created")]} rows={jobs.map((item) => [item.job_type, item.status, ["Y", "TRUE", "1"].includes(String(item.dry_run).toUpperCase()) ? text("仅预览", "Preview-only") : text("执行", "Execution"), displayRowValue(lang, item.created_at)])} empty={text("没有记忆作业", "No Memory jobs")} text={text} /></InfoPanel></>}
     {view === "workbench" && <InfoPanel title={text("候选队列", "Candidate queue")} text={text}><p className="cx-form-hint">{text("显示本次返回的授权候选；候选不会自动替换正式记忆。", "Shows authorized candidates returned in this response; candidates do not automatically replace Memory.")}</p>{candidateResource.loading ? <PageLoading text={text} /> : <DataTable headers={[text("类型", "Type"), text("状态", "State"), text("原因", "Reason")]} rows={candidates.map((item: Row) => [displayRowValue(lang, item.candidate_type), displayRowValue(lang, item.status), item.reason || "-"])} empty={text("暂无可见候选", "No candidates are visible")} text={text} />}</InfoPanel>}
   </section>;
 }
@@ -3312,6 +3381,36 @@ function rowField(row: Row, names: string[]): any {
   return "-";
 }
 
+// Only call for platform-defined values. Keep IDs and user-entered content intact.
+const systemLabels = new Map(Object.entries({
+  "General Restricted Agent":"通用受限智能体", "Code Development Agent":"代码开发智能体",
+  "Code Planning Agent":"代码规划智能体", "Code Programming Agent":"代码编写智能体",
+  "Code Review Agent":"代码审查智能体", "Code Testing Agent":"代码测试智能体",
+  "Production Operations Agent":"生产运维智能体",
+  "Office Text Agent":"办公文稿智能体", "Presentation Design Agent":"演示设计智能体",
+  "Compliance Admin Agent":"合规管理智能体", "Platform Admin Agent":"平台管理智能体",
+  LEGACY_DEFAULT:"原默认配置",
+  "Platform control plane":"平台控制面", "Admin Agent group":"管理智能体组",
+  "Agent Pool nodes":"智能体池节点", "LLM profiles":"大模型配置",
+  "Embedding contracts":"向量化契约", "Graph Runtime":"执行图运行环境",
+  "Compliance posture":"合规状态", control:"控制", runtime:"运行", model:"模型", governance:"治理",
+  "v4.5.1 independently verified bounded integration":"v4.5.1 已独立验证限定范围的集成",
+  "Protected checkpoint fork":"受保护的检查点分支",
+  "Migration rollback evidence incomplete":"迁移回滚证据不完整",
+  "Authorized graph inspection":"已授权查看执行图",
+  "Signed imports remain Draft":"已签名的导入内容仍为草稿",
+  "Side effects and compensation evidence incomplete":"副作用及补偿证据不完整",
+  "Database-authoritative runtime core":"以数据库为准的运行核心",
+  "Read-only SLO evidence":"只读服务等级目标证据",
+  "Initial disabled source IP policy":"初始来源 IP 策略未启用",
+  "Default Security Domain":"默认安全域", default:"默认", DEFAULT:"默认",
+  PLATFORM_ADMINISTRATION:"平台管理频道", LOCAL_BOOTSTRAP:"本机初始化",
+  SYSTEM_BOOTSTRAP:"系统初始化", postflight:"执行后检查",
+}));
+function systemLabel(lang: Lang, value: string) {
+  return lang === "zh" ? systemLabels.get(value) ?? value : value;
+}
+
 function displayRowValue(lang: Lang, value: any): string {
   if (value === null || value === undefined || value === "") return "-";
   const normalized = String(value).trim().toUpperCase();
@@ -3494,7 +3593,7 @@ function SddWorkbench({
         subtitle={text("规格在数据库中形成可协作、可审查、可执行的版本基线；OpenSpec 仅作为导入与互操作入口。", "Specifications become collaborative, reviewable and executable database baselines; OpenSpec is only an import and interoperability entry point.")}
         text={text}
       />
-      <InfoPanel title={text("新建原生 Change", "Create native Change")} text={text}>
+      <InfoPanel title={text("新建原生变更", "Create native Change")} text={text}>
         <form className="workbench-form" onSubmit={createChange}>
           <label className="workbench-field"><span>{text("标题", "Title")}</span><input value={title} onChange={(event) => setTitle(event.target.value)} required /><small>{text("创建后进入工作修订状态。", "Starts as a working revision.")}</small></label>
           <label className="workbench-field"><span>{text("摘要", "Summary")}</span><input value={summary} onChange={(event) => setSummary(event.target.value)} /><small>{text("摘要不会替代结构化条款。", "A summary does not replace structured clauses.")}</small></label>
@@ -3502,7 +3601,7 @@ function SddWorkbench({
         </form>
       </InfoPanel>
       <div className="cx-two-column">
-        <InfoPanel title={text("Change 列表", "Change list")} text={text}>
+        <InfoPanel title={text("变更列表", "Change list")} text={text}>
           {loading ? <div className="cx-empty"><RefreshCw className="spin" size={16} />{text("正在加载", "Loading")}</div> : <DataTable headers={[text("标题", "Title"), text("状态", "Status"), text("更新时间", "Updated")]} rows={changes.map((item) => [<button className="text-button" onClick={() => void api<Row>(`/api/sdd/changes/${item.change_id}`).then(setSelected)}>{String(item.title || item.change_id)}</button>, displayRowValue(lang, item.status), displayRowValue(lang, item.updated_at)])} empty={text("暂无 Change", "No Change yet")} text={text} />}
         </InfoPanel>
         <InfoPanel title={text("选中 Change", "Selected Change")} text={text}>
@@ -6049,6 +6148,10 @@ function ApprovalsPage({
   onNotice: (value: string) => void;
 }) {
   const [items, setItems] = useState<Row[]>([]);
+  const [decision, setDecision] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [decisionError, setDecisionError] = useState("");
+  const reasonInput = useRef<HTMLTextAreaElement>(null);
   const [filter, setFilter] = useState("ALL");
   const [detail, setDetail] = useState<Row | null>(null);
   const [pageSize, setPageSize] = useState(20);
@@ -6065,6 +6168,7 @@ function ApprovalsPage({
       setNextCursor(String(value.next_cursor || ""));
       setTotalItems(typeof value.total_items === "number" ? value.total_items : undefined);
     } catch (error) {
+      setItems([]); setDetail(null); setNextCursor(""); setTotalItems(undefined);
       onNotice(
         error instanceof Error
           ? error.message
@@ -6078,33 +6182,42 @@ function ApprovalsPage({
   const setPage = (value: number) => { setPageSize(value); setCursorHistory([""]); setNextCursor(""); };
   const nextPage = () => { if (!nextCursor) return; const history = [...cursorHistory, nextCursor]; setCursorHistory(history); void load(nextCursor); };
   const previousPage = () => { if (cursorHistory.length <= 1) return; const history = cursorHistory.slice(0, -1); setCursorHistory(history); void load(history[history.length - 1]); };
-  const openDetail = async (row: Row) => {
+  const openDetail = async (row: Row, action = "") => {
+    setDecisionError(""); setDecision(action);
     const id = String(rowField(row, ["approval_id", "request_id", "id"]));
     try {
       const value = await api<Row>(`/api/approvals/${encodeURIComponent(id)}`);
-      setDetail((value.approval as Row) || row);
+      const item = value.approval as Row;
+      if (!item || item.approval_id !== id || (action && (item.approval_status !== "PENDING" ||
+          ["entity_id", "entity_type", "requested_by", "created_at"].some(key => row[key] !== item[key])))) {
+        await load();
+        onNotice(text("申请已变化，请重新核对。", "Request changed. Review it again."));
+        return;
+      }
+      setDetail(item);
     } catch (error) {
       onNotice(error instanceof Error ? error.message : text("审批详情加载失败", "Approval detail could not be loaded"));
     }
   };
-  const decide = async (row: Row, decision: string) => {
-    const reason = promptInput(
-      text("请输入审批原因", "Enter decision reason"),
-      text("完成人工复核", "Human review completed"),
-    );
-    if (!reason) return;
+  const submitDecision = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!decision || !detail || submitting || !canAction(capabilities, "approvals.decide")) return;
+    const reason = reasonInput.current?.value.trim();
+    if (!reason) {
+      setDecisionError(text("请填写审批原因。", "Enter a decision reason."));
+      reasonInput.current?.focus();
+      return;
+    }
+    setSubmitting(true);
     try {
-      await api(
-        `/api/approvals/${encodeURIComponent(String(rowField(row, ["approval_id", "request_id", "id"])))}/${decision}`,
-        { method: "POST", body: JSON.stringify({ reason }) },
-      );
-      await load();
+      const result = await api<Row>(`/api/approvals/${encodeURIComponent(String(detail.approval_id))}/${decision}`,
+        { method: "POST", body: JSON.stringify({ reason }) });
+      onNotice(result.success === true ? text("审批决定已记录。", "Decision recorded.") :
+        text("申请状态已变化，请重新核对。", "Request changed. Review it again."));
     } catch (error) {
-      onNotice(
-        error instanceof Error
-          ? error.message
-          : text("审批操作失败", "Approval action failed"),
-      );
+      onNotice(error instanceof Error ? error.message : text("请核对审批记录。", "Check the approval record."));
+    } finally {
+      setDetail(null); setItems([]); await load(); setSubmitting(false);
     }
   };
   const states: [string, string, string][] = [
@@ -6183,7 +6296,7 @@ function ApprovalsPage({
                   <button
                     className="small-button"
                     disabled={!canAction(capabilities, "approvals.decide")}
-                    onClick={() => void decide(row, "approve")}
+                    onClick={() => void openDetail(row, "approve")}
                   >
                     <Check size={14} />
                     {text("批准", "Approve")}
@@ -6191,7 +6304,7 @@ function ApprovalsPage({
                   <button
                     className="small-button danger"
                     disabled={!canAction(capabilities, "approvals.decide")}
-                    onClick={() => void decide(row, "reject")}
+                    onClick={() => void openDetail(row, "reject")}
                   >
                     <X size={14} />
                     {text("拒绝", "Reject")}
@@ -6210,7 +6323,7 @@ function ApprovalsPage({
       <DetailDrawer
         open={Boolean(detail)}
         title={text("审批详情", "Approval detail")}
-        onClose={() => setDetail(null)}
+        onClose={() => { if (!submitting) setDetail(null); }}
         text={text}
       >
         <p className="cx-form-hint">
@@ -6220,6 +6333,16 @@ function ApprovalsPage({
           )}
         </p>
         <RecordDetails value={detail} text={text} />
+        {decision && <form onSubmit={submitDecision}>
+          <label>{text("审批原因", "Decision reason")}
+            <textarea ref={reasonInput} maxLength={2000} aria-invalid={Boolean(decisionError)}
+              disabled={submitting} onChange={() => setDecisionError("")} />
+          </label>
+          {decisionError && <p role="alert">{decisionError}</p>}
+          <button className="primary-button" disabled={submitting || !canAction(capabilities, "approvals.decide")}>
+            {decision === "approve" ? text("确认批准", "Confirm approval") : text("确认拒绝", "Confirm rejection")}
+          </button>
+        </form>}
       </DetailDrawer>
     </section>
   );
@@ -6867,6 +6990,14 @@ function CompliancePage({
 }) {
   const [summary, setSummary] = useState<Row>({ postures: [], open_findings: [] });
   const [findings, setFindings] = useState<Row[]>([]);
+  const [blockedFindings, setBlockedFindings] = useState<Record<string,string>>({});
+  const requestId = useRef(0);
+  const clearCompliance = () => {
+    requestId.current++;
+    setSelected(null); setSummary({}); setFindings([]); setProfiles([]);
+    setRemediations([]); setExceptions([]); setNextCursor(""); setTotalItems(undefined);
+    onNotice(text("访问权限已变化，请重新确认授权。", "Access changed. Check your permissions."));
+  };
   const [profiles, setProfiles] = useState<Row[]>([]);
   const [remediations, setRemediations] = useState<Row[]>([]);
   const [exceptions, setExceptions] = useState<Row[]>([]);
@@ -6882,12 +7013,14 @@ function CompliancePage({
     remediation: "/api/compliance/remediations", exceptions: "/api/compliance/exceptions",
   } as Partial<Record<typeof tab, string>>)[value] || "";
   const load = async (cursor = cursorHistory[cursorHistory.length - 1] || "", currentTab = tab, size = pageSize) => {
+    const currentRequest = ++requestId.current;
     try {
       const endpoint = endpointFor(currentTab);
       const [nextSummary, page] = await Promise.all([
         api<Row>("/api/compliance/summary"),
         endpoint ? api<Row>(`${endpoint}?page_size=${size}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`) : Promise.resolve({} as Row),
       ]);
+      if (currentRequest !== requestId.current) return;
       setSummary(nextSummary);
       setNextCursor(String(page.next_cursor || ""));
       setTotalItems(typeof page.total_items === "number" ? page.total_items : undefined);
@@ -6896,6 +7029,8 @@ function CompliancePage({
       if (currentTab === "remediation") setRemediations(page.items || []);
       if (currentTab === "exceptions") setExceptions(page.items || []);
     } catch (error) {
+      if (currentRequest !== requestId.current) return;
+      if ([401, 403].includes((error as {status:number}).status)) return clearCompliance();
       onNotice(error instanceof Error ? error.message : text("合规数据加载失败", "Compliance data could not be loaded"));
     }
   };
@@ -7093,6 +7228,9 @@ function CompliancePage({
     </InfoPanel>}
     <DetailDrawer open={Boolean(selected)} title={text("合规详情", "Compliance details")} onClose={() => setSelected(null)} text={text} wide>
       {selected?.kind === "finding" && canAction(capabilities, "agents.manage") && <FindingReview key={`${selected.finding_id}:${selected.status}`} finding={selected} text={text}
+        canRemediate={canAction(capabilities, "agents.operate")} onDenied={clearCompliance}
+        blocked={blockedFindings[selected.finding_id] || ""}
+        onBlock={message => setBlockedFindings(previous => ({...previous, [selected.finding_id]:message}))}
         onReview={async (body) => { const result = await api<Row>(`/api/compliance/findings/${encodeURIComponent(selected.finding_id)}/review`, { method: "POST", body: JSON.stringify(body) }); setSelected({ ...selected, status: result.status }); await load(); }}
         onRemediate={async (body) => { await api(`/api/compliance/findings/${encodeURIComponent(selected.finding_id)}/remediations`, { method: "POST", body: JSON.stringify(body) }); setSelected(null); selectTab("remediation"); }} />}
       {selected?.kind === "profile" && <ComplianceProfileDetail key={`${selected.profile_version_id}:${selected.content_digest}`} profile={selected} editable={canAction(capabilities, "agents.manage")} text={text} onSave={saveProfile} onCopy={copyProfile} onWorkflow={(reason, agentId, environment) => selected.status === "DRAFT"
@@ -7104,11 +7242,12 @@ function CompliancePage({
   </section>;
 }
 
-function AgentPermissionsDialog({ agentId, text, onClose }: {
-  agentId: string; text: (zh: string, en: string) => string;
+function AgentPermissionsDialog({ agentId, lang, external, text, onClose }: {
+  agentId: string; lang: Lang; external: boolean; text: (zh: string, en: string) => string;
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [revision, setRevision] = useState(0);
   const [data, setData] = useState<Row | null>(null);
   const [loadError, setLoadError] = useState("");
   const [feedback, setFeedback] = useState<{ message: string; error: boolean } | null>(null);
@@ -7156,6 +7295,7 @@ function AgentPermissionsDialog({ agentId, text, onClose }: {
     } finally { setBusy(false); }
   };
   const names: Record<string, string> = {
+    "tasks.read": text("读取任务", "Read tasks"),
     "memory.read": text("读取自身记忆", "Read own Memory"),
     "memory.write": text("写入自身记忆", "Write own Memory"),
     "knowledge.read": text("读取授权知识", "Read authorized Knowledge"),
@@ -7175,8 +7315,12 @@ function AgentPermissionsDialog({ agentId, text, onClose }: {
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }}>
-    <div className="subhead"><h2 id="agent-permissions-title">{text("智能体业务权限", "Agent business permissions")}</h2><button type="button" className="icon-button" disabled={busy} onClick={onClose} aria-label={text("关闭", "Close")}><X size={16} /></button></div>
+    <div className="subhead"><h2 id="agent-permissions-title">{external ? text("注册状态与权限", "Registration and access") : text("智能体业务权限", "Agent business permissions")}</h2><button type="button" className="icon-button" disabled={busy} onClick={onClose} aria-label={text("关闭", "Close")}><X size={16} /></button></div>
     <p className="agent-permissions-identity">{agentId}</p>
+    {external && <>
+      <RegistrationDiagnostics key={revision} agentId={agentId} lang={lang} text={text} />
+      <button type="button" className="small-button" disabled={busy} onClick={() => { setRevision(n => n+1); void load(); }}>{text("重新读取状态与权限", "Refresh registration and access")}</button>
+    </>}
     <p className="cx-form-hint">{text("负责人可管理智能体自身记忆。权限管理员还可管理知识、工作区和智能体操作权限。工作区和操作权限使用 ASSIGNED 范围。", "Owners can manage the agent’s own Memory. Permission administrators can also manage Knowledge, workspace access and agent operations. Workspace and operation grants use the ASSIGNED scope.")}</p>
     {feedback && <p className={`agent-permissions-feedback${feedback.error ? " is-error" : ""}`} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
     {!data ? loadError ? <p role="alert">{loadError} <button type="button" className="small-button" onClick={() => void load()}>{text("重新读取", "Retry")}</button></p> : <p role="status">{text("正在读取权限…", "Loading permissions…")}</p> : <>
@@ -7224,15 +7368,11 @@ function RegistrationDiagnostics({ agentId, lang, text }: {
   const base = "/api/agents/" + encodeURIComponent(agentId);
   const read = (path: string) => api<Row>(path, { cache: "no-store" });
   const posture = usePageResource<Row>(base + "/posture", read, {});
-  const permissions = usePageResource<Row>(base + "/permissions", read, {});
-  if (posture.loading || permissions.loading) return <PageLoading text={text} />;
-  if (posture.error || permissions.error || posture.data.agent_id !== agentId ||
-      permissions.data.agent_id !== agentId || !Array.isArray(permissions.data.items)) {
-    return <p role="alert">{text("无法确认该注册。请核对登录状态、可见范围和智能体编号后重试。", "Registration unconfirmed. Check sign-in, visibility and the Agent ID before retrying.")}</p>;
+  if (posture.loading) return <PageLoading text={text} />;
+  if (posture.error || posture.data.agent_id !== agentId) {
+    return <p role="alert">{text("无法读取注册状态，请核对可见范围。", "Registration unavailable. Check access.")}</p>;
   }
   const state = posture.data;
-  const actions = permissions.data.items.filter((item: Row) =>
-    ["workspaces.read", "workspaces.write", "tasks.read", "knowledge.read", "memory.read", "memory.write"].includes(item.resource_action));
   return <>
     <p role="status">{agentId} · {text("注册", "Enrollment")} {displayRowValue(lang, state.registration_state || "UNKNOWN")}
       {" · "}{text("运行", "Runtime")} {displayRowValue(lang, state.runtime_state || "UNKNOWN")}
@@ -7241,45 +7381,22 @@ function RegistrationDiagnostics({ agentId, lang, text }: {
       {text("等待激活。请在合规页面核对激活记录后再连接。", "Pending activation. Review activation in Compliance before connecting.")}</p>}
     {state.runtime_state === "NEVER_SEEN" && <p className="cx-form-hint">
       {text("尚无运行记录。请在框架端检查站点地址、证书和实例心跳。", "No runtime record. Check the site address, certificate and instance heartbeat in the framework.")}</p>}
-    <DataTable headers={[text("业务权限", "Permission"), text("判定", "Decision"), text("数据范围", "Data scope")]}
-      rows={actions.map((item: Row) => [item.resource_action, displayRowValue(lang, item.decision || "UNKNOWN"),
-        Array.isArray(item.scopes) ? item.scopes.map((scope: string) => displayRowValue(lang, scope)).join(", ") || "—" : "—"])}
-      empty={text("暂无可核对的业务权限", "No permissions available for review")} text={text} />
   </>;
 }
 
-function FrameworkSetup({ agents, lang, text, onRegistration }: {
-  agents: Row[]; lang: Lang; text: (zh: string, en: string) => string; onRegistration: (id: string) => void;
-}) {
+function FrameworkHelp({ text }: { text: (zh: string, en: string) => string }) {
   const [framework, setFramework] = useState("OpenClaw");
-  const [agentId, setAgentId] = useState("");
-  const [attempt, setAttempt] = useState(0);
-  const selected = agents.find(item => item.agent_id === agentId);
-  return <InfoPanel title={text("框架接入与检查", "Framework setup and checks")} text={text}>
+  return <details className="panel framework-help"><summary>{text("接入帮助", "Connection guide")}</summary>
     <ViewToggle value={framework} options={[["OpenClaw", "OpenClaw"], ["Hermes", "Hermes"], ["Generic", text("通用", "Generic")]]}
-      onChange={value => { setFramework(value); setAttempt(0); }} />
+      onChange={setFramework} />
     <ol>
       <li>{text("在框架中加载交付包的 SKILL.md，核对受信站点和证书。按所选框架使用网关适配器", "Load the supplied SKILL.md in your framework and verify the trusted site and certificate. Use the selected gateway adapter")}{" "}
         <code>{framework === "Generic" ? "Framework" : framework}GatewayAdapter</code></li>
-      <li>{text("首次接入按下方流程注册。切换框架时独立认证，在任务开始、检查点、交接和结束时调用受管工作接口。不要复制旧会话凭据。", "Use enrollment below for first access. Authenticate independently when switching frameworks. Connect managed work at task start, checkpoints, handoff and completion. Keep old session credentials private.")}</li>
+      <li>{text("首次接入使用上方生成的一次性令牌注册。切换框架时独立认证，在任务开始、检查点、交接和结束时调用受管工作接口。不要复制旧会话凭据。", "Use the one-time token above for initial enrollment. Authenticate independently when switching frameworks. Connect managed work at task start, checkpoints, handoff and completion. Keep old session credentials private.")}</li>
       <li>{text("检查工作区和任务权限，再到项目中核对成员身份、分支和检查点。授权范围仍以实际项目绑定为准。", "Check workspace and task permissions, then verify membership, branch and checkpoint in the project. Access depends on actual project bindings.")}</li>
     </ol>
-    <p className="cx-form-hint">{text("仅核对平台登记和当前权限。适配器已做契约测试，框架原生连通性需在客户端验证。切换选项不会修改注册。", "Checks platform registration and current permissions only. Adapter contracts are tested. Verify native connectivity on the client. Switching tabs leaves enrollment unchanged.")}</p>
-    <div className="configuration-form">
-      <label className="workbench-field"><span>{text("当前页的外部智能体", "External Agents on this page")}</span>
-        <select name="checkAgent" value={selected ? agentId : ""} onChange={event => { setAgentId(event.target.value); setAttempt(0); }}>
-          <option value="">{text("选择已注册的智能体", "Select a registered Agent")}</option>
-          {agents.map(item => <option key={item.agent_id} value={item.agent_id}>{item.agent_id}</option>)}
-        </select></label>
-      <div className="workbench-field workbench-action">
-        <button type="button" className="small-button" disabled={!selected} onClick={() => setAttempt(n => n + 1)}>
-          {text("只读检查", "Read-only check")}</button>
-      </div>
-    </div>
-    {selected && attempt > 0 && <RegistrationDiagnostics key={attempt} agentId={agentId} lang={lang} text={text} />}
-    {selected && <p className="cx-form-hint">{text("如需撤销现有访问，请在已注册智能体中核对编号，选择暂停并填写原因。暂停会影响该身份的所有实例。", "To revoke access, verify the ID in Registered Agents, choose Pause and provide a reason. This affects every instance of that identity.")}{" "}
-      <button className="small-button" type="button" onClick={() => onRegistration(agentId)}>{text("查看注册记录", "View registration")}</button></p>}
-  </InfoPanel>;
+    <p>{text("在客户端验证连接。在“已注册智能体”中打开“注册状态与权限”，核对激活状态、心跳与业务权限。", "Test connectivity on the client. Under Registered Agents, open Registration and access to review activation, heartbeat and permissions.")}</p>
+  </details>;
 }
 
 function AgentsPage({
@@ -7472,7 +7589,7 @@ function AgentsPage({
     const governed = item.inventory_source === "GOVERNED";
     const controls = governed ? (
       <span className="row-actions">
-        <button type="button" className="small-button" onClick={() => setPermissionsAgent(String(item.agent_id))}>{text("业务权限", "Business permissions")}</button>
+        <button type="button" className="small-button" onClick={() => setPermissionsAgent(String(item.agent_id))}>{sourceCategory(item) === "EXTERNAL" ? text("注册状态与权限", "Registration and access") : text("业务权限", "Business permissions")}</button>
         {current === "ACTIVE" && (
           <button
             className="small-button"
@@ -7526,10 +7643,6 @@ function AgentsPage({
     ] : []),
   ];
   const externalRegistration = <>
-    <FrameworkSetup agents={agents.filter(item => item.inventory_source === "GOVERNED" && sourceCategory(item) === "EXTERNAL")}
-      lang={lang} text={text} onRegistration={id => {
-        setAgentSearch(id); setAgentSourceFilter("ALL"); setAgentStatusFilter("ALL"); setView("registered");
-      }} />
     <InfoPanel title={text("外部注册策略", "External registration policy")} text={text}>
       <div className="external-registration-status"><span className="cx-form-hint">{text("注册策略", "Registration policy")}</span><span className={`compact-status ${String(externalPolicy.state || "").toLowerCase()}`}>{externalPolicy.restricted ? text("仅平台管理员可查看", "Platform administrator access required") : externalPolicy.state ? displayRowValue(lang, externalPolicy.state) : text("读取中", "Loading")}</span><p className="cx-form-hint">{text("这里只显示新外部智能体的注册策略，不显示或预填运行时。创建令牌时必须填写 Agent 名称；既有智能体不会被删除。配置位置：平台配置 → 能力与策略 → 外部智能体注册。", "This shows only the registration policy for new external Agents; runtime is neither shown nor prefilled. An Agent name is required when creating a Token; existing Agents are not deleted. Configure it in Platform configuration → Capabilities & policies → External Agent registration.")}</p></div>
     </InfoPanel>
@@ -7550,6 +7663,7 @@ function AgentsPage({
     <InfoPanel title={text("注册历史", "Enrollment history")} text={text}>
       <DataTable headers={[text("令牌记录", "Grant"), text("智能体名称", "Agent name"), text("环境", "Environment"), text("使用次数", "Usage"), text("状态", "Status")]} rows={grants.map((item) => [item.grant_id, item.agent_name || "-", displayRowValue(lang, item.environment), `${item.used_count || 0}/${item.max_uses || 1}`, displayRowValue(lang, item.status)])} empty={text("暂无外部注册记录", "No external registration records")} text={text} />
     </InfoPanel>
+    <FrameworkHelp text={text} />
   </>;
   if (view === "native" || view === "agent-templates" || view === "expert-templates") {
     return <section><SectionHeading title={text("智能体管理", "Agent management")} subtitle={text("平台原生管理智能体、业务智能体申请与外部 Skill-first 注册彼此分开显示，但共享同一数据库安全边界。", "Platform-native management Agents, business Agent requests, and external Skill-first registration are shown separately while sharing one database security boundary.")} text={text} /><ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native" | "agent-templates" | "expert-templates")} options={agentViews} /><NativeAgentsPage key={view} templateKind={view === "expert-templates" ? "EXPERT" : view === "agent-templates" ? "BUSINESS" : undefined} lang={lang} me={me} capabilities={capabilities} text={text} onNotice={onNotice} embedded /></section>;
@@ -7568,7 +7682,7 @@ function AgentsPage({
         text={text}
       />
       <ViewToggle value={view} onChange={(value) => setView(value as "registered" | "external" | "native" | "agent-templates" | "expert-templates")} options={agentViews} />
-      {permissionsAgent && <AgentPermissionsDialog key={permissionsAgent} agentId={permissionsAgent} text={text} onClose={() => setPermissionsAgent("")} />}
+      {permissionsAgent && <AgentPermissionsDialog key={permissionsAgent} agentId={permissionsAgent} lang={lang} external={agents.some(row => row.agent_id === permissionsAgent && sourceCategory(row) === "EXTERNAL")} text={text} onClose={() => setPermissionsAgent("")} />}
       <InfoPanel
           title={text("已注册智能体", "Registered Agents")}
           text={text}
@@ -7598,12 +7712,12 @@ function AgentsPage({
           <CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={setPage} onPrevious={previousPage} onNext={nextPage} text={text} />
       </InfoPanel>
       <InfoPanel
-        title={text("Enrollment 历史", "Enrollment history")}
+        title={text("注册历史", "Enrollment history")}
         text={text}
       >
         <DataTable
           headers={[
-            text("Grant", "Grant"),
+            text("注册授权记录", "Grant"),
             text("智能体名称", "Agent name"),
             text("环境", "Environment"),
             text("使用", "Usage"),
@@ -7772,7 +7886,7 @@ function SecurityDomainsPage({
         <p className="cx-form-hint" aria-live="polite">{loading ? text("正在筛选…", "Filtering…") : atLimit ? text("已显示前 300 条匹配项，请收窄筛选范围。", "Showing the first 300 matches. Narrow the filters to find more.") : text(`找到 ${domains.length} 个可见安全域`, `${domains.length} visible Security Domain(s) found`)}</p>
         {inventoryError && <p role="alert">{inventoryError}</p>}
         {!loading && !inventoryError && !domains.length && <p className="empty-text">{text("没有符合筛选条件的安全域。", "No Security Domains match these filters.")}</p>}
-        <div className="domain-list">{domains.map((item) => <button key={item.security_domain_id} className={`list-row ${selected?.security_domain_id === item.security_domain_id ? "active" : ""}`} onClick={() => setSelected(item)}><span><b>{item.domain_name}</b><small>{item.security_domain_id} · {displayRowValue(lang, item.classification)} · {displayRowValue(lang, item.status)}</small></span><span className="tag">{item.member_count ?? 0}</span></button>)}</div>
+        <div className="domain-list">{domains.map((item) => <button key={item.security_domain_id} className={`list-row ${selected?.security_domain_id === item.security_domain_id ? "active" : ""}`} onClick={() => setSelected(item)}><span><b>{systemLabel(lang, item.domain_name)}</b><small>{item.security_domain_id} · {displayRowValue(lang, item.classification)} · {displayRowValue(lang, item.status)}</small></span><span className="tag">{item.member_count ?? 0}</span></button>)}</div>
       </InfoPanel>
       <InfoPanel title={text("创建项目安全域", "Create project Security Domain")} text={text}>
         <p className="cx-form-hint">{text("先定义项目用途、数据分级和责任人。创建时仅将责任人加入安全域；其他人员和智能体需单独确认。", "Define purpose, classification, and accountable owner first. Creation adds only the owner; all other Humans and Agents require explicit confirmation.")}</p>
@@ -7788,7 +7902,7 @@ function SecurityDomainsPage({
       </InfoPanel>
     </div>
     {selected && <div className="domain-detail-grid">
-      <InfoPanel title={`${text("成员与有效期", "Members and validity")} · ${selected.domain_name}`} text={text}>
+      <InfoPanel title={`${text("成员与有效期", "Members and validity")} · ${systemLabel(lang, selected.domain_name)}`} text={text}>
         {detailsLoading && <p role="status">{text("正在加载所选安全域详情…", "Loading selected Domain details…")}</p>}
         <p className="cx-form-hint">{text("主体必须先成为安全域成员，才能被加入频道或以该安全域运行。暂停或撤销会在下一次受保护操作时阻断访问。", "A Principal must enter the Security Domain before Channel admission or runtime use. Suspension or revocation blocks access at the next guarded operation.")}</p>
         <div className="member-list">{members.map((item) => <div className="member-row" key={item.membership_id}><span><b>{item.display_name || item.principal_id}</b><small>{displayRowValue(lang, item.principal_type)} · {displayRowValue(lang, item.membership_tier)} · {displayRowValue(lang, item.status)}</small></span><span className="tag">{item.valid_until ? String(item.valid_until) : text("长期", "No expiry")}</span></div>)}</div>
@@ -8000,18 +8114,22 @@ function Channels({
   const [selectedMessagePrincipal, setSelectedMessagePrincipal] = useState<Row | null>(null);
   const [threadId, setThreadId] = useState("");
   const [view, setView] = useUrlState("view", ["chat", "manage"] as const, "chat");
+  const [readFailure, setReadFailure] = useState(false);
+  const channelTitle = (item: Row) => item.channel_id === "CH_PLATFORM_ADMINISTRATION"
+    ? text("平台管理频道", "Platform administration") : item.channel_name;
   useEffect(()=>{
-    setReadStates({});
+    setReadStates({}); setReadFailure(false);
     if (!channelReader || !capabilities?.features?.includes("governance") || !channels.length) return;
     let current=true;
-    const ids=channels.map(row=>row.channel_id);
+    const ids=channels.map(row=>row.channel_id).filter(id=>id && id!=="CH_PLATFORM_ADMINISTRATION");
+    if (!ids.length) return;
     const refreshCounts=async()=>{
       if(document.hidden)return;
       try {
         const counts=await api<Record<string,Row>>("/api/employee-chat/channel-reads",
           {method:"POST",body:JSON.stringify({channel_ids:ids})});
-        if(current)setReadStates(counts);
-      } catch { if(current)setReadStates({}); }
+        if(current){setReadStates(counts); setReadFailure(false);}
+      } catch { if(current){setReadStates({}); setReadFailure(true);} }
     };
     void refreshCounts();
     const timer=window.setInterval(refreshCounts,15000);
@@ -8030,7 +8148,7 @@ function Channels({
     }).then(rows=>{
       if(current && rows[channel]?.reader===state.reader && rows[channel].unread!==state.unread)
         setReadStates(old=>({...old,[channel]:rows[channel]}));
-    }).catch(()=>{if(current)setReadStates({})});
+    }).catch(()=>{if(current){setReadStates({}); setReadFailure(true);}});
     return ()=>{current=false};
   },[messages,selected?.channel_id,readStates,direct,view]);
   const [pageSize, setPageSize] = useState(20);
@@ -8553,7 +8671,7 @@ function Channels({
           <label className="inline-field"><span>{text("频道名称", "Channel name")}</span><input name="channel_name" required /></label>
           <label className="inline-field"><span>{text("安全域", "Security Domain")}</span><select name="security_domain_id" required defaultValue="">
             <option value="" disabled>{text("请选择已授权的安全域", "Select an authorized Security Domain")}</option>
-            {securityDomains.map((item) => <option key={item.security_domain_id} value={item.security_domain_id}>{item.domain_name} · {item.security_domain_id} · {displayRowValue(lang, item.classification)}</option>)}
+            {securityDomains.map((item) => <option key={item.security_domain_id} value={item.security_domain_id}>{systemLabel(lang, item.domain_name)} · {item.security_domain_id} · {displayRowValue(lang, item.classification)}</option>)}
           </select><small>{text("未列出的安全域不可用于创建频道。", "Domains not listed here cannot be used to create a Channel.")}</small></label>
           <label className="inline-field"><span>{text("数据分级", "Classification")}</span><select name="classification" defaultValue="INTERNAL">
             <option value="INTERNAL">{text("内部", "Internal")}</option>
@@ -8657,6 +8775,7 @@ function Channels({
         ]}
         onChange={setView}
       />
+      {readFailure && <p role="status" className="cx-form-hint">{text("暂时无法读取频道未读状态，请核对频道成员身份和访问权限。", "Unread status unavailable. Check channel membership and access.")}</p>}
       {view === "chat" && (
         <div className="channel-layout">
           <aside className="channel-list">
@@ -8679,7 +8798,7 @@ function Channels({
               >
                 <MessageSquare size={15} />
                 <span>
-                  <strong>{enabledFlag(item.pinned) ? <><Pin className="channel-pin" size={12} />{item.channel_name}</> : item.channel_name}</strong>
+                  <strong>{enabledFlag(item.pinned) ? <><Pin className="channel-pin" size={12} />{channelTitle(item)}</> : channelTitle(item)}</strong>
                   <small title={text("最近 100 条可见消息","Latest 100 visible messages")}>
                     {readStates[item.channel_id]?.unread>0 &&
                       readStates[item.channel_id].unread+text(" 条未读 · "," unread · ")}
@@ -8695,7 +8814,7 @@ function Channels({
           {directPanel || <div className="channel-main">
             <div className="channel-title">
               <div>
-                <h2>{selected.channel_name}</h2>
+                <h2>{channelTitle(selected)}</h2>
                 <span>
                   {displayRowValue(lang, selected.classification)} ·{" "}
                   {text("数据库授权频道", "Database-governed Channel")}
@@ -8801,7 +8920,7 @@ function Channels({
                       value={String(item.channel_id)}
                       key={item.channel_id}
                     >
-                      {item.channel_name} · {displayRowValue(lang, item.status)}
+                      {channelTitle(item)} · {displayRowValue(lang, item.status)}
                     </option>
                   ))}
                 </select>
@@ -9513,7 +9632,7 @@ function ExternalIdentityProviderPanel({ lang, capabilities, text, onNotice }: {
     <form className="configuration-form compact-configuration-form" onSubmit={submit}>
       <ConfigField label={text("配置标识", "Profile key")} hint={text("企业内唯一的稳定标识。", "A stable key unique within the installation.")}><input name="provider_key" required /></ConfigField>
       <ConfigField label={text("适配器类型", "Adapter type")} hint={text("实际落地时由经过验证的适配器提供。", "Supplied by a validated adapter during deployment.")}><input name="adapter_type" required /></ConfigField>
-      <ConfigField label={text("协议", "Protocol")} hint={text("选择企业身份系统支持的标准协议。", "Choose the standard supported by the enterprise identity system.")}><select name="protocol_type" defaultValue="OIDC"><option>OIDC</option><option>OAUTH2</option><option>SAML2</option><option>ENTERPRISE_QR</option></select></ConfigField>
+      <ConfigField label={text("协议", "Protocol")} hint={text("选择企业身份系统支持的标准协议。", "Choose the standard supported by the enterprise identity system.")}><select name="protocol_type" defaultValue="OIDC"><option>OIDC</option><option>OAUTH2</option><option>SAML2</option><option value="ENTERPRISE_QR">{text("企业扫码", "ENTERPRISE_QR")}</option></select></ConfigField>
       <ConfigField label={text("签发方地址", "Issuer")} hint={text("OIDC/SAML 签发方；不在浏览器中保存密钥。", "OIDC/SAML issuer; secrets are not stored in the browser.")}><input name="issuer" /></ConfigField>
       <ConfigField label={text("企业租户标识", "Tenant reference")} hint={text("可选，不用于直接授予平台权限。", "Optional and never grants platform authority directly.")}><input name="tenant_reference" /></ConfigField>
       <ConfigField label={text("允许的回调地址", "Allowed redirect URIs")} hint={text("每行一个精确地址。", "One exact URI per line.")} multiline><textarea className="config-textarea" name="redirect_allowlist" rows={3} /></ConfigField>
@@ -9990,7 +10109,7 @@ function UsersPage({
       <SectionHeading
         title={text("用户管理", "User Management")}
         subtitle={text(
-          "管理员可以配置角色、权限、数据范围和安全生命周期；每项变更立即刷新 permission version，并保留原因与审计记录。",
+          "管理员可以配置角色、权限、数据范围和安全生命周期；每项变更立即更新权限版本，并保留原因与审计记录。",
           "Administrators manage roles, permissions, data scopes, and the security lifecycle. Every change immediately refreshes the permission version and retains a reasoned audit record.",
         )}
         text={text}
@@ -10085,7 +10204,7 @@ function UsersPage({
                       ? text("系统账号", "System account")
                       : user.organization_name || text("组织待修复", "Organization required")} {" · "}
                     {user.app_enabled
-                      ? text("Portal + App", "Portal + App")
+                      ? text("门户与管理端", "Portal + App")
                       : text("仅 Portal", "Portal only")}{" "}
                     · {displayRowValue(lang, user.status)} · v{user.permission_version}
                   </small>
@@ -10128,7 +10247,7 @@ function UsersPage({
               ) : entryAccess.protected_system_admin ? (
                 <span className="secure-badge">
                   <ShieldCheck size={14} />
-                  {text("Portal + App（系统保护）", "Portal + App (protected)")}
+                  {text("门户与管理端（系统保护）", "Portal + App (protected)")}
                 </span>
               ) : (
                 <span className="view-toggle entry-access-toggle">
@@ -10144,7 +10263,7 @@ function UsersPage({
                     disabled={busy || !canAction(capabilities, "users.permissions.manage")}
                     onClick={() => void changeEntryAccess(true)}
                   >
-                    {text("Portal + App", "Portal + App")}
+                    {text("门户与管理端", "Portal + App")}
                   </button>
                 </span>
               )}
@@ -11298,6 +11417,8 @@ function ViewToggle({
     </div>
   );
 }
+const openDrawers: HTMLElement[] = [];
+
 function DetailDrawer({
   open,
   title,
@@ -11313,14 +11434,41 @@ function DetailDrawer({
   children: React.ReactNode;
   wide?: boolean;
 }) {
+  const drawer = useRef<HTMLElement>(null);
+  const dismiss = useRef(onClose);
+  dismiss.current = onClose;
   useEffect(() => {
-    if (!open) return;
-    const close = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+    const panel = drawer.current;
+    if (!open || !panel) return;
+    const previous = document.activeElement;
+    openDrawers.push(panel);
+    const controls = () => Array.from(panel.querySelectorAll<HTMLElement>(
+      "button, a[href], input, select, textarea, [tabindex], [contenteditable=true]"
+    )).filter(el => el.tabIndex >= 0 && !el.matches(":disabled") &&
+      !el.closest("[inert]") && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+    (controls()[0] || panel).focus();
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || openDrawers.at(-1) !== panel) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss.current();
+      } else if (event.key === "Tab") {
+        const items = controls();
+        const index = items.findIndex(el => el === document.activeElement);
+        if (index < 0 || index === (event.shiftKey ? 0 : items.length - 1)) {
+          event.preventDefault();
+          (items[event.shiftKey ? items.length - 1 : 0] || panel).focus();
+        }
+      }
     };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [open, onClose]);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      const top = openDrawers.at(-1) === panel;
+      openDrawers.splice(openDrawers.indexOf(panel), 1);
+      if (top && previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, [open]);
   if (!open) return null;
   return (
     <div
@@ -11331,6 +11479,8 @@ function DetailDrawer({
       }}
     >
       <aside
+        ref={drawer}
+        tabIndex={-1}
         className={`detail-drawer ${wide ? "wide" : ""}`}
         role="dialog"
         aria-modal="true"

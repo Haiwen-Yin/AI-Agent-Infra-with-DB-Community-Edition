@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.4">
+<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.5">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chuanxu v5.1.4 - Portal Chat</title>
+<title>Chuanxu v5.1.5 - Portal Chat</title>
 <link rel="stylesheet" href="/static/pages/portal_chat.css">
 <script src="/static/chuanxu-prepaint.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
-<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.4", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
+<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.5", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
 </head>
 <body class="cx-ui">
 <div id="desktopPrivacy" role="status" hidden>
@@ -67,7 +67,7 @@
         </label>
         <button type="button" onclick="clearFile()"><span data-zh>移除</span><span data-en>Remove</span></button>
       </div>
-      <button type="button" hidden id="selectedKnowledge" onclick="selectKnowledge(null)"></button>
+      <button type="button" hidden id="selectedKnowledge" onclick="selectKnowledge(null)"><span data-zh>移除指定知识版本</span><span data-en>Remove selected revision</span></button>
       <div class="input-row">
         <textarea id="msgInput" placeholder="Type a message..." rows="1" onkeydown="handleKey(event)"></textarea>
         <button class="send-btn" id="sendBtn" onclick="sendMessage()"><span data-zh>发送</span><span data-en>Send</span></button>
@@ -84,7 +84,7 @@
 </dialog>
 <dialog id="knowledgeDialog" aria-labelledby="knowledgeTitle">
   <form method="dialog"><h3 id="knowledgeTitle"><span data-zh>我的知识</span><span data-en>My knowledge</span></h3><button aria-label="Close" title="Close">×</button></form>
-  <form onsubmit="event.preventDefault();searchKnowledge()"><input id="knowledgeQuery" aria-label="Search knowledge" type="search"><select id="knowledgeStrategy" aria-label="Retrieval strategy"><option value="hybrid">复合检索 / Hybrid</option><option value="keyword">关键词 / Keyword</option><option value="fulltext">全文 / Full text</option><option value="vector">向量 / Vector</option></select><button><span data-zh>搜索</span><span data-en>Search</span></button></form>
+  <form onsubmit="event.preventDefault();searchKnowledge()"><input id="knowledgeQuery" aria-label="Search knowledge" type="search"><select id="knowledgeStrategy" aria-label="Retrieval strategy"><option value="hybrid" data-label-zh="复合检索" data-label-en="Hybrid">复合检索</option><option value="keyword" data-label-zh="关键词" data-label-en="Keyword">关键词</option><option value="fulltext" data-label-zh="全文" data-label-en="Full text">全文</option><option value="vector" data-label-zh="向量" data-label-en="Vector">向量</option></select><button><span data-zh>搜索</span><span data-en>Search</span></button></form>
   <div id="knowledgeExplanation" role="status" aria-live="polite"></div>
   <div id="knowledgeResults" role="status"></div>
   <pre id="knowledgeContent"></pre>
@@ -997,6 +997,15 @@ async function releaseAgent(){
   loadHistory();
   if(!agentUnavailable)document.getElementById('msgInput').focus();
 })();
+</script>
+<script>
+function refreshKnowledgeLabels(){
+  const zh = document.documentElement.lang.startsWith('zh');
+  document.getElementById('knowledgeStrategy')?.setAttribute('aria-label',zh?'检索方式':'Retrieval strategy');
+  document.getElementById('knowledgeQuery')?.setAttribute('aria-label',zh?'搜索知识':'Search knowledge');
+}
+window.addEventListener('chuanxu-language-change',refreshKnowledgeLabels);
+refreshKnowledgeLabels();
 </script>
 </body>
 </html>

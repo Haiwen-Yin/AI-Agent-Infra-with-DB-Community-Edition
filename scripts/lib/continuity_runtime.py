@@ -84,7 +84,7 @@ def enqueue(actor,value):
         if transport is not None:
             _credential(tx,actor,request.context.security_domain_id,transport)
         if request.context.work_contract_id:
-            assembly._work_item(tx,actor,request.context.security_domain_id,request.context.work_contract_id)
+            assembly._work_item(tx,actor,request.context.security_domain_id,request.context.work_contract_id,anchor=True)
         if request.context.handoff_id:
             assembly._handoff_item(tx,actor,request.context.security_domain_id,request.context.handoff_id)
         for source in request.context.sources:
@@ -181,8 +181,11 @@ def read_execution(actor,execution_id,*,transaction=None):
         if not bound or actor not in {bound['requested_by'],bound['agent_id']}:
             raise PermissionError('Context execution access denied')
         _authority(tx,bound['requested_by'],bound['agent_id'],bound['security_domain_id'])
-        _requester_context(tx,bound['requested_by'],bound['agent_id'],bound['security_domain_id'],bound['assembly_id'])
-        row=tx.query_one('SELECT EXECUTION_ID,STATUS,OUTPUT_JSON,FAILURE_REASON FROM CX_RUNTIME_EXECUTIONS WHERE EXECUTION_ID=:execution',{'execution':execution_id})
+        context=_requester_context(tx,bound['requested_by'],bound['agent_id'],bound['security_domain_id'],bound['assembly_id'])
+        row=tx.query_one('SELECT EXECUTION_ID,STATUS,OUTPUT_JSON,FAILURE_REASON,CREATED_AT,STARTED_AT,COMPLETED_AT '
+                         'FROM CX_RUNTIME_EXECUTIONS WHERE EXECUTION_ID=:execution',{'execution':execution_id})
+        row['input_sources']=[{k: item[k] for k in ('family','entity_id','revision_id')} for item in context['items']]
+        row['agent_id']=bound['agent_id']
         from .native_runtime import _parse
         row['output']=_parse(row.pop('output_json',None),{})
         row['assembly_id']=bound['assembly_id']
@@ -199,7 +202,8 @@ def _requester_context(tx,actor,agent_id,domain,assembly_id,*,historical=False):
         return current
     for item in current['items']:
         if item['family']=='WORK':
-            resolved=assembly._work_item(tx,actor,domain,item['entity_id'],int(item['revision_id']))
+            resolved=assembly._work_item(tx,actor,domain,item['entity_id'],int(item['revision_id']),
+                                         anchor=assembly._intent_policy(current['retrieval_policy']))
         else:
             source={name:item[name] for name in ('family','entity_id','revision_id','content_digest')}
             grant=tx.query_one('SELECT PUBLICATION_ID FROM CX_CONTEXT_ITEM_GRANTS WHERE ASSEMBLY_ID=:assembly AND ITEM_NO=:item_no',

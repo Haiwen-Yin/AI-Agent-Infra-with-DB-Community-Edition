@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT/'runtime'
-TOOLS = STATE/'toolchain'
+TOOLS = ROOT/'runtime/toolchain'
 OUT = STATE/'desktop-dev'
 LINUX = {
     'linux-x86_64': ('x86_64',62,'/lib64/ld-linux-x86-64.so.2'),
@@ -89,10 +89,22 @@ def main(extra_flags=(), scripts_root=ROOT/'desktop', mark=None):
     windows=OUT/'windows-x86_64'
     windows.mkdir(parents=True,exist_ok=True)
     resource_object = windows/'chuanxu-resources.res'
+    resource = ROOT/'desktop/windows_resources.rc'
+    icon = ROOT/'desktop/chuanxu.ico'
+    if mark.name == 'opentenbase-mark.png':
+        from PIL import Image
+        with Image.open(mark) as image:
+            image.thumbnail((256, 256))
+            square = Image.new('RGBA', (256, 256))
+            square.paste(image, ((256-image.width)//2, (256-image.height)//2))
+            icon = OUT/'opentenbase.ico'
+            square.save(icon, sizes=[(n,n) for n in (16,24,32,48,64,128,256)])
+        resource = OUT/'windows_resources.rc'
+        resource.write_text('1 ICON "opentenbase.ico"\n')
     subprocess.run([zig,'rc','/:output-format','coff','/:target','X64','/fo',str(resource_object),
-                    'desktop/windows_resources.rc'],check=True)
+                    str(resource)],check=True)
     exe=windows/'ChuanxuDesktop.exe'
-    win_flags=[*extra_flags, '-DCX_BUILD_ID="v514"']
+    win_flags=[*extra_flags, '-DCX_BUILD_ID="v515"']
     subprocess.run([zig,'cc',*win_flags,'-target','x86_64-windows-gnu','-Idesktop','-I'+str(TOOLS),'-O2','-s',
                     '-Wl,--subsystem,windows','-Wl,--stack,8388608','desktop/windows_native.c','desktop/windows_transport.c',str(resource_object),
                     '-lshell32','-lole32','-luuid','-luser32','-lcrypt32','-lsecur32','-lws2_32',
@@ -113,8 +125,7 @@ def main(extra_flags=(), scripts_root=ROOT/'desktop', mark=None):
     results={windows.name:dict(format='PE32+ GUI',runtime='Windows system libraries',native='pending-owner',
                               browser_engine=False,source={'windows_native.c':sha(ROOT/'desktop/windows_native.c'),
                               'windows_transport.c':sha(ROOT/'desktop/windows_transport.c'),
-                              'windows_resources.rc':sha(ROOT/'desktop/windows_resources.rc'),
-                              'chuanxu.ico':sha(ROOT/'desktop/chuanxu.ico')})}
+                              'windows_resources.rc':sha(resource),icon.name:sha(icon)})}
     linux_flags = [*extra_flags, '-DCX_MARK=' + chr(34) + mark.name + chr(34)]
     for name,(arch,machine,loader) in LINUX.items():
         folder=OUT/name
@@ -151,6 +162,7 @@ def build():
     header = TOOLS / "community.h"
     header.write_text(f"""#define COMMUNITY_PORTAL 1
 #define CX_COMMUNITY_PRODUCT {title}
+#define CX_COMMUNITY_TITLE L{title}
 #define CX_COMMUNITY_APP {json.dumps(config["profile"])}
 #define CX_COMMUNITY_APP_W L{app}
 """)

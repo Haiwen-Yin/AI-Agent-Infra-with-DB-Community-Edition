@@ -145,6 +145,9 @@
     document.querySelectorAll("option[data-label-zh]").forEach(function (option) {
       option.textContent = lang === "zh" ? option.getAttribute("data-label-zh") : option.getAttribute("data-label-en") || option.getAttribute("data-label-zh");
     });
+    document.querySelectorAll(".lang-toggle").forEach(function (button) {
+      button.setAttribute("aria-label", lang === "zh" ? "切换语言" : "Switch language");
+    });
     syncLogos();
     document.querySelectorAll(".cx-theme-toggle").forEach(function (button) {
       button.title = theme === "dark" ? (lang === "zh" ? "切换亮色" : "Use light theme") : (lang === "zh" ? "切换暗色" : "Use dark theme");
@@ -368,9 +371,6 @@
     new MutationObserver(enhanceAgentInputs).observe(document.body, {childList:true, subtree:true});
     window.toggleLang = function () { applyLanguage(lang === "zh" ? "en" : "zh"); };
     window.applyLang = function (next) { applyLanguage(next); };
-    document.querySelectorAll(".lang-toggle").forEach(function (button) {
-      button.setAttribute("aria-label", "Switch language");
-    });
     updateBrand();
   });
 }());
