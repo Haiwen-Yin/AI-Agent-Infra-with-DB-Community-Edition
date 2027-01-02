@@ -104,7 +104,7 @@ def main(extra_flags=(), scripts_root=ROOT/'desktop', mark=None):
     subprocess.run([zig,'rc','/:output-format','coff','/:target','X64','/fo',str(resource_object),
                     str(resource)],check=True)
     exe=windows/'ChuanxuDesktop.exe'
-    win_flags=[*extra_flags, '-DCX_BUILD_ID="v515"']
+    win_flags=[*extra_flags, '-DCX_BUILD_ID="v516"']
     subprocess.run([zig,'cc',*win_flags,'-target','x86_64-windows-gnu','-Idesktop','-I'+str(TOOLS),'-O2','-s',
                     '-Wl,--subsystem,windows','-Wl,--stack,8388608','desktop/windows_native.c','desktop/windows_transport.c',str(resource_object),
                     '-lshell32','-lole32','-luuid','-luser32','-lcrypt32','-lsecur32','-lws2_32',

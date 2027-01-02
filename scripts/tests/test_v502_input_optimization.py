@@ -60,6 +60,31 @@ def test_already_final_provider_payload_preserves_exact_wire_key_order():
     assert receipt['schema_bytes'] == len(serialized(contract).encode('utf-8'))
 
 
+@pytest.mark.parametrize("contract", [{}, fields()])
+def test_local_bpe_counter_reuses_exact_input(monkeypatch, contract):
+    # A tiny in-memory vocabulary exercises the installed encoder without downloads.
+    tiktoken = pytest.importorskip("tiktoken")
+    ranks = {bytes([i]): i for i in range(256)}
+    ranks[b"ab"] = 256
+    encoding = tiktoken.Encoding("test-local", pat_str=r"(?s).+", mergeable_ranks=ranks,
+                                 special_tokens={})
+    seen = []
+
+    def count(text):
+        seen.append(text)
+        return len(encoding.encode(text))
+
+    monkeypatch.setattr(selection, "counter", lambda _: (count, "TIKTOKEN:test-local"))
+    base = {"messages": [{"role": "user", "content": "ab中文ab"}]}
+    receipt = selection.provider_contract_budget(contract, base_payload=base, token_budget=10000)
+    full = serialized({**base, **contract})
+    schema = serialized(contract) if contract else ""
+    assert seen == [full, schema] + ([serialized(base)] if contract else [])
+    assert receipt["input_tokens"] == len(encoding.encode(full)) < receipt["input_bytes"]
+    assert receipt["schema_tokens"] == len(encoding.encode(schema))
+    assert receipt["incremental_tokens"] == receipt["input_tokens"] - len(encoding.encode(serialized(base)))
+
+
 def test_local_tokenizer_estimate_cannot_relax_frozen_conservative_threshold(monkeypatch):
     monkeypatch.setattr(selection, 'counter', lambda _: (lambda text: 1, 'TEST_LOCAL_ESTIMATE'))
     contract = fields()

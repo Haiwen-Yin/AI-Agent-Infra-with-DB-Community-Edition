@@ -1,4 +1,4 @@
-# Work continuity operations v5.1.5
+# Work continuity operations v5.1.6
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -192,7 +192,7 @@ configuration; do not place secrets in command arguments or project files:
 | Variable | Value |
 | --- | --- |
 | `AI_AGENT_ID` | Registered Agent ID (`MCP_AGENT_ID` is a fallback) |
-| `CX_CONTINUITY_GATEWAY_URL` | Full Gateway group URL, such as `http://127.0.0.1:8000/api/agent-gateway/continuity` |
+| `CX_CONTINUITY_GATEWAY_URL` | Full Gateway group URL, such as `https://agent.example.org:8000/api/agent-gateway/continuity` |
 | `CX_AGENT_INSTANCE_ID` | Current active instance belonging to that Agent |
 | `CX_AGENT_ACCESS_TOKEN` | Current instance-bound Gateway bearer token with the required workspace scopes |
 

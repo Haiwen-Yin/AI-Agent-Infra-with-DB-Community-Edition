@@ -93,7 +93,8 @@ static inline int cx_native_login(cx_native_client *c,cx_native_transport tx,con
 static inline int cx_native_logout(cx_native_client *c,cx_native_transport tx) {
     if(!c->authenticated)return 1;
     cx_native_response r={0};
-    char body[]="{}"; int sent=cx_native_post(c,tx,"/portal/api/auth/logout",body,&r);
+    const char *path=c->mfa_setup?"/portal/api/auth/logout":"/portal/api/agent/release";
+    int sent=cx_native_post(c,tx,path,"{}",&r);
     memset(c->cookie,0,sizeof c->cookie); memset(c->csrf,0,sizeof c->csrf);
     c->principal_id[0]=0;
     c->authenticated=0;c->mfa_setup=0; return sent&&r.status>=200&&r.status<300;

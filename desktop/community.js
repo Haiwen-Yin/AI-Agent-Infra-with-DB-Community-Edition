@@ -16,7 +16,7 @@
       product = JSON.parse(document.getElementById('cx-product-identity').textContent);
     } catch {}
     if (product?.product_key !== 'unified-community' || product.edition !== 'Community' ||
-        product.version !== '5.1.5') {
+        product.version !== '5.1.6') {
       document.body.textContent = '请核对社区版产品及版本。Check the Community product and version.';
     } else {
       const actions = document.getElementById('authActions');

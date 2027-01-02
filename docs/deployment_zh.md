@@ -1,8 +1,33 @@
-# 部署指南 v5.1.5
+# 部署指南 v5.1.6
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
 [English](deployment.md)
+
+## 站点 HTTPS
+
+新装和升级默认启用 HTTPS。首次启动前把 `CX_SITE_HOST` 设为用户实际访问的域名或 IPv4 地址。它与监听地址不同，不能使用 `0.0.0.0`。端口沿用站点设置。以下示例使用 8000，请替换示例域名和端口。
+
+- 自动签发时，首次启动生成站点证书，重启复用。执行 `./start_web_server.sh tls status` 查看站点地址、有效期及 SHA-256 指纹。通过独立可信渠道核对指纹后，在浏览器和 Agent 环境信任站点公钥证书。Desktop 使用相同地址、端口及已核验的指纹。私钥仅供服务账号读取。
+- 已有证书时，在首次启动前执行 `./start_web_server.sh tls init managed agent.example.org --port 8000 --cert /secure/chain.pem --key /secure/key.pem`。证书需在有效期内，SAN 包含准确站点名。
+- 已有 HTTPS 代理时执行 `./start_web_server.sh tls init proxy agent.example.org --port 443`。只允许代理连接本机回环后端。对外检查代理地址和证书。代理观测到的指纹仍需独立核验。
+- 有效配置会保留。明确更换证书时用 `tls rotate` 代替 `tls init`，重启并重新核验。证书失效、名称不符或密钥不可读时先修复，禁止跳过验证。
+- 直接部署可执行 `curl --cacert /secure/trust.pem https://agent.example.org:8000/api/ready` 检查就绪状态。信任文件使用相应 CA 或已核验的自签证书。系统服务和容器须持久保存配置旁的 `.runtime/site-tls` 或指定的 `CX_SITE_TLS_DIR`。
+
+### systemd 服务
+
+安装和数据库验证完成后，可使用以下单元片段。替换目录、服务用户和域名。首次启动前先完成配置向导，服务从已验证的站点配置读取数据库类型。请选择主机安全策略允许服务执行脚本的安装目录。运行账号需能读取配置并写入私有运行目录。使用 systemctl 管理进程，前台模式不创建后台 PID 文件。
+
+```ini
+[Service]
+Type=simple
+User=chuanxu
+WorkingDirectory=/opt/chuanxu
+Environment=CX_CONFIG_PATH=/opt/chuanxu/config.json
+Environment=CX_SITE_HOST=agent.example.org
+ExecStart=/opt/chuanxu/start_web_server.sh serve
+Restart=on-failure
+```
 
 ## 产品与数据库选择
 
@@ -161,7 +186,7 @@ PostgreSQL 迁移 128 恢复授权上下文视图的只读权限，并保护内�
 引入按底座选择的 111–118 尾链；v5.0.4 新增 119 和 PostgreSQL 的 120 前置，120
 在 119 前执行。PostgreSQL 121 恢复 ACTIVE Agent 对自己上下文的原生读取，不授予共享
 上下文或写权限。迁移 122 增加可配置部门可见范围，123 增加上下文合并和任务溯源记录。
-新装及从 v5.1.4 升级均须核验完整链、实际对象、
+新装及从 v5.1.5 升级均须核验完整链、实际对象、
 APPLIED 摘要和原生拒绝检查，精确顺序见[迁移](migration_zh.md)。
 
 v5.0.1 引入的结构仍须在部署后检查，包括时间/便签/复盘、上下文/资产/来源、回答质量的实际对象、
@@ -174,7 +199,7 @@ APPLIED 记录及脚本摘要；不能用终点 105 的账本记录代替缺失�
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.1.5 \
+  --database pg --edition community --version 5.1.6 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ```
@@ -198,8 +223,9 @@ bash scripts/install_platform.sh initialize \
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.1.5 \
+  --database pg --edition community --version 5.1.6 \
   --config "$CX_CONFIG_PATH"
+export CX_SITE_HOST=agent.example.org
 ./start_web_server.sh start
 ./start_web_server.sh status
 ```

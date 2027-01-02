@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from agent_host.portable_skill import CONTRACT, DOMAIN, verify
 
-VERSION = "5.1.5"
+VERSION = "5.1.6"
 
 def copy_transport(root):
     package = root / 'lib'

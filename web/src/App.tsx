@@ -9,6 +9,7 @@ import CatalogPicker from "./CatalogPicker";
 import PrincipalPicker from "./PrincipalPicker";
 import ToolsCatalog from "./ToolsCatalog";
 import ModelEndpointCapacity from "./ModelEndpointCapacity";
+import DetailDrawer from "./DetailDrawer";
 import PlatformLearning from "./PlatformLearning";
 import SourcePassageEvidence from "./SourcePassageEvidence";
 import TemplateGuidance from "./TemplateGuidance";
@@ -18,6 +19,7 @@ import {
   AlertTriangle,
   ArrowDownUp,
   Bot,
+  BookOpen,
   Building2,
   Check,
   ChevronRight,
@@ -69,6 +71,7 @@ import ComplianceProfileDetail from "./ComplianceProfileDetail";
 import PortalKnowledgePolicy from "./PortalKnowledgePolicy";
 import NetworkAccessPolicy from "./NetworkAccessPolicy";
 import CryptoReadiness from "./CryptoReadiness";
+import OperationsInspection from "./OperationsInspection";
 import ContinuityWorkbench from "./ContinuityWorkbench";
 import PortalContinuity from "./PortalContinuity";
 import { useUIPreferences } from "./uiPreferences";
@@ -455,7 +458,7 @@ function App() {
     const value = await api<Row>("/api/capabilities");
     setCapabilities(value);
     const pages = new Set<string>(value.pages || []);
-    if (!pages.has(page)) {
+    if (!pages.has(page) && !(page === "learning" && pages.has("knowledge") && canAction(value, "knowledge.read"))) {
       const fallback = nav.find((item) => pages.has(item[0]))?.[0] || "agents";
       window.history.replaceState({}, "", `/app/${fallback}`);
       setPage(fallback);
@@ -506,7 +509,8 @@ function App() {
   const allowedPages = new Set<string>(Array.isArray(capabilities?.pages) ? capabilities.pages : []);
   const destination = page === "native-agents" ? "agents" :
     page === "deployment" || page === "platform-operations" ? "platform" : page;
-  const available = allowedPages.has(destination) || allowedPages.has(page);
+  const learningEnabled = allowedPages.has("knowledge") && canAction(capabilities, "knowledge.read");
+  const available = page === "learning" ? learningEnabled : allowedPages.has(destination) || allowedPages.has(page);
   const firstPage = nav.find(([key]) => allowedPages.has(key))?.[0];
   return (
     <div className="cx-app">
@@ -516,6 +520,7 @@ function App() {
         theme={theme}
         page={destination}
         allowedPages={allowedPages}
+        learningEnabled={learningEnabled}
         releaseVersion={String(capabilities?.release_version || "")}
         expiresAt={me.expires_at}
         onNavigate={navigate}
@@ -576,6 +581,7 @@ function Header({
   theme,
   page,
   allowedPages,
+  learningEnabled,
   releaseVersion,
   expiresAt,
   onNavigate,
@@ -590,6 +596,7 @@ function Header({
   theme: Theme;
   page: string;
   allowedPages: Set<string>;
+  learningEnabled: boolean;
   releaseVersion: string;
   expiresAt?: string;
   onNavigate: (page: string) => void;
@@ -667,7 +674,7 @@ function Header({
     const observer = new ResizeObserver(reveal);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [page, lang, home]);
+  }, [page, lang, home, learningEnabled]);
   return (
     <header className={`cx-header${productIdentity.brand_key === "agentx" ? " cx-agentx-header" : ""}`}>
       <a
@@ -712,10 +719,29 @@ function Header({
           <span>{text("可运维", "Operable")}</span>
         </span>
       </a>
-      <div className="cx-nav-stack" ref={navViewport}>
-        <nav
-          className="cx-nav"
-          aria-label={text("主导航", "Primary navigation")}
+      <nav
+        className="cx-nav"
+        aria-label={text("主导航", "Primary navigation")}
+      >
+        {learningEnabled && <a
+          className={page === "learning" ? "learning-entry active" : "learning-entry"}
+          aria-current={page === "learning" ? "page" : undefined}
+          href="/app/learning"
+          onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            onNavigate("learning");
+          }}
+        >
+          <BookOpen size={17} /><span>{text("平台学习指南", "Platform learning")}</span>
+        </a>}
+        <div
+          className="cx-nav-stack"
+          ref={navViewport}
+          onFocus={event => {
+            if (event.target.matches("a:focus-visible"))
+              event.target.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }}
         >
           {navRows.map(([label, keys]) => {
             const row = keys.flatMap(key => nav.filter(item => item[0] === key && allowedPages.has(key)));
@@ -723,6 +749,7 @@ function Header({
               <span className="cx-group-label" aria-hidden="true">{label}</span>
               {row.map(([key, zh, en, Icon]) => (
                 <a
+                  key={key}
                   className={key === page ? "active" : ""}
                   aria-current={key === page ? "page" : undefined}
                   href={`/app/${key}`}
@@ -730,7 +757,6 @@ function Header({
                     event.preventDefault();
                     onNavigate(key);
                   }}
-                  key={key}
                 >
                   <Icon size={17} />
                   <span>{text(zh, en)}</span>
@@ -738,8 +764,8 @@ function Header({
               ))}
             </span>;
           })}
-        </nav>
-      </div>
+        </div>
+      </nav>
       <div className="cx-actions">
         <span
           className={`cx-sync-indicator ${requesting ? "active" : ""}`}
@@ -1205,6 +1231,12 @@ function PageView({
   onNotice: (value: string) => void;
   onCapabilitiesChanged: () => Promise<void>;
 }) {
+  if (page === "learning") return <>
+    <SectionHeading title={text("平台学习指南", "Platform learning")}
+      subtitle={text("选择你的角色和学习目标，查看已发布的指南。", "Choose your role and learning goal to explore published guides.")}
+      text={text} />
+    <PlatformLearning request={api} text={text} />
+  </>;
   if (page === "platform" || page === "platform-operations" || page === "deployment")
     return <PlatformConfigurationPage lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} onCapabilitiesChanged={onCapabilitiesChanged} initialSection={page === "platform-operations" ? "operations" : page === "deployment" ? "deployment" : undefined} />;
   if (page === "native-agents")
@@ -1319,7 +1351,8 @@ function PageView({
         <DataPage key={page} page={page} lang={lang} text={text} onNotice={onNotice} />
       </>
     );
-  return <DataPage key={page} page={page} lang={lang} text={text} onNotice={onNotice} />;
+  return <DataPage key={page} page={page} lang={lang} text={text} onNotice={onNotice}
+    readOnly={capabilities?.read_only === true || capabilities?.actions?.["knowledge.write"]?.decision === "DENY"} />;
 }
 
 function WorkspacesAndContinuity({ lang, me, capabilities, text, onNotice }: { lang: Lang; me: Row | null; capabilities: Row | null; text: (zh: string, en: string) => string; onNotice: (value: string) => void }) {
@@ -1409,6 +1442,8 @@ function PlatformConfigurationPage({
       ? <NetworkAccessPolicy request={api} text={text} />
       : <PlatformCapabilitiesPage lang={lang} text={text} onNotice={onNotice} onCapabilitiesChanged={onCapabilitiesChanged} activeTab={capabilitySection} embedded />)}
     {section === "deployment" && <DeploymentModelsPage lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} embedded />}
+    {section === "operations" && operationSection === "overview" && canAction(capabilities, "platform.manage") &&
+      <OperationsInspection request={api} text={text}/>}
     {section === "operations" && (operationSection === "crypto"
       ? <CryptoReadiness request={api} text={text} />
       : <PlatformOperationsPage lang={lang} capabilities={capabilities} text={text} onNotice={onNotice} activeTab={operationSection} embedded />)}
@@ -3120,14 +3155,12 @@ const dataPageConfigs: Record<string, DataPageConfig> = {
       "Knowledge content, provenance, and retrieval results are stored and authorized by the database.",
     ],
     labels: [
-      ["ID", "ID"],
-      ["标题", "Title"],
+      ["标题 / 编号", "Title / ID"],
       ["领域", "Domain"],
       ["重要度", "Importance"],
     ],
     fields: [
-      ["entity_id", "knowledge_id", "id"],
-      ["title", "name"],
+      ["title", "name", "entity_name", "entity_id", "knowledge_id", "id"],
       ["domain", "category", "topic"],
       ["importance", "status"],
     ],
@@ -3671,9 +3704,9 @@ function KnowledgeRetrievalWorkbench({ lang, text, onNotice }: {
     vector: ["向量", "Vector"], relational: ["关系字段", "Relational"], tag: ["标签", "Tag"], graph: ["Graph", "Graph"],
   };
   return <InfoPanel title={text("知识检索工作台", "Knowledge retrieval workbench")} text={text}>
-    <p className="cx-form-hint">{text("按查询选择检索策略，并查看本次实际使用的信号、证据和降级情况。此工作台只检索与排序，不调用生成模型。", "Choose a retrieval strategy for the query and inspect the signals, evidence, and degradations actually observed. This workbench retrieves and ranks without calling a generation model.")}</p>
+    <p className="cx-form-hint">{text("检索并排序获准知识，查看命中信号与证据。此操作不调用生成模型。", "Choose a retrieval strategy and inspect matching evidence. This workbench retrieves and ranks without calling a generation model.")}</p>
     <form className="inline-form knowledge-query" onChange={invalidateSearch} onSubmit={search}>
-      <label className="inline-field"><span>{text("查询", "Query")}</span><input type="search" value={query} maxLength={2000} onChange={event => setQuery(event.target.value)} placeholder={text("搜索获准知识与关系证据", "Search authorized knowledge and relationship evidence")} /></label>
+      <label className="inline-field"><span>{text("查询", "Query")}</span><input type="search" value={query} maxLength={2000} onChange={event => setQuery(event.target.value)} placeholder={text("搜索授权知识", "Search authorized knowledge")} /></label>
       <label className="inline-field"><span>{text("检索策略", "Retrieval strategy")}</span><select value={strategy} onChange={event => setStrategy(event.target.value)}><option value="hybrid">{text("复合检索", "Hybrid")}</option><option value="keyword">{text("关键词", "Keyword")}</option><option value="fulltext">{text("全文", "Full text")}</option><option value="vector">{text("向量", "Vector")}</option></select></label>
       <button className="primary-button" disabled={loading || !query.trim()}><Search size={14} />{loading ? text("检索中", "Searching") : text("检索", "Search")}</button>
     </form>
@@ -3707,11 +3740,13 @@ function KnowledgeRetrievalWorkbench({ lang, text, onNotice }: {
 }
 
 function DataPage({
+  readOnly = false,
   page,
   lang,
   text,
   onNotice,
 }: {
+  readOnly?: boolean;
   page: string;
   lang: Lang;
   text: (zh: string, en: string) => string;
@@ -3726,6 +3761,8 @@ function DataPage({
   );
   const [pageSize, setPageSize] = useState(20);
   const [cursorHistory, setCursorHistory] = useState<string[]>([""]);
+  const [policyState, setPolicyState] = useState<"loading" | "ready" | "error">("loading");
+  const [policySaving, setPolicySaving] = useState(false);
   const [knowledgePolicy, setKnowledgePolicy] = useState<Row | null>(null);
   const [knowledgeOrganizations, setKnowledgeOrganizations] = useState<Row[]>([]);
   const visual = ["knowledge", "memory"].includes(page);
@@ -3742,22 +3779,28 @@ function DataPage({
   const loading = resource.loading;
   const load = () => resource.reload();
   useEffect(() => {
-    if (page !== "knowledge" || !detail) {
-      setKnowledgePolicy(null);
-      return;
-    }
+    setPolicyState("loading");
+    setKnowledgePolicy(null);
+    setKnowledgeOrganizations([]);
+    let current = true;
+    if (page !== "knowledge" || !detail) return;
     const entityId = String(rowField(detail, ["entity_id", "knowledge_id", "id"]) || "");
-    if (!entityId) return;
+    if (!entityId) { setPolicyState("error"); return; }
     void Promise.all([
       api<Row>(`/api/knowledge/${encodeURIComponent(entityId)}/access-policy`),
       api<Row>("/api/knowledge/access-options?limit=500"),
     ]).then(([policy, options]) => {
+      if (!current) return;
+      setPolicyState("ready");
       setKnowledgePolicy(policy.policy || null);
       setKnowledgeOrganizations(listPayload(options, ["items", "organizations"]));
     }).catch(() => {
+      if (!current) return;
+      setPolicyState("error");
       setKnowledgePolicy(null);
       setKnowledgeOrganizations([]);
     });
+    return () => { current = false; };
   }, [page, detail]);
   const changePageSize = (size: number) => { setPageSize(size); setCursorHistory([""]); };
   const nextPage = () => { if (nextCursor) setCursorHistory([...cursorHistory, nextCursor]); };
@@ -3765,6 +3808,13 @@ function DataPage({
   const rows = items.map((row) =>
     config.fields.map((fields, index) => {
       const value = displayRowValue(lang, rowField(row, fields));
+      if (page === "knowledge" && index === 0) {
+        const id = String(rowField(row, ["entity_id", "knowledge_id", "id"]) || "");
+        return <div className="knowledge-title">
+          <button className="text-button" onClick={() => setDetail(row)}>{value}</button>
+          {id && id !== value && <small>{id}</small>}
+        </div>;
+      }
       return index === 0 ? (
         <button className="text-button" onClick={() => setDetail(row)}>
           {value}
@@ -3779,14 +3829,13 @@ function DataPage({
       ? text("知识图谱", "Knowledge graph")
       : text("记忆图谱", "Memory graph");
   return (
-    <section>
+    <section className={page === "knowledge" ? "knowledge-page" : undefined}>
       <SectionHeading
         title={text(config.title[0], config.title[1])}
         subtitle={text(config.subtitle[0], config.subtitle[1])}
         text={text}
       />
       {resource.error && <p role="alert">{resource.error} <button className="small-button" onClick={resource.reload}>{text("重试", "Retry")}</button></p>}
-      {page === 'knowledge' && <><KnowledgeRetrievalWorkbench lang={lang} text={text} onNotice={onNotice} /><PlatformLearning request={api} text={text} /></>}
       {visual && (
         <ViewToggle
           value={view}
@@ -3797,6 +3846,7 @@ function DataPage({
           onChange={(value) => setView(value as "list" | "graph")}
         />
       )}{" "}
+      {page === "knowledge" && <div hidden={view !== "list"}><KnowledgeRetrievalWorkbench lang={lang} text={text} onNotice={onNotice} /></div>}
       {visual && view === "graph" && <p className="cx-form-hint">{text(page === "knowledge" ? "显示最多 200 条授权知识及窗口内关系，不是全库图或全库总数。" : "显示最多 50 条当前授权记忆及相邻授权版本，不是全库图或全库总数。", page === "knowledge" ? "Shows up to 200 authorized Knowledge entries and relationships within this window, not the entire library or its total." : "Shows up to 50 current authorized Memories and adjacent authorized versions, not the entire library or its total.")}</p>}
       {visual && view === "graph" ? (
         <NetworkGraph
@@ -3809,7 +3859,7 @@ function DataPage({
           onSelect={setDetail}
         />
       ) : (
-        <InfoPanel title={text("数据库记录", "Database records")} text={text}>
+        <InfoPanel title={page === "knowledge" ? text("知识目录", "Knowledge catalog") : text("数据库记录", "Database records")} text={text}>
           <div className="page-toolbar">
             <span className="data-count">
               {text("当前可见记录：", "Visible records: ")}
@@ -3828,7 +3878,6 @@ function DataPage({
             <PageLoading text={text} />
           ) : (
             <>
-              <CursorPager pageSize={pageSize} page={cursorHistory.length} totalItems={totalItems} hasMore={Boolean(nextCursor)} loading={loading} onPageSize={changePageSize} onPrevious={previousPage} onNext={nextPage} text={text} />
               <DataTable
                 headers={config.labels.map((label) => text(label[0], label[1]))}
                 rows={rows}
@@ -3852,7 +3901,7 @@ function DataPage({
         }
         onClose={() => setDetail(null)}
         text={text}
-        wide={["branches", "knowledge", "tasks"].includes(page)}
+        wide={["branches", "tasks"].includes(page)}
       >
         <p className="cx-form-hint">
           {text(
@@ -3872,15 +3921,21 @@ function DataPage({
         {page === "tasks" && detail?.plan_id != null && (
           <TaskAttemptEvidence key={String(detail.plan_id)} planId={String(detail.plan_id)} lang={lang} text={text} />
         )}
+        <RecordDetails value={detail} text={text} />
         {page === "knowledge" && detail && (
           <InfoPanel title={text("知识可见范围", "Knowledge visibility")} text={text}>
             <p className="cx-form-hint">
               {text("组织子树和层级策略会随组织成员关系实时生效。选择组织即可形成研发、财务、行政等知识分组；不同组织默认互不可见。", "Subtree and level policies follow current organization membership. Selecting an organization creates groups such as R&D, Finance, or Administration; sibling groups are isolated by default.")}
             </p>
-            <form key={`${String(knowledgePolicy?.policy_id || "new")}:${String(knowledgePolicy?.scope_type || "PUBLIC_COMPANY")}`} className="configuration-form compact-configuration-form knowledge-policy-form" onSubmit={async (event) => {
+            {policyState === "loading" && <p role="status">{text("正在读取可见范围…", "Loading visibility…")}</p>}
+            {policyState === "error" && <p role="alert">{text("无法读取当前可见范围，请关闭后重试。", "Visibility unavailable. Close and reopen to retry.")}</p>}
+            {policyState === "ready" && !readOnly && <form key={`${String(knowledgePolicy?.policy_id || "new")}:${String(knowledgePolicy?.scope_type || "PUBLIC_COMPANY")}`} className="configuration-form compact-configuration-form knowledge-policy-form" onSubmit={async (event) => {
               event.preventDefault();
               const row: Row = Object.fromEntries(new FormData(event.currentTarget).entries());
+              if (policySaving) return;
+              const form = event.currentTarget;
               const entityId = String(rowField(detail, ["entity_id", "knowledge_id", "id"]));
+              setPolicySaving(true);
               try {
                 const result = await api<Row>(`/api/knowledge/${encodeURIComponent(entityId)}/access-policy`, {
                   method: "PUT", body: JSON.stringify({
@@ -3891,11 +3946,11 @@ function DataPage({
                     reason: row.reason,
                   }),
                 });
-                setKnowledgePolicy(result.policy || null);
+                if (form.isConnected) setKnowledgePolicy(result.policy || null);
                 onNotice(text("知识可见范围已更新", "Knowledge visibility updated"));
               } catch (error) {
                 onNotice(error instanceof Error ? error.message : text("可见范围更新失败", "Visibility update failed"));
-              }
+              } finally { setPolicySaving(false); }
             }}>
               <ConfigField label={text("范围类型", "Scope type")} hint={text("组织子树适用于整个部门及下属组织；组织层级可限制可见层级。", "Subtree includes a department and descendants; level limits the hierarchy depth.")}>
                 <select name="scope_type" defaultValue={String(knowledgePolicy?.scope_type || "PUBLIC_COMPANY")}>
@@ -3913,12 +3968,11 @@ function DataPage({
               </ConfigField>
               <ConfigField label={text("层级深度 / 私有主体", "Depth / private principal")} hint={text("层级策略填写非负深度；私有策略选择人员或 Agent。", "Use a non-negative depth for level scope, or select a person/Agent for private scope.")}><div className="inline-field-pair"><input name="hierarchy_depth" type="number" min="0" defaultValue={knowledgePolicy?.hierarchy_depth ?? ""} /><PrincipalPicker name="principal_id" text={text} defaultValue={String(knowledgePolicy?.principal_id || "")} /></div></ConfigField>
               <ConfigField label={text("合规理由", "Compliance reason")} hint={text("每次范围变更都会记录操作者和理由。", "Every scope change records the actor and reason.")}><input name="reason" required /></ConfigField>
-              <ConfigField label={text("当前策略", "Current policy")} hint={text("策略由数据库保存并在每次读取时重新判断。", "The database stores the policy and evaluates it on every read.")} action><button className="primary-button"><Save size={14} />{text("保存范围", "Save scope")}</button></ConfigField>
-            </form>
+              <ConfigField label={text("当前策略", "Current policy")} hint={text("策略由数据库保存并在每次读取时重新判断。", "The database stores the policy and evaluates it on every read.")} action><button disabled={policySaving} className="primary-button"><Save size={14} />{text("保存范围", "Save scope")}</button></ConfigField>
+            </form>}
             {knowledgePolicy && <p className="cx-form-hint">{text("当前策略：", "Current policy: ")}<b>{String(knowledgePolicy.scope_type)}</b>{knowledgePolicy.organization_id ? ` · ${knowledgePolicy.organization_id}` : ""}</p>}
           </InfoPanel>
         )}
-        <RecordDetails value={detail} text={text} />
       </DetailDrawer>
     </section>
   );
@@ -11414,90 +11468,6 @@ function ViewToggle({
           <span>{label}</span>
         </button>
       ))}
-    </div>
-  );
-}
-const openDrawers: HTMLElement[] = [];
-
-function DetailDrawer({
-  open,
-  title,
-  onClose,
-  text,
-  children,
-  wide = false,
-}: {
-  open: boolean;
-  title: string;
-  onClose: () => void;
-  text: (zh: string, en: string) => string;
-  children: React.ReactNode;
-  wide?: boolean;
-}) {
-  const drawer = useRef<HTMLElement>(null);
-  const dismiss = useRef(onClose);
-  dismiss.current = onClose;
-  useEffect(() => {
-    const panel = drawer.current;
-    if (!open || !panel) return;
-    const previous = document.activeElement;
-    openDrawers.push(panel);
-    const controls = () => Array.from(panel.querySelectorAll<HTMLElement>(
-      "button, a[href], input, select, textarea, [tabindex], [contenteditable=true]"
-    )).filter(el => el.tabIndex >= 0 && !el.matches(":disabled") &&
-      !el.closest("[inert]") && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
-    (controls()[0] || panel).focus();
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || openDrawers.at(-1) !== panel) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        dismiss.current();
-      } else if (event.key === "Tab") {
-        const items = controls();
-        const index = items.findIndex(el => el === document.activeElement);
-        if (index < 0 || index === (event.shiftKey ? 0 : items.length - 1)) {
-          event.preventDefault();
-          (items[event.shiftKey ? items.length - 1 : 0] || panel).focus();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKey);
-    return () => {
-      window.removeEventListener("keydown", handleKey);
-      const top = openDrawers.at(-1) === panel;
-      openDrawers.splice(openDrawers.indexOf(panel), 1);
-      if (top && previous instanceof HTMLElement && previous.isConnected) previous.focus();
-    };
-  }, [open]);
-  if (!open) return null;
-  return (
-    <div
-      className="detail-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-    >
-      <aside
-        ref={drawer}
-        tabIndex={-1}
-        className={`detail-drawer ${wide ? "wide" : ""}`}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-      >
-        <div className="subhead">
-          <h2>{title}</h2>
-          <button
-            className="icon-button"
-            onClick={onClose}
-            aria-label={text("关闭", "Close")}
-          >
-            <X size={16} />
-          </button>
-        </div>
-        {children}
-      </aside>
     </div>
   );
 }

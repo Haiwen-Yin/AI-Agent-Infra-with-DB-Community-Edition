@@ -1,8 +1,23 @@
-# Chuanxu v5.1.5 Operations and Technical Documentation
+# Chuanxu v5.1.6 Operations and Technical Documentation
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
 [简体中文](operations_zh.md)
+
+## Administrator inspection
+
+Administrators with `platform.manage` can run a read-only inspection from the platform overview. Each process shares results for 30 seconds. The page waits up to eight seconds. A driver may still be working after a timeout. Model and embedding checks only open TCP connections. Check the certificate, listener, database identity and pool before reviewing migrations and indexes.
+
+| Check | PostgreSQL | Oracle | YashanDB |
+|---|---|---|---|
+| Space | Current database | User segments | User segments |
+| Quota | N/A | Visible finite tablespace quotas, warning at 85% | N/A |
+| Invalid objects | Invalid indexes in public | Visible invalid user objects | Visible invalid user objects |
+| Search indexes | HNSW, IVFFlat and GIN or GiST on search_vector | Vector and CONTEXT or CTXCAT domain indexes | Recognized vector or SEARCH indexes |
+
+Growth compares two successful samples in one process. Missing matches, denied views and unobservable task retention do not establish that search failed or cleanup ran. Audit retention days describe configuration only. Direct certificates trigger a warning at 30 days remaining. Check proxy certificates at the proxy.
+
+After recovery sign in again and verify identity, permissions, migration history and business records. Test writes and rollback on an isolated copy. Reconcile uncertain submissions against receipts and audit records by request ID before retrying. Inspection performs no repairs, deletion or model generation.
 
 For external Agent operators, adopt [managed work](managed-agent-work.md) in
 trusted runtime configuration. Integration acceptance must cover Knowledge,
@@ -69,7 +84,7 @@ Community. For other supported targets, select `oracle` / `yashandb` and
 `community` / `enterprise` as appropriate:
 
 ```bash
-bash scripts/install_platform.sh initialize --version 5.1.5 \
+bash scripts/install_platform.sh initialize --version 5.1.6 \
   --database pg --edition community --config config.json
 bash start_web_server.sh start
 ```
@@ -97,7 +112,7 @@ readiness, and the management page for database governance. These are separate
 checks; none alone establishes release acceptance. Reverify the deployment with:
 
 ```bash
-bash scripts/install_platform.sh verify --version 5.1.5 \
+bash scripts/install_platform.sh verify --version 5.1.6 \
   --database pg --edition community --config config.json
 ```
 
@@ -119,7 +134,7 @@ Historical template filenames do not define the deployment terminal.
 For v5.1.0, verify migration 130 on PostgreSQL or 128 on Oracle and YashanDB. Verify the full
 backend-selected chain, including PostgreSQL 120 before 119, 121's own-context
 read/denial checks, 122's department visibility structures and 123's lineage
-objects. Upgrade from v5.1.4 using
+objects. Upgrade from v5.1.5 using
 the explicit predecessor in [migration](migration.md); earlier releases require
 their matching intermediate packages. The historical terminals above are not current targets.
 

@@ -582,7 +582,11 @@ def _handoff_payload(tx,row,revision=None,*,actor,domain):
         replacement = _replacement(tx,handoff_id)
         instance_bindings=tx.query("SELECT PARTICIPANT_SIDE,PRINCIPAL_ID,INSTANCE_ID,FENCING_TOKEN FROM CX_HANDOFF_INSTANCE_BINDINGS "
                                    "WHERE HANDOFF_ID=:handoff ORDER BY PARTICIPANT_SIDE",{'handoff':handoff_id})
+        rejected_result = row['status'] == 'REJECTED' and tx.query_one(
+            "SELECT OUTCOME_ID FROM CX_HANDOFF_OUTCOMES WHERE HANDOFF_ID=:hid AND REVISION_NO=:rev",
+            {"hid": handoff_id, "rev": selected})
         return {'handoff_id':handoff_id,'work_contract_id':row['work_contract_id'],'version':int(row['version']),
+                **({'has_outcome': True} if rejected_result else {}),
                 'from_principal_id':row['from_principal_id'],'to_principal_id':row['to_principal_id'],
                 'work_revision_no':int(record['work_revision_no']),
                 'revision_no':selected,'status':row['status'],'expired':False,

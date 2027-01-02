@@ -36,7 +36,7 @@ html[data-theme="dark"] {
 }
 body {
   margin: 0;
-  min-width: 320px;
+  min-width: min(320px, 100%);
   background: var(--page);
   color: var(--ink);
 }

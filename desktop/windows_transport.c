@@ -11,7 +11,10 @@
 #include <limits.h>
 #include <ctype.h>
 #include <string.h>
-#include "native_client.h"
+#include "windows_stream.h"
+
+extern char cx_desktop_instance[40];
+void cx_desktop_token(const char *part);
 
 void cx_native_diagnostic(const char *stage);
 void cx_native_diagnostic_code(const char *stage,unsigned long code);
@@ -29,12 +32,12 @@ static int tls_write(cx_tls *tls,const char *data,size_t length){
         int ok=st==SEC_E_OK&&send_all(tls->socket,packet,b[0].cbBuffer+b[1].cbBuffer+b[2].cbBuffer);free(packet);if(!ok)return 0;data+=n;length-=n;
     }return 1;
 }
-static int tls_read(cx_tls *tls,char *out,size_t cap,size_t *out_len){
+static int tls_read(cx_tls *tls,char *out,size_t cap,size_t *out_len,cx_wire_reader *reader){
     BYTE encrypted[65536];size_t used=0;*out_len=0;
     for(;;){if(!receive_more(tls->socket,encrypted,sizeof encrypted,&used))return *out_len>0;
         for(;;){SecBuffer b[4]={{(ULONG)used,SECBUFFER_DATA,encrypted},{0,SECBUFFER_EMPTY,NULL},{0,SECBUFFER_EMPTY,NULL},{0,SECBUFFER_EMPTY,NULL}};SecBufferDesc desc={SECBUFFER_VERSION,4,b};
             SECURITY_STATUS st=DecryptMessage(&tls->context,&desc,0,NULL);if(st==SEC_E_INCOMPLETE_MESSAGE)break;if(st==SEC_I_CONTEXT_EXPIRED)return *out_len>0;if(st!=SEC_E_OK&&st!=SEC_I_RENEGOTIATE)return 0;
-            size_t n=0;for(int i=0;i<4;i++)if(b[i].BufferType==SECBUFFER_DATA){n=b[i].cbBuffer;if(n>cap-*out_len)return 0;memcpy(out+*out_len,b[i].pvBuffer,n);*out_len+=n;}
+            size_t n=0;for(int i=0;i<4;i++)if(b[i].BufferType==SECBUFFER_DATA){n=b[i].cbBuffer;if(n>cap-*out_len)return 0;memcpy(out+*out_len,b[i].pvBuffer,n);*out_len+=n;out[*out_len]=0;if(!cx_feed(reader,out,*out_len))return 0;}
             size_t extra=0;for(int i=0;i<4;i++)if(b[i].BufferType==SECBUFFER_EXTRA){extra=b[i].cbBuffer;memmove(encrypted,(BYTE*)b[i].pvBuffer,extra);}
         used=extra;if(!n&&extra==0)return *out_len>0;if(st==SEC_I_RENEGOTIATE)return 0;if(!extra)break;
         }
@@ -105,25 +108,33 @@ static int establish(cx_tls *tls,cx_native_client *site){
 }
 int cx_native_transport_windows(cx_native_client *c,const char *method,const char *path,const char *body,cx_native_response *r){
     cx_native_diagnostic("https_transport_entered");cx_tls tls={0};cx_native_diagnostic("tls_establishment_started");if(!establish(&tls,c)){cx_native_diagnostic("tls_establishment_failed");return 0;}cx_native_diagnostic("tls_establishment_succeeded");char request[8192];size_t bl=body?strlen(body):0;
-    int n=snprintf(request,sizeof request,"%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: Chuanxu-Native-Desktop/5.1.5\r\n",method,path,c->host,c->port);if(n<0||(size_t)n>=sizeof request)goto failed;size_t used=(size_t)n;
+    int n=snprintf(request,sizeof request,"%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: Chuanxu-Native-Desktop/5.1.6\r\n",method,path,c->host,c->port);if(n<0||(size_t)n>=sizeof request)goto failed;size_t used=(size_t)n;
+    if(!strncmp(path,"/portal/api/",12)){
+        n=snprintf(request+used,sizeof request-used,"X-CX-Client-Instance: %s\r\nX-CX-Page-Instance: %s\r\n",cx_desktop_instance,cx_desktop_instance);
+        if(n<0||(size_t)n>=sizeof request-used)goto failed;
+        used+=(size_t)n;
+    }
     if(body){static const char ct[]="Content-Type: application/json\r\n";if(used+sizeof ct>=sizeof request)goto failed;memcpy(request+used,ct,sizeof ct-1);used+=sizeof ct-1;}
     if(c->cookie[0]){n=snprintf(request+used,sizeof request-used,"Cookie: %s\r\n",c->cookie);if(n<0||(size_t)n>=sizeof request-used)goto failed;used+=(size_t)n;}
     if(c->csrf[0]){n=snprintf(request+used,sizeof request-used,"X-CSRF-Token: %s\r\n",c->csrf);if(n<0||(size_t)n>=sizeof request-used)goto failed;used+=(size_t)n;}
     n=snprintf(request+used,sizeof request-used,"Content-Length: %zu\r\n\r\n",bl);if(n<0||(size_t)n>=sizeof request-used)goto failed;used+=(size_t)n;
     cx_native_diagnostic("https_request_write_started");if(!tls_write(&tls,request,used)||(bl&&!tls_write(&tls,body,bl)))goto failed;cx_native_diagnostic("https_request_write_finished");
-    char *wire=malloc(CX_NATIVE_RESPONSE_MAX+16384);if(!wire)goto failed;size_t got=0;cx_native_diagnostic("https_response_read_started");int ok=tls_read(&tls,wire,CX_NATIVE_RESPONSE_MAX+16383,&got);cx_native_diagnostic_code("https_response_read_finished",ok?(unsigned long)got:0xfffffffful);wire[got]=0;
-    if(!ok){free(wire);goto failed;}char *end=strstr(wire,"\r\n"),*split=strstr(wire,"\r\n\r\n");if(!end||!split||strncmp(wire,"HTTP/1.",7)||end<wire+12){free(wire);goto failed;}
-    char *code=wire+9;if(!isdigit((unsigned char)code[0])||!isdigit((unsigned char)code[1])||!isdigit((unsigned char)code[2])){free(wire);goto failed;}r->status=(code[0]-'0')*100+(code[1]-'0')*10+code[2]-'0';
-    size_t expected=SIZE_MAX;int chunked=0;
-    for(char *h=end+2;h<split;){char *line=strstr(h,"\r\n");if(!line||line>split)break;
-        if((size_t)(line-h)>11&&!_strnicmp(h,"Set-Cookie:",11)){char *v=h+11;while(v<line&&(*v==' '||*v=='\t'))v++;size_t k=strcspn(v,";\r\n");if(k&&k<sizeof r->set_cookie){memcpy(r->set_cookie,v,k);r->set_cookie[k]=0;}}
-        if((size_t)(line-h)>15&&!_strnicmp(h,"Content-Length:",15)){char *v=h+15;while(v<line&&(*v==' '||*v=='\t'))v++;char *e=NULL;unsigned long long x=_strtoui64(v,&e,10);if(e!=line||x>=sizeof r->body){free(wire);goto failed;}expected=(size_t)x;}
-        if((size_t)(line-h)>18&&!_strnicmp(h,"Transfer-Encoding:",18)){for(char *v=h+18;v+7<=line;v++)if(!_strnicmp(v,"chunked",7)){chunked=1;break;}}
-        h=line+2;
+    int chat=!strcmp(path,"/portal/api/chat/send");
+    if(chat || strstr(path,"/turns") || strstr(path,"/messages")){
+        /* The platform still enforces 180 seconds. Allow time for its final response. */
+        DWORD wait=195000;
+        if(setsockopt(tls.socket,SOL_SOCKET,SO_RCVTIMEO,(const char*)&wait,sizeof wait))goto failed;
     }
-    size_t content=(size_t)(split+4-wire),len=got-content;
-    if(chunked|| (expected!=SIZE_MAX&&len<expected)){free(wire);goto failed;}
-    if(expected!=SIZE_MAX)len=expected;
-    if(len>=sizeof r->body){free(wire);goto failed;}memcpy(r->body,wire+content,len);r->body[len]=0;free(wire);cx_native_diagnostic_code("https_response_status",(unsigned long)r->status);DeleteSecurityContext(&tls.context);closesocket(tls.socket);return 1;
+    size_t cap=CX_NATIVE_RESPONSE_MAX+65536;
+    char *wire=malloc(cap+1);
+    if(!wire)goto failed;
+    size_t got=0;
+    cx_wire_reader reader={.response=r,.emit=chat?cx_desktop_token:NULL};
+    cx_native_diagnostic("https_response_read_started");
+    int ok=tls_read(&tls,wire,cap,&got,&reader) && cx_complete(&reader,got);
+    cx_native_diagnostic_code("https_response_read_finished",ok?(unsigned long)got:0xfffffffful);
+    free(wire);
+    if(!ok)goto failed;
+    cx_native_diagnostic_code("https_response_status",(unsigned long)r->status);DeleteSecurityContext(&tls.context);closesocket(tls.socket);return 1;
 failed: DeleteSecurityContext(&tls.context);closesocket(tls.socket);return 0;
 }

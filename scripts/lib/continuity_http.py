@@ -16,12 +16,32 @@ from . import continuity_retirement as retirement
 from .continuity_contracts import ArtifactRetirement
 from . import continuity_inventory as inventory
 from . import continuity_outcomes as outcomes
+from . import delivery_review
 from .continuity_contracts import OutcomeProposal
 from . import continuity_policy
 from . import continuity_runtime
 from . import continuity_native_sources
 from . import product_knowledge, connection
 from . import agent_source_sync,knowledge_curated,knowledge_intake
+
+
+def _install_outcomes(router, require_action, invoke):
+    @router.post('/handoffs/{handoff_id}/outcome')
+    def outcome(handoff_id:str,body:HandoffOutcome,session:dict=Depends(require_action('workspaces.write'))):
+        return invoke(handoff.submit_outcome,session,handoff_id,body)
+
+    @router.post('/handoffs/{handoff_id}/experience-candidates')
+    def propose_experience(handoff_id:str,body:OutcomeProposal,session:dict=Depends(require_action('workspaces.write'))):
+        return invoke(outcomes.propose_experience,session,handoff_id,body)
+
+    @router.get('/handoffs/{handoff_id}/outcome')
+    def read_outcome(handoff_id:str,session:dict=Depends(require_action('workspaces.read'))):
+        return invoke(handoff.read_outcome,session,handoff_id)
+
+    @router.post('/handoffs/{handoff_id}/delivery-review')
+    def review_delivery(handoff_id: Identifier, body: delivery_review.ReviewRequest,
+                        session: dict = Depends(require_action('workspaces.read'))):
+        return invoke(delivery_review.review, session, handoff_id, body)
 
 
 def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
@@ -170,17 +190,7 @@ def install_routes(app,require_action,schema_owner_context,*,prefix='/api'):
     def read_replacement_checkpoint(handoff_id:Identifier,session:dict=Depends(require_action('workspaces.write'))):
         return invoke(handoff.read_replacement_checkpoint,session,handoff_id)
 
-    @router.post('/handoffs/{handoff_id}/outcome')
-    def outcome(handoff_id:str,body:HandoffOutcome,session:dict=Depends(require_action('workspaces.write'))):
-        return invoke(handoff.submit_outcome,session,handoff_id,body)
-
-    @router.post('/handoffs/{handoff_id}/experience-candidates')
-    def propose_experience(handoff_id:str,body:OutcomeProposal,session:dict=Depends(require_action('workspaces.write'))):
-        return invoke(outcomes.propose_experience,session,handoff_id,body)
-
-    @router.get('/handoffs/{handoff_id}/outcome')
-    def read_outcome(handoff_id:str,session:dict=Depends(require_action('workspaces.read'))):
-        return invoke(handoff.read_outcome,session,handoff_id)
+    _install_outcomes(router, require_action, invoke)
 
     @router.get('/context/assemblies')
     def list_assemblies(security_domain_id:Identifier,cursor:Identifier|None=None,limit:int=Query(50,ge=1,le=100),session:dict=Depends(require_action('workspaces.read'))):

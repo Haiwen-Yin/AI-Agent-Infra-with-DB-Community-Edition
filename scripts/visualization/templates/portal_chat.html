@@ -1,15 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.5">
+<html lang="zh-CN" data-lang="zh" data-theme="light" data-cx-db="selectable" data-cx-tier="Community" data-cx-version="5.1.6">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chuanxu v5.1.5 - Portal Chat</title>
+<title>Chuanxu v5.1.6 - Portal Chat</title>
 <link rel="stylesheet" href="/static/pages/portal_chat.css">
 <script src="/static/chuanxu-prepaint.js"></script>
 <link rel="stylesheet" href="/static/chuanxu.css">
 <script src="/static/chuanxu.js" defer></script>
 <style id="cx-prepaint">html[data-theme="light"] body{background:#dce2e8;color:#102033}html[data-theme="light"] body{visibility:visible}</style>
-<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.5", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
+<script type="application/json" id="cx-product-identity">{"product_key": "unified-community", "name_zh": "川序社区版", "name_en": "Chuanxu Community Edition", "brand_key": "chuanxu", "brand_zh": "川序", "brand_en": "Chuanxu", "version": "5.1.6", "edition": "Community", "databases": ["oracle", "pg", "yashandb"], "logo": "/static/brand/chuanxu-mark.svg"}</script>
 </head>
 <body class="cx-ui">
 <div id="desktopPrivacy" role="status" hidden>
@@ -717,6 +717,7 @@ async function sendMessage(){
       var agentBubble=appendMessage('agent','',new Date().toISOString());
       var fullText='';
       var buffer='';
+      var terminalEvent=false;
       function finishStream(){
         if(seq!==historySequence)return;
         document.getElementById('sendBtn').disabled=false;
@@ -725,8 +726,8 @@ async function sendMessage(){
       }
       function pump(){
         reader.read().then(function(result){
-          if(seq!==historySequence)return;
-          if(result.done){finishStream();return;}
+          if(seq!==historySequence){reader.cancel().catch(function(){});return;}
+          if(result.done){if(!terminalEvent)throw Error();finishStream();return;}
           buffer+=decoder.decode(result.value,{stream:true});
           var lines=buffer.split('\n');
           buffer=lines.pop();
@@ -735,13 +736,18 @@ async function sendMessage(){
               try{
                 var d=JSON.parse(line.substring(6));
                 if(d.type==='token'){fullText+=d.content;if(agentBubble){agentBubble.innerHTML=renderMarkdown(fullText)+'<div class="time">'+escapeHtml(formatTime(new Date().toISOString()))+'</div>';var mc=document.getElementById('messages');if(mc)mc.scrollTop=mc.scrollHeight;}}
-                if(d.type==='done'){renderCitations(agentBubble,d.citations||[],d.answer_source);finishStream();}
-                if(d.type==='error'){agentBubble.textContent=d.error||'Answer unavailable';finishStream();}
+                if(d.type==='done'){terminalEvent=true;renderCitations(agentBubble,d.citations||[],d.answer_source);finishStream();}
+                if(d.type==='error'){terminalEvent=true;agentBubble.textContent=d.error||localText('暂时无法回答。','Answer unavailable.');finishStream();}
               }catch(e){}
             }
           });
           pump();
-        }).catch(function(e){finishStream();});
+        }).catch(function(){
+          finishStream();
+          if(seq===historySequence&&!terminalEvent){
+            alert(localText('连接中断，回答可能不完整。请先核对会话记录。','Connection lost. The answer may be incomplete. Check chat history first.'));
+          }
+        });
       }
       pump();
     }else{
@@ -754,6 +760,15 @@ async function sendMessage(){
           loadSessions();
         }else{
           if(d.code==='EXPERT_UNAVAILABLE'){input.value=msg;loadHistory();alert(localText('会话或专家已变更，请重新选择。','The chat or expert changed. Please select again.'));return}
+          if(d.code==='STREAM_BUSY'||d.code==='STREAM_OUTCOME_UNKNOWN'){
+            if(!input.value)input.value=msg;
+            var note=d.code==='STREAM_BUSY'
+              ?localText('服务繁忙，消息未提交。请稍后重试。','Service busy. Your message was not submitted. Try again later.')
+              :localText('发送结果未知。请先核对会话记录，避免重复发送。','Delivery is uncertain. Check chat history before sending again.');
+            if(upload.attachment)note+=localText(' 如需重发，请重新选择附件。',' Reselect the file if you resend.');
+            alert(note);
+            return;
+          }
           var denied=selection&&response.status===403;
           appendMessage('agent',denied?(document.documentElement.getAttribute('data-lang')==='zh'?'所选修订无权读取、已变更或无法支持本次提问，请重新检索。':'Selected revision denied, changed or insufficient for this question. Search again.'):'Error: '+(d.error||'Unknown error'),new Date().toISOString());
         }
@@ -764,7 +779,7 @@ async function sendMessage(){
     if(seq!==historySequence)return;
     document.getElementById('sendBtn').disabled=false;
     document.getElementById('typingIndicator').style.display='none';
-    appendMessage('agent','Connection error',new Date().toISOString());
+    appendMessage('agent',localText('连接异常，请先核对会话记录，避免重复发送。','Connection error. Check chat history before sending again.'),new Date().toISOString());
   });
 }
 

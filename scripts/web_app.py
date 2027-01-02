@@ -1,4 +1,4 @@
-"""FastAPI/Uvicorn entrypoint for the v5.1.5 Chuanxu Web application.
+"""FastAPI/Uvicorn entrypoint for the v5.1.6 Chuanxu Web application.
 
 The database-backed services are the authoritative implementation.  This
 entrypoint intentionally contains only HTTP concerns and exposes the same
@@ -9,7 +9,7 @@ Dashboard and external Skill clients.
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 import functools
 import json
 import io
@@ -23,7 +23,7 @@ import threading
 from email.parser import BytesParser
 from email.policy import HTTP
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -51,7 +51,7 @@ except ModuleNotFoundError as exc:
     from shared.lib import identity_api, external_identity_api, agent_gateway_api, compliance_api, connection, governed_contracts, security_lifecycle, organization_api, security_domain_api, platform_capabilities, native_agent_api, native_runtime, model_usage_api, model_governance_api, model_capability_api, deployment_adapters, runtime_isolation, db4a2a, embedding_governance, admin_management, cursor_pagination, task_plan_api, knowledge_api, memory_lifecycle, skill_api, tool_registry, spec_api, graph_production_profile, platform_agent_pool, host_provisioning, platform_governance_graph as governance_graph_module
 
 
-VERSION = "5.1.5"
+VERSION = "5.1.6"
 logger = logging.getLogger(__name__)
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 if not WEB_ROOT.is_dir():
@@ -117,7 +117,17 @@ def _runtime_profile() -> str:
         requested = default if default in _VALID_PROFILES else "production"
     return requested
 
-app = FastAPI(title=product_identity.identity()["name_en"] + " AI Agent Management Platform", version=VERSION)
+@asynccontextmanager
+async def _application_lifespan(application: FastAPI):
+    on_startup()
+    try:
+        yield
+    finally:
+        on_shutdown()
+
+
+app = FastAPI(title=product_identity.identity()["name_en"] + " AI Agent Management Platform",
+              version=VERSION, lifespan=_application_lifespan)
 
 
 def _correlation_id(request: Request) -> str:
@@ -505,7 +515,6 @@ def _remove_enterprise_compliance_routes() -> None:
     ]
 
 
-@app.on_event("startup")
 def on_startup() -> None:
     # Recovery is deliberately node-scoped; another collaborating Dashboard
     # node keeps its leases and active Agent assignment.
@@ -520,7 +529,6 @@ def on_startup() -> None:
     _start_native_runtime()
 
 
-@app.on_event("shutdown")
 def on_shutdown() -> None:
     _COMPLIANCE_CONTROLLER_STOP.set()
     _NATIVE_RUNTIME_STOP.set()
@@ -600,15 +608,27 @@ def _parse_legacy_response_head(head: bytes) -> tuple[int, Dict[str, str]]:
     return status_code, response_headers
 
 
+_PORTAL_STREAM_SLOTS = threading.BoundedSemaphore(32)
+_PORTAL_HEADER_TIMEOUT = 180.0
+
+
 class _LegacyStreamWriter:
     """Expose BaseHTTPRequestHandler output as incrementally consumable chunks."""
 
     _END = object()
+    _CHUNK_BYTES = 16384
+    _HEADER_BYTES = 65536
 
     def __init__(self) -> None:
         self._head_buffer = bytearray()
         self._chunks: queue.Queue[Any] = queue.Queue(maxsize=64)
-        self.headers_ready = threading.Event()
+        self.loop = asyncio.get_running_loop()
+        self.headers_ready = asyncio.Event()
+        self.available = asyncio.Event()
+        self._waiting = threading.Event()
+        self.have_headers = False
+        self._lifecycle = threading.Lock()
+        self._worker_done = False
         self.closed = threading.Event()
         self.status_code = 502
         self.response_headers: Dict[str, str] = {}
@@ -618,18 +638,23 @@ class _LegacyStreamWriter:
         if self.closed.is_set():
             raise BrokenPipeError("stream client disconnected")
         payload = bytes(data)
-        if not self.headers_ready.is_set():
-            self._head_buffer.extend(payload)
+        if not self.have_headers:
+            previous = len(self._head_buffer)
+            take = min(len(payload), self._HEADER_BYTES - previous)
+            self._head_buffer.extend(payload[:take])
             marker = self._head_buffer.find(b"\r\n\r\n")
             if marker < 0:
+                if len(self._head_buffer) == self._HEADER_BYTES:
+                    raise ValueError("Portal response headers exceed the configured limit")
                 return len(data)
             head = bytes(self._head_buffer[:marker])
-            payload = bytes(self._head_buffer[marker + 4:])
+            payload = payload[marker + 4 - previous:]
             self._head_buffer.clear()
             self.status_code, self.response_headers = _parse_legacy_response_head(head)
-            self.headers_ready.set()
-        if payload:
-            self._put(payload)
+            self.have_headers = True
+            self.loop.call_soon_threadsafe(self.headers_ready.set)
+        for offset in range(0, len(payload), self._CHUNK_BYTES):
+            self._put(payload[offset:offset + self._CHUNK_BYTES])
         return len(data)
 
     def flush(self) -> None:
@@ -639,31 +664,81 @@ class _LegacyStreamWriter:
         while not self.closed.is_set():
             try:
                 self._chunks.put(item, timeout=0.2)
+                # Single producer and consumer. Wake only a parked reader.
+                if self._waiting.is_set():
+                    self._waiting.clear()
+                    self.loop.call_soon_threadsafe(self.available.set)
                 return
             except queue.Full:
                 continue
         raise BrokenPipeError("stream client disconnected")
 
+    def close_reader(self):
+        with self._lifecycle:
+            if self.closed.is_set():
+                return
+            self.closed.set()
+            if self._worker_done:
+                _PORTAL_STREAM_SLOTS.release()
+
+    def worker_done(self):
+        with self._lifecycle:
+            self._worker_done = True
+            if self.closed.is_set():
+                _PORTAL_STREAM_SLOTS.release()
+
     def finish(self, error: Optional[BaseException] = None) -> None:
         self.error = error
-        if not self.headers_ready.is_set():
-            self.headers_ready.set()
+        if self.closed.is_set():
+            return
+        if not self.have_headers:
+            self.loop.call_soon_threadsafe(self.headers_ready.set)
         try:
             self._put(self._END)
         except BrokenPipeError:
             pass
 
-    def iter_chunks(self) -> Iterator[bytes]:
+    async def iter_chunks(self) -> AsyncIterator[bytes]:
+        batch = 0
         try:
             while True:
-                chunk = self._chunks.get()
+                try:
+                    chunk = self._chunks.get_nowait()
+                except queue.Empty:
+                    self.available.clear()
+                    self._waiting.set()
+                    # Close the race with a producer that ran before registration.
+                    try:
+                        chunk = self._chunks.get_nowait()
+                    except queue.Empty:
+                        await self.available.wait()
+                        continue
+                    self._waiting.clear()
                 if chunk is self._END:
                     if self.error:
-                        logger.error("Legacy streaming handler failed: %s", self.error)
+                        logger.error("Portal stream failed: %s", type(self.error).__name__)
                     return
                 yield chunk
+                batch += 1
+                if batch == 8:
+                    batch = 0
+                    await asyncio.sleep(0)
         finally:
-            self.closed.set()
+            self.close_reader()
+
+
+class _PortalStreamingResponse(StreamingResponse):
+    def __init__(self, writer: _LegacyStreamWriter):
+        self.writer = writer
+        super().__init__(writer.iter_chunks(), status_code=writer.status_code,
+                         headers=writer.response_headers)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Cancellation may happen while sending a yielded chunk.
+            self.writer.close_reader()
 
 
 def _clear_legacy_thread_context() -> None:
@@ -681,31 +756,53 @@ def _legacy_stream_worker(handler: Any, method: str, writer: _LegacyStreamWriter
     except BaseException as exc:
         error = exc
     finally:
-        _clear_legacy_thread_context()
-        writer.finish(error)
+        try:
+            _clear_legacy_thread_context()
+        finally:
+            try:
+                writer.finish(error)
+            finally:
+                writer.worker_done()
 
 
 async def _legacy_stream_dispatch(
     method: str, path: str, query: str, headers: Dict[str, str], body: bytes,
+    *, request: Request,
 ) -> Response:
     writer = _LegacyStreamWriter()
-    handler = _build_legacy_handler(method, path, query, headers, body, writer)
-    worker = threading.Thread(
-        target=_legacy_stream_worker,
-        args=(handler, method, writer),
-        name="portal-stream",
-        daemon=True,
-    )
-    worker.start()
-    await asyncio.to_thread(writer.headers_ready.wait)
-    if writer.error and not writer.response_headers:
-        return JSONResponse({"error": str(writer.error)}, status_code=500)
-    return StreamingResponse(
-        writer.iter_chunks(),
-        status_code=writer.status_code,
-        headers=writer.response_headers,
-        media_type=None,
-    )
+    if not _PORTAL_STREAM_SLOTS.acquire(blocking=False):
+        return JSONResponse({"success": False, "code": "STREAM_BUSY"}, status_code=503)
+    try:
+        handler = _build_legacy_handler(method, path, query, headers, body, writer)
+        threading.Thread(target=_legacy_stream_worker, args=(handler, method, writer),
+                         name="portal-stream", daemon=True).start()
+    except BaseException:
+        _PORTAL_STREAM_SLOTS.release()
+        raise
+    try:
+        async with asyncio.timeout(_PORTAL_HEADER_TIMEOUT):
+            while not writer.headers_ready.is_set():
+                if await request.is_disconnected():
+                    writer.close_reader()
+                    return Response(status_code=499)
+                try:
+                    await asyncio.wait_for(writer.headers_ready.wait(), timeout=0.25)
+                except TimeoutError:
+                    continue
+    except TimeoutError:
+        writer.close_reader()
+        return JSONResponse({"success": False, "code": "STREAM_OUTCOME_UNKNOWN"}, status_code=504)
+    except BaseException:
+        writer.close_reader()
+        raise
+    if not writer.have_headers:
+        writer.close_reader()
+        return JSONResponse({"success": False, "code": "STREAM_OUTCOME_UNKNOWN"}, status_code=502)
+    try:
+        return _PortalStreamingResponse(writer)
+    except BaseException:
+        writer.close_reader()
+        raise
 
 
 def _legacy_dispatch(method: str, path: str, query: str, headers: Dict[str, str], body: bytes) -> Response:
@@ -2530,11 +2627,26 @@ def register(body: RegistrationBody) -> Dict[str, Any]:
     return {"success": True, "status": result.get("status"), "request_id": result.get("request_id"), "username": result.get("username")}
 
 
-@app.post("/api/auth/login")
-@app.post("/portal/api/login")
-def login(body: LoginBody, response: Response, request: Request) -> Dict[str, Any]:
-    session_scope = _session_scope_for_path(request.url.path)
-    session_policy = _session_policy(session_scope)
+def _browser_portal_login(body: LoginBody, response: Response, request: Request) -> Dict[str, Any]:
+    """Use Portal admission, page leases and pool assignment for the browser."""
+    data = body.model_dump_json().encode("utf-8")
+    headers = dict(request.headers)
+    headers["content-length"] = str(len(data))
+    result = _legacy_dispatch("POST", "/portal/api/login", "", headers, data)
+    if result.status_code != 200:
+        raise HTTPException(status_code=result.status_code, detail="Portal sign-in failed")
+    payload = json.loads(bytes(result.body))
+    if not payload.get("success") or not payload.get("session_id"):
+        raise HTTPException(status_code=503, detail="Portal session unavailable")
+    _set_session_cookie(response, payload, "PORTAL", port=request.url.port)
+    # Only the HttpOnly cookie carries the session identifier.
+    return {key: payload[key] for key in (
+        "success", "user_id", "username", "has_agent", "agent_assignment_state",
+        "mfa_level", "mfa_setup_required", "csrf_token", "expires_at", "session_timeout_seconds",
+    ) if key in payload}
+
+
+def _authenticated_entry(body: LoginBody, session_scope: str) -> Dict[str, Any]:
     try:
         if security_lifecycle.is_login_locked(body.username):
             raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -2558,6 +2670,17 @@ def login(body: LoginBody, response: Response, request: Request) -> Dict[str, An
         raise
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Entry-access policy is unavailable") from exc
+    return user
+
+
+@app.post("/api/auth/login")
+@app.post("/portal/api/login")
+def login(body: LoginBody, response: Response, request: Request) -> Dict[str, Any]:
+    session_scope = _session_scope_for_path(request.url.path)
+    if session_scope == "PORTAL" and request.headers.get("X-CX-Client-Instance"):
+        return _browser_portal_login(body, response, request)
+    session_policy = _session_policy(session_scope)
+    user = _authenticated_entry(body, session_scope)
     mfa_level = "NONE"
     try:
         required = security_lifecycle.mfa_required(str(user["principal_id"]))
@@ -4348,6 +4471,14 @@ def update_desktop_site_port(body: DesktopSitePortBody,
                                  else None)}
     except (OSError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/platform/inspection")
+def platform_inspection(response: Response, session: Dict[str, Any] = Depends(require_action("platform.manage"))):
+    from lib import operations_inspection
+    response.headers["Cache-Control"] = "private, no-store"
+    with _schema_owner_context():
+        return operations_inspection.snapshot()
 
 
 @app.get("/api/security/crypto/status")
@@ -8241,6 +8372,7 @@ async def legacy_compatibility(path: str, request: Request) -> Response:
         if is_stream:
             return await _legacy_stream_dispatch(
                 request.method, normalized, request.url.query, dict(request.headers), body,
+                request=request,
             )
     response = _legacy_dispatch(request.method, normalized, request.url.query, dict(request.headers), body)
     if normalized == "/portal/api/agent/release":

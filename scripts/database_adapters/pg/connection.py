@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.5 - Community Edition - Database Connection Pool Manager
+"""AI Agent Infra v5.1.6 - Community Edition - Database Connection Pool Manager
 
 psycopg2-based connection pool with parameterized query support.
 Supports Admin/Agent separation modes (standalone, admin, agent).
@@ -188,8 +188,10 @@ def get_connection():
                 try:
                     conn.rollback()
                 except Exception:
-                    pass
-                pool.putconn(conn)
+                    # Never put a failed session back among reusable connections.
+                    pool.putconn(conn, close=True)
+                else:
+                    pool.putconn(conn)
         finally:
             slots.release()
 

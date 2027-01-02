@@ -1,8 +1,23 @@
-# 川序 v5.1.5 运维与技术说明（中文）
+# 川序 v5.1.6 运维与技术说明（中文）
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
 [English](operations.md)
+
+## 管理员巡检
+
+具备 `platform.manage` 权限的管理员在平台配置的运行概览中发起只读巡检。单进程复用最近 30 秒的结果。页面最多等待 8 秒，超时后底层检查可能尚未结束。模型和向量服务只检查 TCP 连接，不能证明认证或推理可用。请先核对站点证书、监听地址、数据库身份和连接池，再看迁移账本及索引。
+
+| 检查项 | PostgreSQL | Oracle | 崖山 |
+|---|---|---|---|
+| 空间变化 | 当前数据库大小 | 当前账号段大小 | 当前账号段大小 |
+| 配额 | 不适用 | 可见的有限表空间配额，最高占用达到 85% 提醒 | 不适用 |
+| 无效对象 | public 下失效索引 | 用户可见失效对象 | 用户可见失效对象 |
+| 检索索引 | HNSW、IVFFlat 和 search_vector 上的 GIN、GiST | 向量索引、CONTEXT 或 CTXCAT 域索引 | 可识别的向量或 SEARCH 索引 |
+
+容量变化来自同一进程两次有效采样。未发现匹配索引、无权读视图、无可观察的任务保留策略时，不据此判定功能不可用或数据已清理。审计保留天数只反映配置。证书剩余不足或等于 30 天时提醒，代理证书由代理侧检查。
+
+故障恢复后重新登录，复核目标身份、权限、迁移终点和业务记录。先在隔离副本验证读写与回滚。提交结果未知时先按请求编号核对回执和审计，禁止盲目重发。巡检本身不修复对象、删除数据或发起模型请求。
 
 外部 Agent 运行方须将[受管工作规约](managed-agent-work_zh.md)纳入可信配置。
 接入验收检查知识、记忆及所需工作回执，不能只检查注册成功；企业运行方需将
@@ -42,7 +57,7 @@ bash scripts/config_wizard.sh
 首次初始化不需要外部 Agent 或真实模型，由确定性的 Bootstrap Deployment Agent 执行。以下以 PostgreSQL Community 为例；其他版本将两个参数改为对应的 `oracle` / `yashandb` 和 `community` / `enterprise`：
 
 ```bash
-bash scripts/install_platform.sh initialize --version 5.1.5 \
+bash scripts/install_platform.sh initialize --version 5.1.6 \
   --database pg --edition community --config config.json
 bash start_web_server.sh start
 ```
@@ -58,7 +73,7 @@ Oracle、YashanDB 新部署和升级前，还需由 SYS 在确切应用 PDB 中�
 启动后核对 `/api/health` 的进程与版本、`/api/ready` 的数据库就绪状态，以及管理页面中的数据库治理配置。健康响应、启动模式为 production、功能配置正常是不同检查，任何单项都不代表完成发布验收。需要再次核验部署时运行：
 
 ```bash
-bash scripts/install_platform.sh verify --version 5.1.5 \
+bash scripts/install_platform.sh verify --version 5.1.6 \
   --database pg --edition community --config config.json
 ```
 
@@ -72,7 +87,7 @@ v4.4.14 已正常发布，基线终点为 82；v4.4.15、v4.4.16、v4.5.0 终点
 
 v5.1.0 在 PostgreSQL 上核验到 130，在 Oracle 和 YashanDB 上核验到 128。按底座核对完整链，包括 PostgreSQL
 在 119 前执行的 120、121 的自有上下文读取/拒绝检查、122 的部门可见范围结构以及
-123 的任务溯源对象。从 v5.1.4 升级时，按[迁移指南](migration_zh.md)
+123 的任务溯源对象。从 v5.1.5 升级时，按[迁移指南](migration_zh.md)
 明确声明前序版本；更早版本使用对应中间包。
 上文历史终点不能当作当前目标。
 

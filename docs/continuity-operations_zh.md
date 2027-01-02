@@ -1,4 +1,4 @@
-# 工作交接与上下文连续性操作 v5.1.5
+# 工作交接与上下文连续性操作 v5.1.6
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -65,7 +65,7 @@ HTTP 接口为 `POST /api/work-contracts/{work_id}/handoff-policy`；Portal 与 
 | 环境变量 | 说明 |
 | --- | --- |
 | `AI_AGENT_ID` | 已注册的 Agent 标识；未设置时读取 `MCP_AGENT_ID` |
-| `CX_CONTINUITY_GATEWAY_URL` | 完整 Gateway 分组地址，例如 `http://127.0.0.1:8000/api/agent-gateway/continuity` |
+| `CX_CONTINUITY_GATEWAY_URL` | 完整 Gateway 分组地址，例如 `https://agent.example.org:8000/api/agent-gateway/continuity` |
 | `CX_AGENT_INSTANCE_ID` | 属于该 Agent 的当前有效实例标识 |
 | `CX_AGENT_ACCESS_TOKEN` | 绑定当前实例、具备所需工作区权限范围的 Gateway 访问令牌 |
 

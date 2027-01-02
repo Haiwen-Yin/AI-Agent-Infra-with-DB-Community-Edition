@@ -183,15 +183,14 @@ if ! [[ "$SERVER_PORT" =~ ^[0-9]+$ ]] || (( SERVER_PORT < 1 || SERVER_PORT > 655
     exit 2
 fi
 
-TLS_MODE=http
+TLS_MODE=
 export CX_SITE_TLS_DIR="${CX_SITE_TLS_DIR:-$(dirname "$CONFIG_FILE")/.runtime/site-tls}"
-if [[ -t 0 && ! -e "$CX_SITE_TLS_DIR/active.json" ]] &&
-   PYTHONPATH="$SCRIPT_DIR:${PYTHONPATH:-}" "$PY_BIN" -c 'from lib.edition_features import EDITION; import sys; sys.exit(EDITION!="Enterprise")'; then
-    read -r -p "  Desktop HTTPS: auto (recommended), managed, proxy, http (web only) [auto]: " TLS_MODE || exit 2
+if [[ -t 0 && ! -e "$CX_SITE_TLS_DIR/active.json" ]]; then
+    read -r -p "  Site HTTPS: auto, managed, proxy [auto]: " TLS_MODE || exit 2
     TLS_MODE="${TLS_MODE:-auto}"
     case "$TLS_MODE" in
         auto|managed|proxy)
-            read -r -p "  Employee-facing host (IPv4 for auto, no scheme or port): " TLS_HOST || exit 2
+            read -r -p "  Site IPv4 or DNS name (no scheme or port): " TLS_HOST || exit 2
             TLS_ARGS=(init "$TLS_MODE" "$TLS_HOST" --port "$SERVER_PORT")
             if [[ "$TLS_MODE" == managed ]]; then
                 read -r -p "  Certificate chain PEM path: " TLS_CERT || exit 2
@@ -203,7 +202,6 @@ if [[ -t 0 && ! -e "$CX_SITE_TLS_DIR/active.json" ]] &&
                 SERVER_HOST=127.0.0.1
             fi
             ;;
-        http) ;;
         *) echo 'Unknown HTTPS mode' >&2; exit 2 ;;
     esac
 fi
@@ -327,7 +325,7 @@ export SERVER_HOST SERVER_PORT
 export LLM_URL LLM_MODEL LLM_KEY
 export EMB_URL EMB_MODEL EMB_DIM EMB_KEY EMB_MODE EMB_PROFILE_KEY EMB_DISTANCE EMB_NORMALIZE EMB_SECRET_REF
 export CONFIG_FILE
-if [[ "$TLS_MODE" != http ]]; then
+if [[ -n "$TLS_MODE" ]]; then
     PYTHONPATH="$SCRIPT_DIR:${PYTHONPATH:-}" "$PY_BIN" -c 'from lib.site_tls import main; main()' "${TLS_ARGS[@]}" || exit 2
 fi
 

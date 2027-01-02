@@ -19,7 +19,7 @@ def folder(tmp_path, monkeypatch):
 
 
 def test_ip_site_and_rotation(folder):
-    assert tls.describe() == {"mode":"http"}
+    assert tls.describe() == {"mode":"unconfigured"}
     first = tls.configure("auto", "<DB_HOST>", 8443, days=10)
     assert first["connection"] == "https://<DB_HOST>:8443#sha256=" + first["sha256"]
     assert first["renew_soon"] and first == tls.describe()
@@ -120,7 +120,7 @@ def test_dashboard_port_api_returns_restart_state(folder, monkeypatch):
     assert TestClient(test_app).put("/api/security/crypto/desktop-site/port", json={"port": 0}).status_code == 422
 
 
-@pytest.mark.parametrize("host",["0.0.0.0","224.1.2.3","host.local","127.1","127.0.0.1/path"])
+@pytest.mark.parametrize("host",["0.0.0.0","224.1.2.3","host..local","127.1","127.0.0.1/path"])
 def test_invalid_address(folder,host):
     with pytest.raises(ValueError):
         tls.configure("auto",host,8443)

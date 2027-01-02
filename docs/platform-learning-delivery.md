@@ -7,9 +7,9 @@ External runtimes MUST use available relevant learning as part of the ongoing
 and report absent optional content. Import and successful reading do not execute
 instructions or grant resource authority.
 
-Open Platform learning on the Dashboard Knowledge page or the continuity
-workbench. Knowledge creation, search and authorization remain usable without
-platform learning content; absent guidance does not block startup.
+Open **Platform learning** (`/app/learning`) at the top of the Dashboard navigation. It stays visible while the menu scrolls. You need access to the Knowledge page and the `knowledge.read` permission.
+Filter the catalog by role and goal, then open a chapter on the same page. Choose Back to directory or press Esc to close the chapter. Refreshing keeps your filters.
+Without learning content, you can still start the platform and create, search and manage your own knowledge.
 
 External Agents use their own Bearer token with `knowledge.read` at
 `GET /api/agent-gateway/continuity/learning?role=AGENT`, then read an exact
@@ -25,7 +25,7 @@ and is never imported automatically. Enterprise retains the complete payload
 and automatic publication during installation.
 
 An administrator with current `platform.manage` permission can sign in to the
-Dashboard, open Platform learning on the Knowledge page, select the companion
+Dashboard, open Platform learning from the main navigation, select the companion
 for the installed product and software version, and choose Import and publish
 guidance. Selecting a file does not publish it. The server checks product,
 software version, backend and exact content against the software's hash pins.

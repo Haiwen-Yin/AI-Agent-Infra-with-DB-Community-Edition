@@ -1,4 +1,4 @@
-"""Local HTTPS provisioning. Only the operator can install or rotate a key."""
+"""Provision HTTPS on first launch. Only the operator may rotate a key."""
 from datetime import datetime, timedelta, timezone
 import argparse
 import ipaddress
@@ -35,8 +35,21 @@ def _ipv4(host):
     return ip
 
 
+def _validate_address(host, port):
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        raise ValueError("Expected a TCP port from 1 to 65535")
+    if not isinstance(host, str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host) or any(
+            not s or len(s)>63 or s.startswith("-") or s.endswith("-") for s in host.split(".")):
+        raise ValueError("Expected a DNS name or unicast IPv4 address")
+    if re.fullmatch(r"[0-9.]+", host):
+        _ipv4(host)
+
+
 def _issue(host, days):
-    ip = _ipv4(host)
+    if re.fullmatch(r"[0-9.]+", host):
+        san = x509.IPAddress(_ipv4(host))
+    else:
+        san = x509.DNSName(host)
     if not 1 <= days <= 365:
         raise ValueError("Certificate lifetime must be 1–365 days")
     key = ec.generate_private_key(ec.SECP256R1())
@@ -45,7 +58,7 @@ def _issue(host, days):
     leaf = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
             .serial_number(x509.random_serial_number()).public_key(key.public_key())
             .not_valid_before(now - timedelta(minutes=5)).not_valid_after(now + timedelta(days=days))
-            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip)]), critical=False)
+            .add_extension(x509.SubjectAlternativeName([san]), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             .sign(key, hashes.SHA256()))
@@ -65,21 +78,16 @@ def config():
         return json.loads(path.read_text())
     if directory().exists():
         raise ValueError("Incomplete TLS configuration")
-    return {"mode": "http"}
+    return {"mode": "unconfigured"}
 
 
 def describe(settings=None):
     cfg = config() if settings is None else settings
     mode = cfg["mode"]
-    if mode == "http":
+    if mode == "unconfigured":
         return {"mode": mode}
     host, port = cfg["host"], cfg["port"]
-    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", host) or not 1 <= port <= 65535:
-        raise ValueError("Expected a host and numeric port")
-    if any(not s or len(s)>63 or s.startswith("-") or s.endswith("-") for s in host.split(".")):
-        raise ValueError("Invalid host name")
-    if re.fullmatch(r"[0-9.]+", host):
-        _ipv4(host)
+    _validate_address(host, port)
     origin = "https://" + host + ("" if port == 443 else f":{port}")
     info = {"mode":mode, "host":host, "port":port, "origin":origin, "connection":origin}
     if mode == "proxy":
@@ -105,7 +113,7 @@ def describe(settings=None):
         raise ValueError("Unknown TLS mode")
     cert = x509.load_pem_x509_certificate(Path(cfg["cert"]).read_bytes())
     san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    if mode == "auto" or re.fullmatch(r"[0-9.]+", host):
+    if re.fullmatch(r"[0-9.]+", host):
         if _ipv4(host) not in san.get_values_for_type(x509.IPAddress):
             raise ValueError("IP SAN does not match")
     elif host not in san.get_values_for_type(x509.DNSName):
@@ -134,6 +142,9 @@ def check(cfg):
 
 def configure(mode, host, port, *, cert=None, key=None, days=365, replace=False):
     import fcntl
+    _validate_address(host, port)
+    if mode not in ("auto", "managed", "proxy"):
+        raise ValueError("HTTPS configuration required")
     root = directory()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.is_symlink() or root.stat().st_mode & 0o077 or root.stat().st_uid != os.geteuid():
@@ -181,6 +192,23 @@ def set_port(port):
         return info
 
 
+def launch_settings(host, port):
+    """Never regenerate an incomplete installation or downgrade an invalid one."""
+    root = directory()
+    if root.is_symlink():
+        raise ValueError("Refusing a linked TLS directory")
+    if not root.exists():
+        address = (os.environ.get("CX_SITE_HOST") or host).strip().lower()
+        if address in ("", "0.0.0.0", "::", "*"):
+            raise ValueError("Set CX_SITE_HOST to the site IPv4 address or DNS name for HTTPS")
+        configure("auto", address, port)
+    cfg = config()
+    if cfg.get("mode") not in ("auto", "managed", "proxy"):
+        raise ValueError("HTTPS configuration required")
+    check(cfg)
+    return cfg
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("operation", choices=["init", "rotate", "status", "launch"])
@@ -197,9 +225,8 @@ def main():
         info = configure(args.mode, args.host, args.port, cert=args.cert, key=args.key,
                          days=args.days, replace=args.operation=="rotate")
     else:
-        cfg = config()
-        info = check(cfg)
         if args.operation == "launch":
+            cfg = launch_settings(os.environ.get("MEMORY_SERVER_HOST", ""), args.port)
             print(cfg["mode"])
             if cfg["mode"] in ("auto", "managed"):
                 for field in ("cert", "key", "host", "port"):
@@ -208,4 +235,5 @@ def main():
                         raise ValueError("Invalid field")
                     print(value)
             return
+        info = check(config())
     print(json.dumps(info, indent=2))

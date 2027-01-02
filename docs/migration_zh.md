@@ -1,4 +1,4 @@
-# 迁移指南 v5.1.5
+# 迁移指南 v5.1.6
 
 > 当前软件包：**川序社区版**；支持底座：**oracle, pg, yashandb**；版本类别：**Community**；许可：**Apache-2.0**。文中其他底座及企业专属能力用于说明差异，不表示此包包含或支持这些能力。
 
@@ -8,7 +8,9 @@
 
 先按现有受信任策略核验软件包摘要和签名。校验失败请停止升级。
 
-使用同一版本类型的软件包从 v5.1.4 升级到 v5.1.5。分别备份数据库、私有配置和历史密钥。升级后核对迁移账本，PostgreSQL 应执行到 134，Oracle 与 YashanDB 应执行到 132。本次升级保留历史校验值，新增三步 SQL，依次记录员工私聊轮次、工作树绑定和频道已读。PostgreSQL 核对第 132 至 134 步，Oracle 与 YashanDB 核对第 130 至 132 步。不要重放 Oracle 企业版此前的 128a 治理修复。退役旧密钥前，先用原密钥验证备份恢复。
+使用同一版本类型的软件包从 v5.1.5 升级到 v5.1.6。分别备份数据库、私有配置和历史密钥。升级后核对迁移账本，PostgreSQL 应执行到 134，Oracle 与 YashanDB 应执行到 132。本次应用升级不新增 SQL。核对继承的迁移终点和校验值。前版新装的终点登记为 5.1.5，历经升级的站点可能保留 5.1.4，均不得改写。PostgreSQL 核对第 132 至 134 步，Oracle 与 YashanDB 核对第 130 至 132 步。不要重放 Oracle 企业版此前的 128a 治理修复。退役旧密钥前，先用原密钥验证备份恢复。
+
+升级前保留配置目录下的 `.runtime/site-tls` 和站点证书、私钥。原 HTTP 站点请按[部署指南](deployment_zh.md)预先确定 HTTPS 地址，更新浏览器信任、Desktop 指纹、Agent 和健康检查。在切换前确认可用原程序和备份恢复。证书检查失败时停止切换，恢复原站点配置并重新验证。
 
 企业版启用回放写入协调后，具备 `users.security.manage` 和 `model_usage.manage` 的 Dashboard 操作员可在当前策略作用域登记备份依赖。向 `/api/security/crypto/replay/writer/backup-holds` 发送 POST 请求，提供整数 `policy_version` 和备份文件的 64 位小写十六进制 `backup_sha256`。每个涉及的策略版本分别登记，重复登记返回同一编号。不要上传备份内容或密钥。
 
@@ -40,9 +42,9 @@ ROLLBACK;
 
 v5.0.7 在 PostgreSQL 上新增迁移 128，恢复授权上下文视图的只读权限，并保护内部授权表。Oracle 和 YashanDB 的终点仍为 127。
 
-v5.1.5 使用生成的基线，明确选择 v5.1.4 作为升级来源。
+v5.1.6 使用生成的基线，明确选择 v5.1.5 作为升级来源。
 在 PostgreSQL、Oracle 和崖山数据库上，迁移 122 保存部门负责人的下级可见范围，迁移 123 保存上下文合并和任务溯源记录。Oracle 和 PostgreSQL 追加迁移 124，支持单条上下文读取授权。
-迁移 125 按分叉检查点校正父分支。升级时先核对前序结构及已应用 SQL 的摘要，再执行缺少的迁移。先备份数据库，再用新包执行 `upgrade --from-version 5.1.4`，升级后独立运行 `verify`。
+迁移 125 按分叉检查点校正父分支。升级时先核对前序结构及已应用 SQL 的摘要，再执行缺少的迁移。先备份数据库，再用新包执行 `upgrade --from-version 5.1.5`，升级后独立运行 `verify`。
 [属性图使用指南](property-graph-lineage_zh.md)
 
 此包支持 **oracle, pg, yashandb**。其生成的基线清单和校验和定义了有序的部署合同。v5.0.0 保留现有架构，并通过 `102_v5_0_0_network_access.sql` 增加来源 IP 策略实体；打包和产品标识的变化不构成重命名或修改已应用 SQL 的理由。
@@ -123,8 +125,8 @@ Oracle、YashanDB 升级前，需由 SYS 在原有的确切应用 PDB 中单独�
 
 ```bash
 bash scripts/install_platform.sh upgrade \
-  --database pg --edition community --version 5.1.5 \
-  --from-version 5.1.4 \
+  --database pg --edition community --version 5.1.6 \
+  --from-version 5.1.5 \
   --config /absolute/path/config.json \
   --confirm-database-backup
 ```
@@ -182,10 +184,10 @@ PostgreSQL 在历史状态分区 Task Plan 表没有全局 PLAN_ID 键的情况�
 
 ```bash
 bash scripts/install_platform.sh status \
-  --database pg --edition community --version 5.1.5 \
+  --database pg --edition community --version 5.1.6 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 bash scripts/install_platform.sh resume \
-  --database pg --edition community --version 5.1.5 \
+  --database pg --edition community --version 5.1.6 \
   --config /absolute/path/config.json --run-id YOUR_RECORDED_RUN_ID
 ```
 
@@ -195,7 +197,7 @@ bash scripts/install_platform.sh resume \
 
 ```bash
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.1.5 \
+  --database pg --edition community --version 5.1.6 \
   --config /absolute/path/config.json
 ```
 

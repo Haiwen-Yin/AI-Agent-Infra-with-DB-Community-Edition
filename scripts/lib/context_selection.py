@@ -98,21 +98,36 @@ def provider_contract_budget(request_fields, *, token_budget, byte_budget=262144
     if configured_output is not None and (type(configured_output) is not int or configured_output < 1 or configured_output != reserve):
         raise ValueError('Output reserve must equal the exact Provider max_tokens')
     base = dict(base_payload or {})
-    full = {**base, **request_fields}
-    serialized, schema, before = _provider_json(full), (_provider_json(request_fields) if request_fields else ''), _provider_json(base)
-    input_bytes = len(serialized.encode('utf-8'))
+    serialized = _provider_json({**base, **request_fields} if request_fields else base)
+    schema = _provider_json(request_fields) if request_fields else ''
+    before = _provider_json(base) if request_fields else serialized
+    raw = serialized.encode('utf-8')
+    input_bytes = len(raw)
     if input_bytes > byte_budget:
         raise ContinuityConflict('PROVIDER_INPUT_EXCEEDS_BYTE_BUDGET', 'The complete Provider input exceeds its byte budget')
     if input_bytes + reserve > token_budget:
         raise ContinuityConflict('PROVIDER_INPUT_EXCEEDS_TOKEN_BUDGET', 'The complete Provider input and output reserve exceed the conservative token budget')
+    # Release each encoded buffer before allocating the next one or tokenizing.
+    input_digest = hashlib.sha256(raw).hexdigest()
+    del raw
+    schema_raw = schema.encode('utf-8')
+    schema_bytes = len(schema_raw)
+    schema_digest = hashlib.sha256(schema_raw).hexdigest()
+    del schema_raw
+    before_bytes = len(before.encode('utf-8')) if request_fields else input_bytes
     count, method = counter(model_name)
-    return dict(input_bytes=input_bytes, input_tokens=count(serialized), output_reserve=reserve,
+    if method == 'UTF8_UPPER_BOUND':
+        tokens, schema_tokens, before_tokens = input_bytes, schema_bytes, before_bytes
+    else:
+        tokens = count(serialized)
+        schema_tokens = count(schema)
+        before_tokens = count(before) if request_fields else tokens
+    return dict(input_bytes=input_bytes, input_tokens=tokens, output_reserve=reserve,
                 conservative_total_units=input_bytes + reserve, token_budget=token_budget, byte_budget=byte_budget,
-                schema_bytes=len(schema.encode('utf-8')), schema_tokens=count(schema),
-                incremental_bytes=input_bytes-len(before.encode('utf-8')),
-                incremental_tokens=count(serialized)-count(before), count_method=method,
-                input_digest=hashlib.sha256(serialized.encode('utf-8')).hexdigest(),
-                schema_digest=hashlib.sha256(schema.encode('utf-8')).hexdigest(),
+                schema_bytes=schema_bytes, schema_tokens=schema_tokens,
+                incremental_bytes=input_bytes-before_bytes,
+                incremental_tokens=tokens-before_tokens, count_method=method,
+                input_digest=input_digest, schema_digest=schema_digest,
                 serialization='NATIVE_PROVIDER_JSON_V1', execution_authorized=False)
 
 

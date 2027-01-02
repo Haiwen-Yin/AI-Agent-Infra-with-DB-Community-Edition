@@ -1,4 +1,4 @@
-"""AI Agent Infra v5.1.5 - Community Edition - User Management API
+"""AI Agent Infra v5.1.6 - Community Edition - User Management API
 
 User registration, profile, and user-scoped content retrieval.
 """

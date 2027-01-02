@@ -8,6 +8,7 @@ static int mock(cx_native_client *c,const char *method,const char *path,const ch
         strcpy(r->set_cookie,"cx_portal_session=fixture; Path=/; Secure; HttpOnly");
         strcpy(r->body,"{\"success\":true,\"principal_id\":\"p1\",\"csrf_token\":\"fixture-csrf\",\"mfa_setup_required\":false}");r->status=200;return 1;
     }
+    if(!strcmp(method,"POST") && strcmp(path,"/portal/api/chat/send"))assert(!strcmp(path,c->mfa_setup?"/portal/api/auth/logout":"/portal/api/agent/release"));
     assert(!strcmp(method,"GET")||!strcmp(method,"POST"));
     strcpy(r->body,"{\"ok\":true}");r->status=200;return 1;
 }
@@ -61,7 +62,7 @@ int main(void) {
     assert(cx_show_citations("KNOWLEDGE_GROUNDED") && cx_show_citations("MIXED_SOURCES"));
     assert(cx_show_citations("KNOWLEDGE_EXTRACTS") && !cx_show_citations("MODEL_SUPPLEMENT"));
     assert(!cx_show_citations("INSUFFICIENT_KNOWLEDGE") && !cx_show_citations(""));
-    cx_native_client c={0}; cx_native_response r={0}; char error[128]={0};
+    cx_native_client c={0}; cx_native_response r={0}; char error[256]={0};
     cx_json_token tokens[4]; cx_json parsed; assert(cx_json_parse(&parsed,"[]",2,tokens,4));
     assert(cx_json_child(&parsed,0,0)==SIZE_MAX);
     assert(!cx_native_get(&c,mock,"/portal/api/desktop/channels",&r));
@@ -82,5 +83,7 @@ int main(void) {
     assert(!cx_native_post(&c,mock,"/portal/api/desktop/../login","{}",&r));
     assert(cx_native_get(&c,mock,"/portal/api/desktop/channels",&r));
     assert(cx_native_logout(&c,mock)); assert(!c.authenticated&&!c.cookie[0]&&!c.csrf[0]);
+    c.authenticated=c.mfa_setup=1;
+    assert(cx_native_logout(&c,mock) && !c.mfa_setup && !c.authenticated);
     return 0;
 }

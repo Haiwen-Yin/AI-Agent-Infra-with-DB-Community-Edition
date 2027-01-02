@@ -1,5 +1,5 @@
 #!/usr/bin/env python3.14
-"""AI Agent Infra v5.1.5 - Community Edition - Agent Bootstrap CLI
+"""AI Agent Infra v5.1.6 - Community Edition - Agent Bootstrap CLI
 
 Command-line tool for Business Agent registration and configuration.
 Connects to Admin Agent API, registers with admin token,
@@ -7,17 +7,17 @@ receives encrypted End User credentials, and saves to agent_config.json.
 
 Usage:
     python agent_bootstrap.py register --agent-id MY_AGENT --agent-name "My Agent" \
-        --admin-token AT_xxx --admin-url http://<ADMIN_HOST>:<PORT>
+        --admin-token AT_xxx --admin-url https://<ADMIN_HOST>:<PORT>
 
     python agent_bootstrap.py test --config agent_config.json
 
     python agent_bootstrap.py recover --agent-id MY_AGENT --recovery-code RC-XXXX-XXXX-XXXX \
-        --admin-token AT_xxx --admin-url http://<ADMIN_HOST>:<PORT>
+        --admin-token AT_xxx --admin-url https://<ADMIN_HOST>:<PORT>
 
-    python agent_bootstrap.py skill-list --admin-token AT_xxx --admin-url http://<ADMIN_HOST>:<PORT>
+    python agent_bootstrap.py skill-list --admin-token AT_xxx --admin-url https://<ADMIN_HOST>:<PORT>
 
     python agent_bootstrap.py skill-acquire --skill-id SKILL_XXX --admin-token AT_xxx \
-        --admin-url http://<ADMIN_HOST>:<PORT>
+        --admin-url https://<ADMIN_HOST>:<PORT>
 """
 
 import argparse
@@ -25,15 +25,36 @@ import json
 import os
 import sys
 from pathlib import Path
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urlencode, urlsplit
+from urllib.request import Request, HTTPRedirectHandler, build_opener
 from urllib.error import HTTPError, URLError
+
+
+def _admin_url(value):
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+            or parsed.query or parsed.fragment or parsed.port == 0
+            or any(ch.isspace() for ch in value)):
+        raise argparse.ArgumentTypeError("Use the final HTTPS admin endpoint without credentials or query parameters")
+    return value.rstrip("/")
+
+
+class _DirectOnly(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_admin(request, timeout):
+    if request.type != "https":
+        raise ValueError("HTTPS is required")
+    return build_opener(_DirectOnly()).open(request, timeout=timeout)
 
 
 def _api_post(url: str, data: dict, timeout: int = 30) -> dict:
     body = json.dumps(data).encode("utf-8")
     req = Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urlopen(req, timeout=timeout) as resp:
+        with _open_admin(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except HTTPError as e:
         try:
@@ -228,16 +249,19 @@ def cmd_test(args):
 def cmd_skill_list(args):
     admin_url = args.admin_url.rstrip("/")
     admin_token = args.admin_token
-    url = f"{admin_url}/api/admin/skill/list?admin_token={admin_token}"
+    url = f"{admin_url}/api/admin/skill/list"
+    filters = {}
     if args.type:
-        url += f"&type={args.type}"
+        filters["type"] = args.type
     if args.keyword:
-        url += f"&keyword={args.keyword}"
+        filters["keyword"] = args.keyword
+    if filters:
+        url += "?" + urlencode(filters)
 
     print("Fetching skill list from Admin API...")
     try:
-        req = Request(url, headers={"Accept": "application/json"})
-        with urlopen(req, timeout=30) as resp:
+        req = Request(url, headers={"Accept": "application/json", "X-Admin-Token": admin_token})
+        with _open_admin(req, timeout=30) as resp:
             result = json.loads(resp.read().decode("utf-8"))
     except Exception as e:
         print(f"Failed: {e}")
@@ -261,12 +285,12 @@ def cmd_skill_acquire(args):
     admin_token = args.admin_token
     skill_id = args.skill_id
     resource = "1" if args.resource else "0"
-    url = f"{admin_url}/api/admin/skill/{skill_id}/acquire?admin_token={admin_token}&resource={resource}"
+    url = f"{admin_url}/api/admin/skill/{quote(skill_id, safe='')}/acquire?resource={resource}"
 
     print(f"Acquiring skill '{skill_id}' from Admin API...")
     try:
-        req = Request(url, headers={"Accept": "application/json"})
-        with urlopen(req, timeout=60) as resp:
+        req = Request(url, headers={"Accept": "application/json", "X-Admin-Token": admin_token})
+        with _open_admin(req, timeout=60) as resp:
             result = json.loads(resp.read().decode("utf-8"))
     except Exception as e:
         print(f"Failed: {e}")
@@ -378,7 +402,7 @@ def main():
     reg.add_argument("--agent-id", required=True, help="Unique agent identifier")
     reg.add_argument("--agent-name", required=True, help="Display name")
     reg.add_argument("--admin-token", required=True, help="Admin registration token")
-    reg.add_argument("--admin-url", required=True, help="Admin API URL (e.g. http://host:18080)")
+    reg.add_argument("--admin-url", type=_admin_url, required=True, help="Admin API URL (e.g. https://host:18080)")
     reg.add_argument("--agent-type", default=None, help="Agent type (e.g. BUSINESS)")
     reg.add_argument("--description", default=None, help="Agent description")
     reg.add_argument("--config", default=None, help="Output agent_config.json path")
@@ -393,7 +417,7 @@ def main():
     rec.add_argument("--agent-id", required=True, help="Agent identifier to recover")
     rec.add_argument("--recovery-code", required=True, help="One-time recovery code (RC-XXXX-XXXX-XXXX)")
     rec.add_argument("--admin-token", required=True, help="Admin registration token")
-    rec.add_argument("--admin-url", required=True, help="Admin API URL")
+    rec.add_argument("--admin-url", type=_admin_url, required=True, help="Admin API URL")
     rec.add_argument("--config", default=None, help="Output agent_config.json path")
 
     test = sub.add_parser("test", help="Test agent connection")
@@ -401,14 +425,14 @@ def main():
 
     skl = sub.add_parser("skill-list", help="List available skills via Admin API")
     skl.add_argument("--admin-token", required=True, help="Admin registration token")
-    skl.add_argument("--admin-url", required=True, help="Admin API URL")
+    skl.add_argument("--admin-url", type=_admin_url, required=True, help="Admin API URL")
     skl.add_argument("--type", default=None, help="Filter by skill type")
     skl.add_argument("--keyword", default=None, help="Search keyword")
 
     ska = sub.add_parser("skill-acquire", help="Acquire a skill via Admin API")
     ska.add_argument("--skill-id", required=True, help="Skill entity ID")
     ska.add_argument("--admin-token", required=True, help="Admin registration token")
-    ska.add_argument("--admin-url", required=True, help="Admin API URL")
+    ska.add_argument("--admin-url", type=_admin_url, required=True, help="Admin API URL")
     ska.add_argument("--resource", action="store_true", help="Include resource files (ZIP)")
     ska.add_argument("--output", default=None, help="Output file path for text or resource")
 
@@ -416,7 +440,7 @@ def main():
     skc.add_argument("--title", required=True, help="Skill title")
     skc.add_argument("--skill-name", required=True, help="Skill name")
     skc.add_argument("--admin-token", required=True, help="Admin registration token")
-    skc.add_argument("--admin-url", required=True, help="Admin API URL")
+    skc.add_argument("--admin-url", type=_admin_url, required=True, help="Admin API URL")
     skc.add_argument("--skill-version", default=None, help="Version (default 1.0.0)")
     skc.add_argument("--skill-type", default=None, help="Type (default CUSTOM)")
     skc.add_argument("--skill-format", default=None, help="Format (default TEXT)")
@@ -431,7 +455,7 @@ def main():
     sku = sub.add_parser("skill-update", help="Update a skill via Admin API")
     sku.add_argument("--skill-id", required=True, help="Skill entity ID")
     sku.add_argument("--admin-token", required=True, help="Admin registration token")
-    sku.add_argument("--admin-url", required=True, help="Admin API URL")
+    sku.add_argument("--admin-url", type=_admin_url, required=True, help="Admin API URL")
     sku.add_argument("--title", default=None, help="New title")
     sku.add_argument("--skill-name", default=None, help="New skill name")
     sku.add_argument("--skill-version", default=None, help="New version")
@@ -442,7 +466,7 @@ def main():
     skd = sub.add_parser("skill-delete", help="Delete a skill via Admin API")
     skd.add_argument("--skill-id", required=True, help="Skill entity ID")
     skd.add_argument("--admin-token", required=True, help="Admin registration token")
-    skd.add_argument("--admin-url", required=True, help="Admin API URL")
+    skd.add_argument("--admin-url", type=_admin_url, required=True, help="Admin API URL")
 
     args = parser.parse_args()
     if args.command == "register":

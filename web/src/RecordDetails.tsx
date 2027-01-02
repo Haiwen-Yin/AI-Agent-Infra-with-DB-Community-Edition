@@ -3,6 +3,7 @@ import React from "react";
 
 type Text = (zh: string, en: string) => string;
 const names: Record<string, string> = {
+  domain: "领域", importance: "重要度", topic: "主题", knowledge_id: "知识编号",
   status: "状态", name: "名称", title: "标题", description: "说明", summary: "摘要", content: "内容", detail: "详情",
   agent_id: "智能体", principal_id: "主体", entity_id: "实体编号", created_at: "创建时间", updated_at: "更新时间",
   severity: "严重程度", rule_code: "检查规则", rule_version: "规则版本", finding_id: "发现编号", case_id: "整改编号",

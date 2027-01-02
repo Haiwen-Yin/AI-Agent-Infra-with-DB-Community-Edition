@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Chuanxu v5.1.5 - AI Agent Infra v5.1.5 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
+# Chuanxu v5.1.6 - AI Agent Infra v5.1.6 - PostgreSQL Community unified FastAPI/Uvicorn server controller.
 
 set -euo pipefail
 
@@ -44,7 +44,7 @@ LOG_FILE="${CX_WEB_LOG_FILE:-$SCRIPT_DIR/chuanxu_web.log}"
 export CX_DATABASE_DIALECT="$DB_DIALECT"
 export CX_REQUIREMENTS_FILE="$("$PYTHON" -m lib.database_selection --requirements)"
 export CX_RUNTIME_PROFILE="$PROFILE"
-export AI_AGENT_RELEASE_DATE="2026-12-30"
+export AI_AGENT_RELEASE_DATE="2027-01-01"
 
 read_config() {
   "$PYTHON" - "$1" "$2" <<'PY'
@@ -80,7 +80,9 @@ if [[ "${1:-}" == tls ]]; then
   site_tls "$@"
   exit
 fi
-if [[ "${1:-}" =~ ^(start|restart|status|config)$ ]]; then
+if [[ "${1:-}" =~ ^(start|restart|serve)$ ]] || {
+  [[ "${1:-status}" =~ ^(status|config)$ ]] && [[ -e "$CX_SITE_TLS_DIR/active.json" ]]
+}; then
   unset CX_TLS_CERT CX_TLS_NAME
   settings="$(site_tls launch)" || exit 1
   mapfile -t tls <<<"$settings"
@@ -95,7 +97,6 @@ if [[ "${1:-}" =~ ^(start|restart|status|config)$ ]]; then
       HOST=127.0.0.1
       export MEMORY_SERVER_HOST="$HOST" CX_WEB_SECURE_COOKIE=1
       ;;
-    http) ;;
     *) exit 1 ;;
   esac
 fi
@@ -148,6 +149,17 @@ stop_server() {
   echo "Chuanxu stopped after forced termination."
 }
 
+check_dependencies() {
+  if [[ -f "$SCRIPT_DIR/scripts/verify_deps.py" ]] && ! "$PYTHON" "$SCRIPT_DIR/scripts/verify_deps.py"; then
+    echo "Offline dependency verification failed; resolve the reported vendor/ and platform errors before starting." >&2
+    exit 1
+  fi
+  if ! "$PYTHON" -c 'import fastapi, uvicorn' >/dev/null 2>&1; then
+    echo "FastAPI and Uvicorn are not installed for the selected Python. Run scripts/install_offline.sh with the same Python 3.14+ interpreter, then retry." >&2
+    exit 1
+  fi
+}
+
 start_server() {
   mkdir -p "$(dirname "$PID_FILE")"
   if is_running; then
@@ -162,15 +174,8 @@ start_server() {
   if [[ -x "$SCRIPT_DIR/scripts/config_wizard.sh" && ! -f "$SCRIPT_DIR/config.json" && -z "${CX_CONFIG_PATH:-}" ]]; then
     "$SCRIPT_DIR/scripts/config_wizard.sh"
   fi
-  if [[ -f "$SCRIPT_DIR/scripts/verify_deps.py" ]] && ! "$PYTHON" "$SCRIPT_DIR/scripts/verify_deps.py"; then
-    echo "Offline dependency verification failed; resolve the reported vendor/ and platform errors before starting." >&2
-    exit 1
-  fi
-  if ! "$PYTHON" -c 'import fastapi, uvicorn' >/dev/null 2>&1; then
-    echo "FastAPI and Uvicorn are not installed for the selected Python. Run scripts/install_offline.sh with the same Python 3.14+ interpreter, then retry." >&2
-    exit 1
-  fi
-  echo "Starting Chuanxu v5.1.5 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
+  check_dependencies
+  echo "Starting Chuanxu v5.1.6 ($DB_DIALECT, $PROFILE) on $HOST:$PORT"
   setsid nohup "$PYTHON" -m uvicorn web_app:app --host "$HOST" --port "$PORT" \
     "${TLS_ARGS[@]}" --no-proxy-headers --no-access-log >>"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"
@@ -195,6 +200,11 @@ start_server() {
 }
 
 case "${1:-status}" in
+  serve)
+    check_dependencies
+    exec "$PYTHON" -m uvicorn web_app:app --host "$HOST" --port "$PORT" \
+      "${TLS_ARGS[@]}" --no-proxy-headers --no-access-log
+    ;;
   start) start_server ;;
   stop) stop_server ;;
   restart) stop_server; start_server ;;
@@ -216,5 +226,5 @@ case "${1:-status}" in
     echo "log=$LOG_FILE"
     ;;
   log) tail -50 "$LOG_FILE" 2>/dev/null || true ;;
-  *) echo "Usage: $0 {start|stop|restart|status|config|log|tls}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {start|serve|stop|restart|status|config|log|tls}" >&2; exit 2 ;;
 esac

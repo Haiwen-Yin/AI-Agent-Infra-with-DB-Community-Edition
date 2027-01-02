@@ -1,4 +1,4 @@
--- AI Agent Infra v5.1.5 - Phase 4: Harness Templates
+-- AI Agent Infra v5.1.6 - Phase 4: Harness Templates
 
 WHENEVER SQLERROR CONTINUE;
 

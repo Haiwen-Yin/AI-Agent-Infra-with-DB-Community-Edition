@@ -1,5 +1,14 @@
 # Changelog
 
+## v5.1.6 - 2027-01-01
+
+- 新装和升级默认使用 HTTPS。保留有效证书和明确配置的 HTTPS 反向代理。证书配置失效时阻止启动。
+- Installations and upgrades default to HTTPS. Valid certificates and configured HTTPS reverse proxies are retained. Invalid certificate settings block startup.
+- 管理员可检查证书有效期、数据库身份、容量和迁移记录。巡检只读，模型端口可达无法证明推理可用。
+- Administrators can inspect certificate expiry, database identity, storage and migrations. A successful port check only confirms TCP connectivity.
+- 交接时逐项核对变更后的验收条件与证据。Portal 限制并发流和排队数据，断线后先查历史再决定是否重发。
+- Review each revised criterion against delivery evidence. Portal limits concurrent streams and queued data. Check history before retrying an interrupted request.
+
 ## v5.1.5 - 2026-12-30
 
 - Dashboard 按工作类型组织导航，按权限显示入口。交接时可以对照原始目标、当前修订和验收条件。

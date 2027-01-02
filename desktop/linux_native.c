@@ -1,5 +1,5 @@
 #include "site.h"
-#include "native_client.h"
+#include "windows_stream.h"
 #include <dlfcn.h>
 #include <strings.h>
 #include <unistd.h>
@@ -10,6 +10,10 @@
 /* GTK and GIO are resolved at runtime so the standalone binary has no
  * development-library or browser-engine link dependency. */
 #define GTK(F) \
+ F(void,gtk_widget_grab_focus,(void*)) F(void,gtk_text_buffer_get_bounds,(void*,void*,void*)) \
+ F(char*,gtk_text_buffer_get_text,(void*,const void*,const void*,int)) F(void,gtk_text_buffer_insert_at_cursor,(void*,const char*,int)) \
+ F(int,gdk_event_get_keyval,(void*,unsigned*)) F(int,gdk_event_get_state,(void*,unsigned*)) \
+ F(int,gtk_text_view_im_context_filter_keypress,(void*,void*)) F(void,gtk_text_view_set_accepts_tab,(void*,int)) \
  F(int,gtk_init_check,(int*,char***)) F(void*,gtk_window_new,(int)) \
  F(void,gtk_window_set_title,(void*,const char*)) F(void,gtk_window_set_default_size,(void*,int,int)) \
  F(void,gtk_container_add,(void*,void*)) F(void,gtk_container_set_border_width,(void*,unsigned)) \
@@ -56,6 +60,7 @@
  F(char*,g_compute_checksum_for_data,(int,const unsigned char*,size_t)) F(void,g_byte_array_unref,(void*)) \
  F(void,g_free,(void*)) F(int,g_file_set_contents,(const char*,const char*,long,void*)) \
  F(void*,g_thread_new,(const char*,void*(*)(void*),void*)) F(void,g_thread_unref,(void*)) \
+ F(void,g_usleep,(unsigned long)) F(unsigned,g_timeout_add,(unsigned,int(*)(void*),void*)) \
  F(unsigned,g_idle_add,(int(*)(void*),void*))
 #define DECLARE(ret,name,args) static ret (*name) args;
 GTK(DECLARE)
@@ -101,12 +106,16 @@ static int append(char *out,size_t cap,size_t *used,const char *s,size_t n) {
     if(*used+n>=cap)return 0;
     memcpy(out+*used,s,n);*used+=n;out[*used]=0;return 1;
 }
+static char instance[40];
+static void emit_part(const char *text);
 static int native_http(cx_native_client *c,const char *method,const char *path,const char *body,cx_native_response *response) {
     if(!c||!method||!path||path[0]!='/'||strchr(path,'\r')||strchr(path,'\n')||strstr(path,".."))return 0;
-    void *client=g_socket_client_new();g_socket_client_set_timeout(client,!strcmp(path,"/portal/api/chat/send")?190:30);g_socket_client_set_enable_proxy(client,0);
+    int chat=!strcmp(path,"/portal/api/chat/send");
+    int long_post=!strcmp(method,"POST") && (chat || strstr(path,"/turns") || strstr(path,"/messages"));
+    void *client=g_socket_client_new();g_socket_client_set_timeout(client,long_post?195:30);g_socket_client_set_enable_proxy(client,0);
     void *stream=g_socket_client_connect_to_host(client,c->host,(unsigned short)c->port,NULL,NULL);
     void *identity=g_network_address_new(c->host,(unsigned short)c->port);void *tls=stream?g_tls_client_connection_new(stream,identity,NULL):NULL;
-    int ok=0,stage=1; void *wire=NULL; size_t wire_cap=CX_NATIVE_RESPONSE_MAX+16384,wire_len=0;
+    int ok=0,stage=1; void *wire=NULL; size_t wire_cap=CX_NATIVE_RESPONSE_MAX+65536,wire_len=0;
     if(!tls)goto done;stage=2;
     if(c->pin[0])SIGNAL(tls,"accept-certificate",allow_pinned_self_signed);
     if(!g_tls_connection_handshake(tls,NULL,NULL))goto done;stage=3;
@@ -114,9 +123,14 @@ static int native_http(cx_native_client *c,const char *method,const char *path,c
     unsigned flags=cert?g_tls_certificate_verify(cert,identity,NULL):~0u;
     if(!cert||(c->pin[0]&&(!certificate_pin(cert)||(flags&~1u)))||(!c->pin[0]&&flags))goto done;stage=4;
     size_t body_len=body?strlen(body):0; char head[8192];
-    int hn=snprintf(head,sizeof head,"%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: Chuanxu-Native-Desktop/5.1.5\r\n",method,path,c->host,c->port);
+    int hn=snprintf(head,sizeof head,"%s %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: Chuanxu-Native-Desktop/5.1.6\r\n",method,path,c->host,c->port);
     if(hn<0||(size_t)hn>=sizeof head)goto done;
     size_t used=(size_t)hn;
+    if(!strncmp(path,"/portal/api/",12)){
+        hn=snprintf(head+used,sizeof head-used,"X-CX-Client-Instance: %s\r\nX-CX-Page-Instance: %s\r\n",instance,instance);
+        if(hn<0 || (size_t)hn>=sizeof head-used)goto done;
+        used+=(size_t)hn;
+    }
     static const char content_type[]="Content-Type: application/json\r\n";
     if(body&&!append(head,sizeof head,&used,content_type,sizeof content_type-1))goto done;
     if(c->cookie[0]) { if(!append(head,sizeof head,&used,"Cookie: ",8)||!append(head,sizeof head,&used,c->cookie,strlen(c->cookie))||!append(head,sizeof head,&used,"\r\n",2))goto done; }
@@ -128,19 +142,15 @@ static int native_http(cx_native_client *c,const char *method,const char *path,c
     if(body_len&&(!g_output_stream_write_all(output,body,body_len,&written,NULL,NULL)||written!=body_len))goto done;
     if(!g_output_stream_flush(output,NULL,NULL))goto done;stage=5;
     wire=malloc(wire_cap);if(!wire)goto done;void *input=g_io_stream_get_input_stream(tls);
-    while(wire_len<wire_cap-1) { long got=g_input_stream_read(input,(char*)wire+wire_len,wire_cap-1-wire_len,NULL,NULL);if(got<=0)break;wire_len+=(size_t)got; }
-    ((char*)wire)[wire_len]=0;stage=6;char *split=strstr(wire,"\r\n\r\n");if(!split){fprintf(stderr,"Native HTTPS received %zu bytes without complete headers\n",wire_len);goto done;}
-    stage=7;char *line_end=strstr(wire,"\r\n");if(!line_end||strncmp(wire,"HTTP/1.",7))goto done;
-    char *code=(char*)wire+9;if(code+3>line_end||!isdigit((unsigned char)code[0])||!isdigit((unsigned char)code[1])||!isdigit((unsigned char)code[2]))goto done;
-    response->status=(code[0]-'0')*100+(code[1]-'0')*10+(code[2]-'0');
-    char *headers=line_end+2;
-    while(headers<split) { char *end=strstr(headers,"\r\n");if(!end||end>split)break;
-        if((size_t)(end-headers)>11&&!strncasecmp(headers,"Set-Cookie:",11)) { char *v=headers+11;while(v<end&&(*v==' '||*v=='\t'))v++;size_t n=strcspn(v,";\r\n");if(n&&n<sizeof response->set_cookie){memcpy(response->set_cookie,v,n);response->set_cookie[n]=0;} }
-        headers=end+2;
+    cx_wire_reader reader={.response=response,.emit=chat?emit_part:NULL};
+    while(wire_len<wire_cap-1){
+        long got=g_input_stream_read(input,(char*)wire+wire_len,wire_cap-1-wire_len,NULL,NULL);
+        if(got<=0)break;
+        wire_len+=(size_t)got;
+        ((char*)wire)[wire_len]=0;
+        if(!cx_feed(&reader,wire,wire_len))goto done;
+        if(cx_complete(&reader,wire_len)){ok=1;break;}
     }
-    char *content=split+4;size_t content_len=wire_len-(size_t)(content-(char*)wire);
-    if(content_len>=sizeof response->body)goto done;
-    memcpy(response->body,content,content_len);response->body[content_len]=0;ok=1;
 done:
     if(!ok)fprintf(stderr,"Native HTTPS request stopped at stage %d\n",stage);
     free(wire);if(tls)g_object_unref(tls);if(stream)g_object_unref(stream);if(identity)g_object_unref(identity);if(client)g_object_unref(client);return ok;
@@ -162,6 +172,9 @@ static void markdown(char *s){
     while(*s){
         char *next=strchr(s,'\n');
         if(next)*next++=0;
+        size_t len=strlen(s);
+        if(len && s[len-1]=='\r')s[len-1]=0;
+        while(*s==' ')s++;
         const char *style="body";
         size_t h=strspn(s,"#");
         if(h&&h<=6&&s[h]==' '){style="heading";s+=h+1;}
@@ -174,7 +187,7 @@ static void markdown(char *s){
             size_t n=strlen(mark);
             char *end=strstr(s+n,mark);
             if(!end||end==s+n){put(s,(int)n,style);s+=n;continue;}
-            put(s+n,(int)(end-s-n),*s=='`'?"code":n==2?"bold":"italic");
+            put(s+n,(int)(end-s-n),h && !strcmp(style,"heading")?style:*s=='`'?"code":n==2?"bold":"italic");
             s=end+n;
         }
         put("\n",-1,"body");
@@ -206,6 +219,7 @@ static void open_link(void *w,void *data){
     free(text);free(tokens);
 }
 static void message(cx_json *j,size_t row,int kind,int mine,int agent,const char *name,const char *stamp,const char *body){
+    if(!body || !*body)return;
     char header[800];
     snprintf(header,sizeof header,"%s  ·  %s    %s\n",mine?(english_ui?"Me":"我"):agent?"Agent":(english_ui?"Member":"成员"),name,stamp);
     put(header,-1,mine?"mine":"other");
@@ -268,10 +282,32 @@ static void require_history(int pending){
     gtk_widget_set_sensitive(side_scroll,!pending);
 }
 static int history_valid;
+static char history[CX_NATIVE_RESPONSE_MAX];
+static char incoming[CX_NATIVE_RESPONSE_MAX];
+static size_t received,shown;
+static unsigned paint_timer;
+
+static void scroll_end(void){
+    text_iter end;
+    gtk_text_buffer_get_end_iter(transcript_buffer,&end);
+    gtk_text_buffer_place_cursor(transcript_buffer,&end);
+    gtk_text_view_scroll_mark_onscreen(view,gtk_text_buffer_get_insert(transcript_buffer));
+}
+static void clear_composer(void){
+    gtk_text_buffer_set_text(gtk_text_view_get_buffer(composer),"",0);
+}
+static void clear_chat(void){
+    clear_composer();
+    memset(history,0,sizeof history);
+    history_valid=0;link_count=0;
+    gtk_text_buffer_set_text(transcript_buffer,"",0);
+}
+
 static void render_json_messages(const char *body){
     cx_json_token *tokens=calloc(20000,sizeof *tokens);
     char *text=malloc(CX_NATIVE_RESPONSE_MAX);
     cx_json j;
+    history_valid=0;history[0]=0;
     link_count=0;
     gtk_text_buffer_set_text(transcript_buffer,"",0);
     if(!text||!tokens||!cx_json_parse(&j,body,strlen(body),tokens,20000)||
@@ -279,6 +315,7 @@ static void render_json_messages(const char *body){
         set_notice((english_ui?"Invalid history":"无法读取会话"));
     else {
         history_valid=1;
+        if(!strcmp(target_type,"portal"))strcpy(history,body);
         cx_ack_history(&app,native_http,target_type,target_id,&j);
     }
     text_iter end;
@@ -289,7 +326,7 @@ static void render_json_messages(const char *body){
 }
 static void set_notice(const char *text){gtk_label_set_text(status_label,text);}
 static void refresh_conversation(void) {
-    history_valid=0;
+    history_valid=0;history[0]=0;link_count=0;
     gtk_text_buffer_set_text(transcript_buffer,"",0);
     cx_native_response r={0};char path[512];
     if(!strcmp(target_type,"portal")) { if(cx_native_get(&app,native_http,"/portal/api/chat/history",&r)&&r.status==200)render_json_messages(r.body);else set_notice((english_ui?"Portal conversation unavailable":"Portal 会话暂不可用")); }
@@ -322,79 +359,188 @@ static void load_portal(void){
     if(!fixed_captions)fixed_captions=caption_count;
     caption_count=fixed_captions;
     gtk_container_foreach(sidebar,clear_child,NULL);
-    gtk_entry_set_text(composer,"");
+    clear_chat();
     conversation[0]=0;
     gtk_widget_hide(mfa_confirm_entry);gtk_widget_hide(confirm_mfa_button);
     set_notice((english_ui?"Connected":"已连接"));
     localize(add_button(sidebar,"",new_session,NULL),gtk_button_set_label,"新建会话","New chat");list_sessions();
     localize(add_button(sidebar,"",choose_portal,NULL),gtk_button_set_label,"[P] 当前会话","[P] Current conversation");
 #ifndef COMMUNITY_PORTAL
+    if(!app.principal_id[0]){
+        cx_native_response me={0};cx_json_token token[128];cx_json j;
+        if(cx_native_get(&app,native_http,"/portal/api/continuity/session",&me) && me.status==200 &&
+           cx_json_parse(&j,me.body,strlen(me.body),token,128))
+            cx_message_field(&j,0,"principal_id",app.principal_id,sizeof app.principal_id);
+    }
     cx_native_response r={0};if(cx_native_get(&app,native_http,"/portal/api/desktop/access",&r)&&r.status==200){cx_json_token t[128];cx_json j;if(cx_json_parse(&j,r.body,strlen(r.body),t,128)){
         size_t x=cx_json_get(&j,0,"channels");if(x<j.count&&r.body[j.tokens[x].start]=='t')list_resources("/portal/api/desktop/channels","items","channel");
         x=cx_json_get(&j,0,"direct");if(x<j.count&&r.body[j.tokens[x].start]=='t')list_resources("/portal/api/desktop/agents","agents","agent");}}
 #endif
     choose_portal(NULL,NULL);
+    gtk_widget_grab_focus(composer);
 }
 static void open_dashboard(void *w,void *d){(void)w;(void)d;char url[340];snprintf(url,sizeof url,"%s/app",app.origin);if(!g_app_info_launch_default_for_uri(url,NULL,NULL))set_notice((english_ui?"Could not open system browser":"无法打开系统浏览器"));}
-static void logout(void *w,void *d){(void)w;(void)d;require_history(0);gtk_entry_set_text(composer,"");cx_native_logout(&app,native_http);gtk_widget_hide(app_panel);gtk_widget_show_all(login_panel);set_notice((english_ui?"Signed out":"已退出"));}
-typedef struct { char body[100000]; int ok; } send_job;
+static void logout(void *w,void *d){(void)w;(void)d;require_history(0);clear_chat();cx_native_logout(&app,native_http);gtk_widget_hide(app_panel);gtk_widget_show_all(login_panel);set_notice((english_ui?"Signed out":"已退出"));}
+typedef struct {
+    cx_native_client client;
+    char path[512],history_path[512],body[100000],prompt[95000],before[CX_NATIVE_RESPONSE_MAX];
+    cx_native_response page;
+    int portal,ok,loaded,rejected;
+} send_job;
+static send_job *completed;
 static void sending(int active){
     send_busy=active;
     void *controls[]={send,composer,settings_button,side_scroll,toolbar};
     for(unsigned i=0;i<sizeof controls/sizeof *controls;i++)gtk_widget_set_sensitive(controls[i],!active);
 }
-static int finish_send(void *data){
-    send_job *job=data;
+static void finish_send(void){
+    send_job *job=completed;
+    completed=NULL;
+    memset(incoming,0,received+1);
+    received=shown=0;
     sending(0);
-    if(job->ok){
-        gtk_entry_set_text(composer,"");
-        set_notice((english_ui?"Submitted":"已提交"));
-        refresh_conversation();
-    }else {require_history(1);set_notice((english_ui?"Check history before retrying":"发送结果未知，请核对记录"));}
-    free(job);
+    history_valid=0;
+    if(job->loaded)render_json_messages(job->page.body);
+    else {history[0]=0;link_count=0;gtk_text_buffer_set_text(transcript_buffer,"",0);}
+    if(job->ok && history_valid)set_notice(english_ui?"Submitted":"已提交");
+    else if(job->rejected){
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(composer),job->prompt,-1);
+        set_notice(english_ui?"Request rejected. Check access and input.":"请求未通过，请检查权限和输入内容。");
+    }else{
+        require_history(1);
+        set_notice(english_ui?"Check history before retrying":"暂时无法确认，请核对记录，避免重复发送。");
+    }
+    gtk_widget_grab_focus(review_needed?send:composer);
+    memset(job,0,sizeof *job);free(job);
+}
+/* GTK owns the preview. Partial Markdown lines stay buffered until complete. */
+static int paint_answer(void *unused){
+    (void)unused;
+    size_t start=shown;
+    for(size_t i=0;i<3+(received-shown)/4096 && shown<received;i++){
+        char *end=memchr(incoming+shown,'\n',received-shown);
+        if(!end && !completed)break;
+        shown=end?(size_t)(end-incoming)+1:received;
+    }
+    if(shown>start){
+        char saved=incoming[shown];incoming[shown]=0;
+        if(!start){put("Agent\n",-1,"other");set_notice(english_ui?"Receiving answer…":"正在接收回答…");}
+        markdown(incoming+start);
+        incoming[shown]=saved;
+        scroll_end();
+    }
+    if(shown!=received && shown!=start)return 1;
+    paint_timer=0;
+    if(completed)finish_send();
+    return 0;
+}
+static int queue_part(void *data){
+    char *part=data;
+    size_t n=strlen(part);
+    if(n<sizeof incoming-received){
+        memcpy(incoming+received,part,n+1);received+=n;
+        if(!paint_timer)paint_timer=g_timeout_add(20,paint_answer,NULL);
+    }
+    free(part);return 0;
+}
+static void emit_part(const char *text){
+    char *part=strdup(text);
+    if(part)g_idle_add(queue_part,part);
+}
+static int complete_send(void *data){
+    completed=data;
+    if(!paint_timer)paint_timer=g_timeout_add(20,paint_answer,NULL);
     return 0;
 }
 static void *send_worker(void *data){
     send_job *job=data;
     cx_native_response r={0};
-    if(cx_native_post(&app,native_http,"/portal/api/chat/send",job->body,&r)&&r.status==200){
+    int posted=cx_native_post(&job->client,native_http,job->path,job->body,&r);
+    job->ok=posted && r.status>=200 && r.status<300;
+    job->rejected=posted && r.status>=400 && r.status<500 && r.status!=408;
+    if(job->ok && job->portal && strncmp(r.body,"data:",5) && r.body[0]!=':'){
         cx_json_token *tokens=calloc(20000,sizeof *tokens);
         cx_json j;
-        if(tokens&&cx_json_parse(&j,r.body,strlen(r.body),tokens,20000)){
-            size_t ok=cx_json_get(&j,0,"success");
-            job->ok=ok<j.count&&j.tokens[ok].type=='b'&&r.body[j.tokens[ok].start]=='t';
+        job->ok=0;
+        if(tokens && cx_json_parse(&j,r.body,strlen(r.body),tokens,20000)){
+            size_t flag=cx_json_get(&j,0,"success");
+            job->ok=flag<j.count && j.tokens[flag].type=='b' && j.data[j.tokens[flag].start]=='t';
         }
         free(tokens);
     }
-    g_idle_add(finish_send,job);
+    /* Retry only reads. A missing acknowledgement never authorizes a second POST. */
+    for(int i=0;i<(job->portal && !job->rejected?3:1);i++){
+        if(i)g_usleep(1200000u*i);
+        int got=cx_native_get(&job->client,native_http,job->history_path,&job->page);
+        job->loaded=got && job->page.status==200;
+        if(!got || job->page.status>=500)continue;
+        if(!job->loaded || job->ok || !job->portal || job->rejected)break;
+        if(cx_history_pair(job->before,job->page.body,job->prompt)){job->ok=1;break;}
+    }
+    g_idle_add(complete_send,job);
     return NULL;
 }
-static void send_message(void *w,void *d){(void)w;(void)d;if(send_busy)return;
+static void send_message(void *w,void *d){
+    (void)w;(void)d;
+    if(send_busy || !app.authenticated || app.mfa_setup)return;
     if(review_needed){
         refresh_conversation();
         if(history_valid){
             require_history(0);
-            set_notice((english_ui?"Review history before resending":"请核对历史，已提交的消息请勿重发"));
+            gtk_widget_grab_focus(composer);
+            set_notice(english_ui?"Review history before resending":"请核对历史，已提交的消息请勿重发");
         }
         return;
     }
-    const char *message=gtk_entry_get_text(composer);if(!message||!*message){set_notice((english_ui?"Enter a message":"请输入消息"));return;}char body[100000],quoted[95000],path[512];cx_native_response r={0};
-    if(!cx_native_quote(message,quoted,sizeof quoted)){set_notice((english_ui?"Message too long":"消息过长"));return;}
-    if(!strcmp(target_type,"portal")){
-        if(send_busy)return;
-        send_job *job=calloc(1,sizeof *job);
-        if(!job){set_notice((english_ui?"Out of memory":"内存不足"));return;}
-        snprintf(job->body,sizeof job->body,"{\"message\":%s,\"stream\":false}",quoted);
-        sending(1);
-        set_notice((english_ui?"Waiting for reply":"等待回答"));
-        void *thread=g_thread_new("portal-send",send_worker,job);
-        if(thread)g_thread_unref(thread);
-        else {sending(0);free(job);set_notice((english_ui?"Cannot send":"无法发送"));}
-        return;
+    text_iter start,end;
+    void *buffer=gtk_text_view_get_buffer(composer);
+    gtk_text_buffer_get_bounds(buffer,&start,&end);
+    char *draft=gtk_text_buffer_get_text(buffer,&start,&end,0);
+    char quoted[95000];
+    if(!draft || !draft[strspn(draft," \r\n\t")]){g_free(draft);return;}
+    if(!cx_native_quote(draft,quoted,sizeof quoted)){
+        g_free(draft);set_notice(english_ui?"Message too long":"消息过长");return;
     }
-    else if(!strcmp(target_type,"channel")){snprintf(path,sizeof path,"/portal/api/desktop/channels/%s/messages",target_id);snprintf(body,sizeof body,"{\"body\":%s,\"thread_type\":\"CHANNEL\",\"response_language\":\"zh\"}",quoted);if(!cx_native_post(&app,native_http,path,body,&r)||r.status<200||r.status>=300){require_history(1);set_notice((english_ui?"Send failed or unknown. Refresh history before retrying":"发送失败或状态未知，请先刷新历史"));return;}}
-    else {if(!conversation[0]){set_notice((english_ui?"Conversation unavailable. Refresh first":"会话标识不可用，请刷新后重试"));return;}static unsigned sequence;char request[64];snprintf(request,sizeof request,"desktop_%ld_%ld_%u",(long)getpid(),(long)time(NULL),++sequence);snprintf(path,sizeof path,"/portal/api/desktop/agents/%s/turns",target_id);snprintf(body,sizeof body,"{\"conversation\":\"%s\",\"request_id\":\"%s\",\"body\":%s,\"language\":\"zh\"}",conversation,request,quoted);if(!cx_native_post(&app,native_http,path,body,&r)||r.status<200||r.status>=300){require_history(1);set_notice((english_ui?"Result unknown. Refresh history and do not resend":"发送结果未知，请刷新历史，勿重复提交"));return;}}
-    gtk_entry_set_text(composer,"");set_notice((english_ui?"Submitted":"已提交"));refresh_conversation();
+    send_job *job=calloc(1,sizeof *job);
+    if(!job){g_free(draft);set_notice(english_ui?"Out of memory":"内存不足");return;}
+    job->client=app;
+    strcpy(job->prompt,draft);g_free(draft);
+    job->portal=!strcmp(target_type,"portal");
+    if(job->portal){
+        strcpy(job->before,history);
+        strcpy(job->path,"/portal/api/chat/send");
+        strcpy(job->history_path,"/portal/api/chat/history");
+        snprintf(job->body,sizeof job->body,"{\"message\":%s,\"stream\":true}",quoted);
+    }else{
+        if(!strcmp(target_type,"channel")){
+            snprintf(job->path,sizeof job->path,"/portal/api/desktop/channels/%s/messages",target_id);
+            snprintf(job->body,sizeof job->body,"{\"body\":%s,\"thread_type\":\"CHANNEL\",\"response_language\":\"zh\"}",quoted);
+        }else{
+            if(!conversation[0]){free(job);set_notice(english_ui?"Refresh first":"会话标识不可用，请刷新后重试");return;}
+            static unsigned sequence;
+            snprintf(job->path,sizeof job->path,"/portal/api/desktop/agents/%s/turns",target_id);
+            snprintf(job->body,sizeof job->body,"{\"conversation\":\"%s\",\"request_id\":\"desktop_%ld_%ld_%u\",\"body\":%s,\"language\":\"zh\"}",conversation,(long)getpid(),(long)time(NULL),++sequence,quoted);
+        }
+        strcpy(job->history_path,job->path);
+    }
+    sending(1);
+    void *thread=g_thread_new("desktop-send",send_worker,job);
+    if(!thread){sending(0);free(job);set_notice(english_ui?"Cannot send":"无法发送");return;}
+    g_thread_unref(thread);
+    clear_composer();
+    message(NULL,0,1,1,0,app.username,english_ui?"Sending…":"发送中…",job->prompt);
+    scroll_end();
+    set_notice(english_ui?"Waiting for reply":"等待回答");
+}
+static int composer_key(void *widget,void *event,void *data){
+    (void)data;
+    unsigned key=0,state=0;
+    if(!gdk_event_get_keyval(event,&key) || (key!=0xff0d && key!=0xff8d))return 0;
+    if(gtk_text_view_im_context_filter_keypress(widget,event))return 1;
+    gdk_event_get_state(event,&state);
+    if(state&1u)gtk_text_buffer_insert_at_cursor(gtk_text_view_get_buffer(widget),"\n",1);
+    else if(!review_needed)send_message(NULL,NULL);
+    return 1;
 }
 static int finish_login(void *value){login_job *job=value;login_busy=0;gtk_widget_set_sensitive(login_button,1);
     if(!job->success){set_notice(job->error[0]?job->error:(english_ui?"Sign-in failed. Check the site and account.":"登录失败，请检查站点和账号"));memset(job,0,sizeof *job);free(job);return 0;}
@@ -423,7 +569,11 @@ static void site_toggle(void *w,void *d){(void)w;(void)d;if(login_busy){set_noti
     }else{gtk_widget_hide(login_panel);gtk_widget_hide(app_panel);gtk_widget_show_all(site_panel);}}
 static void site_save(void *w,void *d){(void)w;(void)d;char value[360];
     if(!connection_value(value,gtk_entry_get_text(site_entry),gtk_entry_get_text(pin_entry))){set_notice((english_ui?"Check HTTPS site and fingerprint":"请检查 HTTPS 地址和指纹"));return;}
-    int remote_logout=1;if(app.authenticated)remote_logout=cx_native_logout(&app,native_http);
+    int remote_logout=1;
+    if(app.authenticated){
+        remote_logout=cx_native_logout(&app,native_http);
+        clear_chat();require_history(0);
+    }
     if(!settings_path[0]||!g_file_set_contents(settings_path,value,-1,NULL)){set_notice((english_ui?"Cannot save site settings":"无法保存连接设置"));return;}
     chmod(settings_path,0600);
     if(!configure_site(value)){set_notice((english_ui?"Invalid site":"连接地址无效"));return;}
@@ -454,6 +604,9 @@ int main(int argc,char **argv){
         printf("HTTP %d %s\n",probe.status,probe.body);return probe.status==200?0:6;
     }
     if(!gtk_init_check(NULL,NULL))return 4;
+    char *session=g_uuid_string_random();
+    if(!session)return 4;
+    snprintf(instance,sizeof instance,"%s",session);g_free(session);
     char saved[360]={0},profile[128]={0},marker[4096],binary[4096];
     ssize_t executable=readlink("/proc/self/exe",binary,sizeof binary-1);
     if(executable>0&&(size_t)executable<sizeof binary-1){
@@ -490,6 +643,7 @@ int main(int argc,char **argv){
         "#header {background:#0f2033;color:#eefaff;padding:12px 18px;border-radius:10px;font-weight:bold;}"
         "#heading {font-size:22px;font-weight:bold;color:#0f2033;}"
         "entry {border:1px solid #c9d2dd;border-radius:8px;padding:4px 10px;}"
+        "#composer {border:1px solid #c9d2dd;border-radius:8px;padding:6px 10px;} #composer:focus {border-color:#1769d2;}"
         "textview text {font-size:16px;} button:focus {outline:2px solid #1769d2;outline-offset:2px;} entry:focus {border-color:#1769d2;}"
         "button {background:#1769d2;color:white;border:0;border-radius:8px;padding:8px 14px;text-shadow:none;}"
         "button:hover {background:#1459b3;} button:disabled {background:#698397;}",-1,NULL);
@@ -551,7 +705,17 @@ int main(int argc,char **argv){
     gtk_text_buffer_create_tag(transcript_buffer,"code","family","monospace","background","#edf4fa",NULL);
     gtk_text_buffer_create_tag(transcript_buffer,"mine","weight",700,"foreground","#1769d2",NULL);
     gtk_text_buffer_create_tag(transcript_buffer,"other","weight",700,"foreground","#574197",NULL);
-    composer=gtk_entry_new();localize(composer,gtk_entry_set_placeholder_text,"输入消息","Message");gtk_box_pack_start(mainbox,composer,0,0,2);
+    void *input_scroll=gtk_scrolled_window_new(NULL,NULL);
+    gtk_widget_set_size_request(input_scroll,-1,60);
+    composer=gtk_text_view_new();
+    gtk_widget_set_name(composer,"composer");
+    gtk_text_view_set_wrap_mode(composer,3);
+    gtk_text_view_set_accepts_tab(composer,0);
+    gtk_container_add(input_scroll,composer);gtk_box_pack_start(mainbox,input_scroll,0,0,2);
+    SIGNAL(composer,"key-press-event",composer_key);
+    SIGNAL(site_entry,"activate",site_save);SIGNAL(pin_entry,"activate",site_save);
+    SIGNAL(user_entry,"activate",login_clicked);SIGNAL(pass_entry,"activate",login_clicked);
+    SIGNAL(mfa_entry,"activate",login_clicked);SIGNAL(mfa_confirm_entry,"activate",confirm_mfa);
     send=gtk_button_new_with_label("发送");gtk_box_pack_start(mainbox,send,0,0,2);SIGNAL(send,"clicked",send_message);SIGNAL(window_ref,"destroy",close_window);
     gtk_widget_show_all(root);if(connected)gtk_widget_hide(site_panel);else{gtk_widget_hide(login_panel);gtk_widget_set_sensitive(login_panel,0);gtk_widget_set_sensitive(login_button,0);}gtk_widget_hide(app_panel);gtk_widget_show(window_ref);
     gtk_main();if(!login_busy&&!send_busy&&app.authenticated)cx_native_logout(&app,native_http);return 0;

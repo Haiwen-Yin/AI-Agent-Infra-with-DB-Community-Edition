@@ -1,4 +1,4 @@
-# Source IP access v5.1.5
+# Source IP access v5.1.6
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
@@ -81,7 +81,7 @@ tunnel (adjust SSH user, host and application port):
 ssh -N -L 18000:127.0.0.1:8000 operator@application-host
 ```
 
-Open `http://127.0.0.1:18000/app/`, sign in normally, then disable or repair the
+For direct TLS temporarily resolve the certified site name (here agent.example.org) to 127.0.0.1 locally. Open `https://agent.example.org:18000/app/`, sign in normally, then disable or repair the
 policy. The tunnel must go directly to the application, not through a proxy.
 
 ## Reverse proxies

@@ -8,8 +8,8 @@ import ContinuityAgentAssets from "./ContinuityAgentAssets";
 import ContinuityNotes from "./ContinuityNotes";
 import ContinuityQuality from "./ContinuityQuality";
 import WorkIntent from "./WorkIntent";
+import DeliveryReview from "./DeliveryReview";
 import { compareIntent } from "./workIntentDiff";
-import PlatformLearning from "./PlatformLearning";
 import SourcePassageEvidence from "./SourcePassageEvidence";
 import { useUrlParam } from "./useUrlState";
 
@@ -46,7 +46,7 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
   const generation = useRef(0);
   const currentDomain = useRef(domain);
   currentDomain.current = domain;
-  const status = (value: string) => ({ OPEN: text("待处理", "Open"), IN_PROGRESS: text("进行中", "In progress"), BLOCKED: text("受阻", "Blocked"), COMPLETED: text("已完成", "Completed"), CANCELLED: text("已取消", "Cancelled"), EXPIRED: text("已过期", "Expired"), OFFERED: text("待接收", "Offered"), ACKNOWLEDGED: text("已接收", "Acknowledged"), REJECTED: text("已拒绝", "Rejected"), PASS: text("通过", "Pass"), FAIL: text("失败", "Fail"), UNAVAILABLE: text("不可用", "Unavailable"), UNOBSERVED: text("未观测", "Unobserved") }[value] || value);
+  const status = (value: string) => ({ OPEN: text("待处理", "Open"), IN_PROGRESS: text("进行中", "In progress"), BLOCKED: text("受阻", "Blocked"), COMPLETED: text("已完成", "Completed"), CANCELLED: text("已取消", "Cancelled"), EXPIRED: text("已过期", "Expired"), OFFERED: text("待接收", "Offered"), ACKNOWLEDGED: text("已接收", "Acknowledged"), REJECTED: text("已拒绝", "Rejected"), PASS: text("通过", "Pass"), FAIL: text("失败", "Fail"), FAILED: text("失败", "Failed"), UNAVAILABLE: text("不可用", "Unavailable"), UNOBSERVED: text("未观测", "Unobserved") }[value] || value);
   const run = async (operation: () => Promise<void>) => {
     if (locked.current) return;
     locked.current = true; setBusy(true); setError(""); setNotice("");
@@ -150,7 +150,7 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
     const original = currentWork && currentWork.version !== 1 && acceptedWork?.revision_no !== 1
       ? await request(`/api/work-contracts/${encodeURIComponent(value.work_contract_id)}?revision=1`) : acceptedWork;
     const intent = currentWork ? compareIntent(currentWork, original!) : null;
-    const outcome = !value.expired && value.status === "COMPLETED" ?
+    const outcome = !value.expired && (value.status === "COMPLETED" || value.status === "REJECTED" && value.has_outcome) ?
       await request(`/api/handoffs/${encodeURIComponent(id)}/outcome`) : null;
     if (generation.current !== epoch || domain !== currentDomain.current) return;
     setHandoff({ ...value, accepted_work: acceptedWork, current_work: currentWork, intent });
@@ -226,6 +226,7 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
         result: String(data.get("result")), summary: String(data.get("summary")),
         satisfied_criteria: acceptedWork.content.criteria.filter((item:Row) =>
           data.getAll("verified").includes(item.criterion_id)).map((item:Row) => item.criterion_id),
+        evidence: assetSources.filter((_,index)=>data.has("proof"+index)),
         reason: String(data.get("reason")), idempotency_key: key(),
       });
       await load(domain); await selectHandoff(handoff!.handoff_id); setNotice(text("交接结果已记录。", "Handoff outcome recorded."));
@@ -235,7 +236,6 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
   const recipientCanRespond = !!handoff && handoff.to_principal_id === principalId && !handoff.expired && handoff.executable !== false;
   const domainControls = <><label className="workbench-field"><span>{text("安全域", "Security Domain")}</span><select value={domain} disabled={busy} onChange={e => selectDomain(e.target.value)}><option value="">{text("请选择安全域", "Select a Security Domain")}</option>{domains.map(item => <option key={item.security_domain_id} value={item.security_domain_id}>{(item.display_name || item.domain_name) === "Default Security Domain" ? text("默认安全域", "Default Security Domain") : item.display_name || item.domain_name || item.security_domain_id}</option>)}</select></label><button type="button" className="small-button" disabled={busy || !domain} onClick={() => void run(() => load(domain))}><RefreshCw size={14} />{text("刷新", "Refresh")}</button>{domainCursor && <button type="button" className="small-button" disabled={busy} onClick={() => void run(() => moreChoices("domain"))}>{text("加载更多安全域", "Load more domains")}</button>}</>;
   return <section className="page-stack continuity-workbench" aria-label={assetsOnly ? text("资产与来源工作台", "Assets and sources workbench") : text("工作交接", "Work continuity")}>
-    {!assetsOnly && <PlatformLearning request={request} text={text} />}
     {!assetsOnly && <div className="page-toolbar">{domainControls}</div>}
     {assetsOnly && !domain && <section className="info-panel"><div className="panel-title"><h2>{text("管理范围", "Management scope")}</h2></div><div className="continuity-scope-controls">{domainControls}</div></section>}
     {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
@@ -296,8 +296,14 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
           <form onSubmit={e => { e.preventDefault(); const data = new FormData(e.currentTarget); void run(() => decide(String(data.get("decision")), String(data.get("reason")))); }}><fieldset disabled={busy || !canWrite || !recipientCanRespond || !["OFFERED", "ACKNOWLEDGED", "IN_PROGRESS"].includes(handoff.status)} className="operation-explainer-form"><legend>{text("处理交接", "Respond to handoff")}</legend><select key={handoff.status} name="decision" aria-label={text("处理方式", "Decision")}>{handoff.status === "OFFERED" && <option value="ACKNOWLEDGED">{text("确认接收", "Accept")}</option>}{handoff.status === "ACKNOWLEDGED" && <option value="IN_PROGRESS">{text("开始执行", "Start")}</option>}<option value="REJECTED">{text("拒绝", "Reject")}</option></select>{field("reason", "处理原因", "Decision reason")}<button className="primary-button">{text("提交决定", "Submit decision")}</button></fieldset></form>
           <form key={`${handoff.handoff_id}:${handoff.version}`} onSubmit={outcome}><fieldset disabled={busy || !canWrite || !recipientCanRespond || !["ACKNOWLEDGED", "IN_PROGRESS"].includes(handoff.status)} className="operation-explainer-form"><legend>{text("提交执行结果", "Submit outcome")}</legend><select key={handoff.status} name="result" aria-label={text("结果", "Result")}>{handoff.status === "IN_PROGRESS" && <option value="COMPLETED">{text("已完成", "Completed")}</option>}<option value="BLOCKED">{text("受阻", "Blocked")}</option><option value="FAILED">{text("失败", "Failed")}</option></select>{handoff.status === "ACKNOWLEDGED" && <p>{text("请先开始执行，再提交已完成的结果。", "Start execution before submitting a completed outcome.")}</p>}{field("summary", "结果说明", "Outcome summary", "", true)}{handoff.accepted_work?.content.criteria.map((item:Row) =>
             <label key={item.criterion_id}><input name="verified" value={item.criterion_id} type="checkbox" />
-              {text("已核验","Verified")} · {item.description} · {item.verification}</label>)}{field("reason", "提交原因", "Submission reason")}<button className="primary-button">{text("记录结果", "Record outcome")}</button></fieldset></form>
-          {recordedOutcome && <section><h4>{text("已记录的执行结果", "Recorded outcome")}</h4><p>{status(recordedOutcome.result)} · {recordedOutcome.summary}</p><form onSubmit={e => {
+              {text("已核验","Verified")} · {item.description} · {item.verification}</label>)}
+            {assetSources.map((s,i)=><label key={s.entity_id+":"+s.revision_id}><input type="checkbox" name={"proof"+i}/>{text("附上证据", "Attach evidence")} · {s.entity_id} · v{s.revision_id}</label>)}
+            {field("reason", "提交原因", "Submission reason")}<button className="primary-button">{text("记录结果", "Record outcome")}</button></fieldset></form>
+          {recordedOutcome && <DeliveryReview key={recordedOutcome.content_digest} text={text} request={request} handoff={handoff} outcome={recordedOutcome} onUnavailable={() => {
+            setRecordedOutcome(null); setHandoff(null); setHandoffHistory([]); setHistorical(null);
+            setError(text("版本或权限可能已变化，请重新读取交接。", "Check the revision and permissions, then reload the handoff."));
+          }}/>}
+          {recordedOutcome && <section><h4>{text("已记录的执行结果", "Recorded outcome")}</h4><p>{status(recordedOutcome.result)}</p>{recordedOutcome.result === "COMPLETED" && <form onSubmit={e => {
             e.preventDefault(); const data = new FormData(e.currentTarget);
             void run(async () => {
               const result = await post(`/api/handoffs/${encodeURIComponent(handoff.handoff_id)}/experience-candidates`, {
@@ -310,7 +316,7 @@ export default function ContinuityWorkbench({ request, text, principalId, canWri
           }}><fieldset disabled={busy || !canWrite} className="operation-explainer-form"><legend>{text("提议沉淀为经验", "Propose as experience")}</legend>
             {field("title", "经验标题", "Experience title")}{field("problem", "遇到的问题", "Problem", "", true)}{field("solution", "解决方法", "Solution", "", true)}{field("validation", "验证结果", "Validation", recordedOutcome.summary, true)}{field("applicability", "适用范围", "Applicability", "", true)}{field("reason", "提议原因", "Proposal reason")}
             <p>{text("提交后进入候选审核，不会自动写入正式知识。", "Submission enters candidate review and does not automatically create formal knowledge.")}</p><button className="primary-button">{text("提交经验候选", "Submit experience candidate")}</button>
-          </fieldset></form></section>}
+          </fieldset></form>}</section>}
         </>}
       </section>
       {historical && <section className="panel" aria-label={text("历史版本只读预览", "Read-only historical revision")}><h3>{text("历史版本只读预览", "Read-only historical revision")}</h3><p>{text("修订", "Revision")} {historical.revision_no} · {historical.content_digest}</p>{historical.expired ? <p>{text("正文已过期，仅保留历史元数据。", "Content expired; only historical metadata remains available.")}</p> : <><p className="continuity-body">{historical.content?.objective || historical.content?.summary}</p><ul>{(historical.content?.criteria || historical.content?.next_actions || []).map((item: Row) => <li key={item.criterion_id || item.action_id}>{item.description} — {item.verification || item.acceptance}</li>)}</ul></>}<button type="button" className="small-button" onClick={() => setHistorical(null)}>{text("关闭历史预览", "Close historical preview")}</button></section>}

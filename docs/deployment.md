@@ -1,8 +1,33 @@
-# Deployment guide v5.1.5
+# Deployment guide v5.1.6
 
 > Installed product: **Chuanxu Community Edition**; supported backends: **oracle, pg, yashandb**; edition: **Community**; license: **Apache-2.0**. Other backends and Enterprise-only capabilities discussed below describe differences; they do not extend this package's scope.
 
 [简体中文](deployment_zh.md)
+
+## Site HTTPS
+
+New installations and upgrades default to HTTPS. Before first start set `CX_SITE_HOST` to the DNS name or IPv4 address users visit. A wildcard bind address such as `0.0.0.0` cannot identify a site. The configured port is retained. Replace the example hostname and port below.
+
+- Automatic mode issues a certificate on first start and reuses it. Run `./start_web_server.sh tls status` to view the address, expiry and SHA-256 fingerprint. Verify the fingerprint through a trusted independent channel before trusting the public certificate in browsers and Agent environments. Use the same address, port and verified fingerprint in Desktop. Only the service account should read the private key.
+- For an existing certificate run `./start_web_server.sh tls init managed agent.example.org --port 8000 --cert /secure/chain.pem --key /secure/key.pem` before first start. The certificate must be valid with an exact site SAN.
+- For an existing HTTPS proxy run `./start_web_server.sh tls init proxy agent.example.org --port 443`. Restrict the backend to local loopback. Check the public proxy address and certificate. Independently verify any observed proxy fingerprint.
+- Valid settings persist. To replace a certificate explicitly use `tls rotate` in place of `tls init`, restart and verify again. Fix expired certificates, naming errors and unreadable keys before proceeding. Never disable verification.
+- For direct TLS check `curl --cacert /secure/trust.pem https://agent.example.org:8000/api/ready` with the issuing CA or verified self-signed certificate. Persist `.runtime/site-tls` beside the configuration or the selected `CX_SITE_TLS_DIR` across service and container restarts.
+
+### systemd services
+
+After installation and database verification, adapt the directory, service user and hostname below. Complete the configuration wizard before first start. The service reads the database type from the verified site configuration. Use a directory where the host policy permits service execution. Grant the service account read access to configuration and write access to its private runtime directory. Manage the process with systemctl. Foreground mode does not create a background PID file.
+
+```ini
+[Service]
+Type=simple
+User=chuanxu
+WorkingDirectory=/opt/chuanxu
+Environment=CX_CONFIG_PATH=/opt/chuanxu/config.json
+Environment=CX_SITE_HOST=agent.example.org
+ExecStart=/opt/chuanxu/start_web_server.sh serve
+Restart=on-failure
+```
 
 ## Product and database selection
 
@@ -206,7 +231,7 @@ added 119 and PostgreSQL's 120 prerequisite, executed before 119. PostgreSQL
 121 restores ACTIVE Agents' native reads of their own context without
 shared-context or write grants. Migration 122 adds configured department
 visibility and 123 adds context-merge and task-lineage records. Fresh
-initialization and upgrades from v5.1.4 must verify
+initialization and upgrades from v5.1.5 must verify
 the complete chain, actual objects, APPLIED digests and native denial checks.
 See [migration](migration.md) for the exact order.
 
@@ -216,7 +241,7 @@ regular file with mode `0600`, then run:
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh initialize \
-  --database pg --edition community --version 5.1.5 \
+  --database pg --edition community --version 5.1.6 \
   --config "$CX_CONFIG_PATH" \
   --admin-password-file /absolute/path/admin.password
 ```
@@ -245,8 +270,9 @@ They must not enter public archives.
 ```bash
 export CX_CONFIG_PATH=/absolute/path/config.json
 bash scripts/install_platform.sh verify \
-  --database pg --edition community --version 5.1.5 \
+  --database pg --edition community --version 5.1.6 \
   --config "$CX_CONFIG_PATH"
+export CX_SITE_HOST=agent.example.org
 ./start_web_server.sh start
 ./start_web_server.sh status
 ```
